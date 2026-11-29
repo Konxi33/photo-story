@@ -40,6 +40,7 @@ import {
 } from '@/config/app';
 import { DEFAULT_TITLE_RANGE, clampTitleRange } from '@/config/styles';
 import { analyzePhotoLocally, runBatchAnalysis } from '@/lib/ai';
+import { loadAnalyzeStyle } from '@/lib/ai/analyze-style';
 import { deriveSceneTitle, isPropLabelTitle } from '@/lib/ai/polish';
 import { pageHint } from '@/lib/export/blocks';
 import { scorePhoto } from '@/lib/score/dispatch';
@@ -645,7 +646,15 @@ export default function WorkbenchPage() {
       const asset = await AssetRepository.get(id, 'ai');
       if (!asset) throw new Error('找不到这张照片的识别用图');
 
-      const result = await analyzePhotoLocally(id, asset.blob, asset.mime);
+      // 0.8.5：单张「重新识别」也要带写法设置，否则标题走默认口径、字数/故事长度全不生效。
+      // 顺手把同项目其它照片的标题当「已占用」传下去，避免重新识别撞出同名标题。
+      const style = await loadAnalyzeStyle(
+        photos
+          .filter((p) => p.id !== id)
+          .map((p) => p.analysis?.title)
+          .filter((t): t is string => Boolean(t && t.trim())),
+      );
+      const result = await analyzePhotoLocally(id, asset.blob, asset.mime, undefined, style);
 
       if (!result.ok) {
         const failed = await PhotoRepository.update(id, { status: 'failed', error: result.error });

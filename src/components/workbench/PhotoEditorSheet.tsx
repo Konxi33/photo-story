@@ -17,6 +17,7 @@ import {
 } from '@/components/ui/sheet';
 import { Textarea } from '@/components/ui/textarea';
 import { analyzePhotoLocally, analyzePhotoWithDescription } from '@/lib/ai';
+import { loadAnalyzeStyle } from '@/lib/ai/analyze-style';
 import { deriveSceneTitle } from '@/lib/ai/polish';
 import { formatAperture, formatShutter, type ExifInfo } from '@/lib/image/exif';
 import { AssetRepository, PhotoRepository } from '@/lib/db';
@@ -160,7 +161,9 @@ function PhotoEditorForm({
       const asset = await AssetRepository.get(photo.id, 'ai');
       if (!asset) throw new Error('找不到这张照片的识别用图');
 
-      const result = await analyzePhotoLocally(photo.id, asset.blob, asset.mime);
+      // 0.8.5：单张入口也要带写法设置 —— 不带就回落默认口径，用户设的字数/故事长度白设
+      const style = await loadAnalyzeStyle();
+      const result = await analyzePhotoLocally(photo.id, asset.blob, asset.mime, undefined, style);
       if (!result.ok) {
         toast.error('重新生成失败', { description: result.error.message });
         return;
@@ -184,7 +187,9 @@ function PhotoEditorForm({
     }
     setDescribing(true);
     try {
-      const result = await analyzePhotoWithDescription(photo.id, desc);
+      // 0.8.5：同上，按描述生成也走用户的写法设置
+      const style = await loadAnalyzeStyle();
+      const result = await analyzePhotoWithDescription(photo.id, desc, undefined, style);
       if (!result.ok) {
         toast.error('生成失败', { description: result.error.message });
         return;

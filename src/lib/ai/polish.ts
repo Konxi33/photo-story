@@ -189,20 +189,26 @@ export function polishTitle(
     title = title.replace(/^[的之里中在与和]+|[的之里中在与和]+$/g, '').trim();
   }
 
-  // 0.8.2 补丁：上限改用用户定的范围（默认 14）——「道路中隐藏的秘密」这种获奖名录里的标题
-  // 就有 9–12 字，一刀切到 10 会把标题截成半句。断点优先破折号与逗号（那是命名法里的分隔），
-  // 其次空格与「的」；断点切完仍超长就硬截，保证「压到 max 字」是硬承诺。
+  // 0.8.5：这里只认命名法里的分隔符（，—·：空格）。以前还会在「的」处断，
+  // 把「雨夜街边的面馆灯箱还亮着最后一盏」切成「雨夜街边」这种残句，再被补齐成
+  // 「雨夜街边，傍晚」——两段拼出来的东西谁都不认识。超长又没有分隔符的，原样放行，
+  // 交给 title-doctor 按用户选的命名法重造（那边会从正文里取地名/时刻/物名）。
   if (title.length > cap) {
     const cut = Math.max(
       title.lastIndexOf('，'),
       title.lastIndexOf('—'),
+      title.lastIndexOf('·'),
+      title.lastIndexOf('：'),
       title.lastIndexOf(' '),
-      title.lastIndexOf('的'),
     );
-    const candidate = cut >= 2 ? title.slice(0, cut).trim() : title;
-    const next = candidate.length > cap ? title.slice(0, cap).trim() : candidate;
-    notes.push({ field: 'title', from: title, to: next, reason: '超过 ' + String(cap) + ' 字' });
-    title = next;
+    // 没有分隔符可断时仍要守住上限（这是对排版的硬承诺），按字数硬截；
+    // 截出来的残句由 title-doctor 接着判「像不像句子」并按命名法重造。
+    const next =
+      cut >= 2 ? title.slice(0, cut).trim() : Array.from(title).slice(0, cap).join('').trim();
+    if (next.length >= 2) {
+      notes.push({ field: 'title', from: title, to: next, reason: '超过 ' + String(cap) + ' 字' });
+      title = next;
+    }
   }
 
   // 剔词剔空了，或只剩一两个字：从正文里捞一个具体物名当标题。

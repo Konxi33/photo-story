@@ -295,15 +295,21 @@ export function refineTitle(
     if (next && next !== title) return { title: next, note: '标题是套话，换成「' + next + '」' };
   }
 
-  if (title.length > range.max) {
-    const cut = Math.max(
-      title.lastIndexOf('，'),
-      title.lastIndexOf('—'),
-      title.lastIndexOf(' '),
-      title.lastIndexOf('的'),
-    );
+  if (titleChars(title) > range.max) {
+    // 0.8.5：超长多半是模型写成了描述句（「雨夜街边的面馆灯箱还亮着最后一盏」）。
+    // 先按用户选的命名法重造一个名字（用正文里的地名/时刻/物名），比硬截自然；
+    // 重造不出来才退到截断，且只在这些分隔符处切 —— 在「的」处切会留下「雨夜街边的」这种残句。
+    const rebuilt = rebuild(title, ctx, pathOf(existing, [shape]));
+    if (rebuilt && rebuilt !== title) {
+      return {
+        title: rebuilt,
+        note: '超过 ' + String(range.max) + ' 字，换成「' + rebuilt + '」',
+      };
+    }
+    let cut = -1;
+    for (const ch of ['，', '—', '·', '：', ':', ' ']) cut = Math.max(cut, title.lastIndexOf(ch));
     const candidate = cut >= 2 ? title.slice(0, cut).trim() : title.slice(0, range.max).trim();
-    const next = candidate.length > range.max ? title.slice(0, range.max).trim() : candidate;
+    const next = Array.from(candidate).length > range.max ? Array.from(title).slice(0, range.max).join('').trim() : candidate;
     if (next) return { title: next, note: '超过 ' + String(range.max) + ' 字，截短' };
   }
 
@@ -400,6 +406,8 @@ export function fitTitleToRange(
       }
     }
     next = cut > 0 ? chars.slice(0, cut).join('').trim() : chars.slice(0, max).join('').trim();
+    // 0.8.5：切点后面如果只剩功能词（「雨夜街边的」「桥墩间的」），削掉再交付 —— 残句比短更难看
+    next = next.replace(/[的着过把被在与之和还有]+$/, '').trim();
     if (!next) next = chars.slice(0, max).join('').trim();
     if (titleChars(next) < titleChars(title)) {
       return { title: next, note: '超过 ' + String(max) + ' 字，收到 ' + String(titleChars(next)) + ' 字' };

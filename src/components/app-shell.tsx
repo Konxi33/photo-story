@@ -374,7 +374,10 @@ export function AppShell({ children, actions, showTopBar = true }: AppShellProps
     }
     // 0.8.1：从工作台返回书架时，帷幕是上一页盖上的；这一页挂载后由这里抹掉。
     // 放在 pathname 变化里而不是只在挂载时，是为了兜住「帷幕盖上了但导航没成功」。
-    veilOut(0);
+    // 0.8.5：进项目（/projects/<id>）时不能在这里抹 —— 工作台要等数据就位后自己揭幕
+    // （见 projects/[projectId]/page.tsx 的 veilOut）。以前每次 pathname 变化都 veilOut，
+    // 导航一提交雾就开始散，底下还是骨架屏，正是用户说的「从主菜单点项目一闪就到下一个界面」。
+    if (!/^\/projects\/[^/]+(\/|$)/.test(pathname)) veilOut(0);
   }, [pathname]);
 
   // 0.5.7：启动 6 秒后检查一次新版本（本地 1 小时节流），发现新版用一条 toast 提示。  // 这里只引轻量的 updater 模块，不引入任何弹窗组件，避免拖慢首屏。

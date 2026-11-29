@@ -65,7 +65,10 @@ function ensureVeil(): { el: HTMLElement | null; created: boolean } {
     // 这段时间屏幕上还是项目列表；如果雾是不透明的，那 500ms 就是一块白屏 ——
     // 用户说的「一闪屏」有一半是这么来的。留 30% 的透光，旧页面还看得见轮廓，
     // 读起来是「蒙上一层雾往后走」，不是「换了一屏空白」。
-    'background:radial-gradient(120% 100% at 50% 42%, color-mix(in srgb, var(--color-paper) 76%, transparent) 30%, color-mix(in srgb, var(--color-paper) 58%, var(--color-ink) 10%) 100%)',
+    // 0.8.5：雾要盖得住。第一版是纯纸白（像白屏），第二版太透（能看见底下的骨架屏在加载，
+    // 眼睛读到的还是一闪）——这里取中间：中心 94% 纸色、外圈 90% 纸色混一点墨，
+    // 底下的内容变化看不出来，但仍有纸的层次与厚度，不像一块死白。
+    'background:radial-gradient(120% 100% at 50% 42%, color-mix(in srgb, var(--color-paper) 94%, transparent) 30%, color-mix(in srgb, var(--color-paper) 90%, var(--color-ink) 8%) 100%)',
     'opacity:0',
     'will-change:opacity,transform',
   ].join(';');
