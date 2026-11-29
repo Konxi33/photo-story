@@ -34,8 +34,7 @@ import { normalizeExportSettings, paperTintOption } from './bookStyle';
 import { buildProsePage } from './prose';
 // 0.6.1：流式排版（buildPhotoSection）已不再用于导出 —— 它保证不了「一张图和它的文字不跨页」。
 // 所有单页现在都走 buildGridPhotoSection（12×24 网格表），需要老观感时由 resolveLayout 折成竖排网格。
-import { buildCanvasFlowSection, buildSingleFlowSection } from './word-grid';
-import { hasCustomPlacement } from './layout';
+import { buildCanvasBandsSection, buildSingleFlowSection } from './word-grid';
 import { buildChapterHeading, buildChapterOpener, planChapters, type ChapterPlan } from './chapter';
 import { buildCoverSection } from './cover';
 import { buildRunFont, buildRunStyle } from './fonts';
@@ -153,13 +152,11 @@ export function buildDocument(params: BuildDocumentParams): Document {
   // 「左 8 / 右 4」两栏：块全都落在左半或右半，没有跨栏的复杂摆位
   // 0.6.6：用户在排版台上挪过位置时走「画布流式」（把格子位置印出来，但不裁字）；
   // 没挪过（默认预设 / useGrid=false）仍走单栏流式，保证默认流程零回归。
-  // 0.8.5：Word **不再**照抄排版台的 12×24 画布。
-  // docx 的表格不支持「跨行跨列 + 精确行高」这套自由网格：同一张表里既有一整行的
-  // 标题格、又有跨 10 行的图片格，Word 会把列宽重新分配（正文被挤成一条窄栏），
-  // 或者干脆把图片格压没。试过 columnSpan/rowSpan + tblGrid + vMerge 各种组合都不稳。
-  // 所以 Word 走单栏流式：一张照片一页，标题 → 图 → 图注 → 正文，绝不裁字、绝不分页错乱；
-  // 真正要「跟排版台一样」的印刷稿用 PDF（那条链路是 HTML + 绝对定位，能 1:1 还原）。
-  const canvasFlow = false && hasCustomPlacement(settings);
+  // 0.8.6：只要用户在排版台上开着画布（useCanvas + items），Word 就照画布排。
+  // 之前用 hasCustomPlacement 判定「有没有挪过位置」，结果「画布的默认双栏」被当成没改过，
+  // 导出的 Word 仍是单栏流式 —— 用户原话「排版台对 Word 好像并没有什么用」。
+  // 现在：开画布 = 按画布；没开画布 = 单栏流式（默认流程零回归）。
+  const canvasFlow = settings.useCanvas === true && (settings.grid?.items?.length ?? 0) > 0;
   const photoPage = (
     photo: Photo,
     index: number,
@@ -169,7 +166,7 @@ export function buildDocument(params: BuildDocumentParams): Document {
     if (!image) return [];
     // 0.6.6：排版台有自定义位置 → 按「行带 + 比例列宽」画，图片在左文字在右就真的是左右。
     if (canvasFlow) {
-      return buildCanvasFlowSection({
+      return buildCanvasBandsSection({
         photo,
         index,
         image,

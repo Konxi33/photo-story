@@ -215,6 +215,16 @@ function rebuildOrder(style: TitleStyle | undefined): (keyof typeof builders)[] 
       return ['parallel', 'place', 'numbered'];
     case 'literary':
       return ['place', 'numbered'];
+    // 0.8.6：四种「作品名」写法。本地重造只能拼出具体的物/地/时刻，
+    // 拼不出真正的关系与处境 —— 所以这里只是兜底，主路径仍然是让模型按提示词写。
+    case 'moment':
+      return ['single', 'place', 'numbered'];
+    case 'state':
+      return ['single', 'place', 'numbered'];
+    case 'relation':
+      return ['parallel', 'place', 'numbered'];
+    case 'scale':
+      return ['parallel', 'single', 'numbered'];
     default:
       return ['place', 'single', 'numbered'];
   }
@@ -256,7 +266,7 @@ function salvageName(title: string, range: Range): string | null {
     .map((s) => s.replace(/^[的了着过]+/, '').trim())
     // 回收的必须是一个「名字」：带着 在/了/把/被/让/给/往/从 这些功能词的还是句子碎片，不要
     .filter((s) => s && !/[了着过在把被得让人给朝向往从对为用是有就]/.test(s))
-    .filter((s) => s && !looksBland(s) && !looksLikeClause(s) && !looksLikeSerial(s) && inRange(s, range));
+    .filter((s) => s && !looksBland(s) && !looksLikeClause(s) && !looksLikeSerial(s) && !looksLikeTagSoup(s) && inRange(s, range));
   if (!ok.length) return null;
   // 挑最长的那个：信息最多，也最像一个名字
   ok.sort((a, b) => titleChars(b) - titleChars(a));
@@ -296,6 +306,12 @@ export function refineTitle(
     if (next && next !== title) {
       return { title: next, note: '标题是车牌/型号/参数，换成「' + next + '」' };
     }
+  }
+
+  // 0.8.6：标签串不是标题（「雨夜·街头·霓虹」）—— 那是搜索关键词，不是作品名
+  if (shape !== 'numbered' && looksLikeTagSoup(title)) {
+    const next = rebuild(title, ctx, pathOf(existing, [shape]));
+    if (next && next !== title) return { title: next, note: '标题是标签串，换成「' + next + '」' };
   }
 
   // 空的套话（「时光的痕迹」）：换成像话的一行字，而不是换个套话继续
@@ -364,7 +380,7 @@ function rebuild(
     if (!built) return null;
     if (built.trim() === title.trim()) return null;
     if (!inRange(built, ctx.range)) return null;
-    if (looksBland(built) || looksLikeClause(built) || looksLikeSerial(built)) return null;
+    if (looksBland(built) || looksLikeClause(built) || looksLikeSerial(built) || looksLikeTagSoup(built)) return null;
     return built;
   };
 
@@ -496,7 +512,19 @@ export function looksLikeSerial(title: string): boolean {
   return false;
 }
 
-/** 标题按字算（Array.from），与 story-length 的口径一致 */
+/** 标题按字算（Array.from），与故事长度一致 */
+export function looksLikeTagSoup(title: string): boolean {
+  const t = title.trim();
+  if (!t) return false;
+  // 「雨夜·街头·霓虹」「雨夜 街头 霓虹」这类：三段以上、每段都短、没有谓词 ——
+  // 模型把照片的标签词直接串起来当标题，读起来像搜索关键词，不像作品名。
+  const segs = t.split(/[·・,，、/\s]+/).filter(Boolean);
+  if (segs.length < 3) return false;
+  const short = segs.filter((s) => titleChars(s) <= 4).length;
+  if (short < segs.length) return false;
+  return true;
+}
+
 function titleChars(text: string): number {
   return Array.from(text.replace(/\s+/g, '')).length;
 }

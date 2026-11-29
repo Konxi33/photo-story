@@ -462,6 +462,7 @@ export function buildFlowPhotoSection(params: FlowSectionParams): (Paragraph | T
   const rightIds = FLOW_RIGHT.filter((id) => ids.includes(id));
 
   // 左右 8:4 —— 画册里最耐看的分栏，右栏只放「小字信息」
+
   const totalTwips = Math.round(contentCm * 567);
   const leftTwips = Math.round(totalTwips * 0.665);
   const rightTwips = totalTwips - leftTwips;
@@ -541,6 +542,179 @@ export function buildFlowPhotoSection(params: FlowSectionParams): (Paragraph | T
   const out: (Paragraph | Table)[] = [];
   if (params.heading && params.heading.length > 0) out.push(...params.heading);
   out.push(table);
+  return out;
+}
+
+export interface CanvasBandsParams {
+  photo: Photo;
+  index: number;
+  image: EncodedImage | null;
+  settings: ExportSettings;
+  /** 版心宽（cm） */
+  contentCm: number;
+  /** 版心高（cm） */
+  contentHeightCm: number;
+  /** 紧凑章头的段落：要和这一页的第一张同页 */
+  heading?: (Paragraph | Table)[];
+  /** 这一页是否另起一页 */
+  pageBreakBefore?: boolean;
+}
+
+/**
+ * 0.8.6：Word 也照排版台排 —— 但不用「跨行跨列 + 精确行高」的表格。
+ *
+ * 上一版试过把画布原样翻译成 Word 表格（vMerge + rowSpan + HeightRule.EXACT），
+ * 在 LibreOffice / Word 里整页塌掉：标题消失、正文被截成「雨停之后，车…」、
+ * 拍摄手法只剩标签行。docx 的行高不会裁内容，跨行合并也不会像浏览器那样撑开，
+ * 这条路走不通。
+ *
+ * 换成「按画布纵向切成条带」：
+ *   · 横跨大半张纸的块（标题、大图、类别这类）→ 通栏，挨着往下排；
+ *   · 左右并排的块（正文 / 评分 / 参数 / 标签…）→ 合成一条两栏表格，
+ *     左栏宽度取画布左边那组格子的实际右边线。
+ * 高度全部交给 Word 自然撑开，绝不写死行高 —— 结构像排版台，字永远不会被裁。
+ */
+export function buildCanvasBandsSection(params: CanvasBandsParams): (Paragraph | Table)[] {
+  const { photo, index, image, settings, contentCm, contentHeightCm } = params;
+  const ids = resolveBlocks(settings);
+  const items = (settings.grid?.items ?? [])
+    .filter((item) => ids.includes(item.id))
+    .sort((a, b) => a.row - b.row || a.col - b.col);
+  if (!items.some((item) => item.id === 'image')) return [];
+
+  const cols = Math.max(1, settings.grid?.cols ?? 12);
+  // 占了大半行宽的块当通栏（标题 12/12、图 12/12、类别 12/12）
+  const wideCols = Math.max(5, Math.round(cols * 0.6));
+
+  type Band = { wide: true; ids: PhotoBlockId[] } | { wide: false; left: PhotoBlockId[]; right: PhotoBlockId[] };
+  const bands: Band[] = [];
+  let left: PhotoBlockId[] = [];
+  let right: PhotoBlockId[] = [];
+  let leftEdge = 0;
+  const flush = () => {
+    if (left.length || right.length) {
+      bands.push({ wide: false, left, right });
+      left = [];
+      right = [];
+      leftEdge = 0;
+    }
+  };
+  for (const item of items) {
+    const span = item.colSpan ?? 1;
+    if (span >= wideCols) {
+      flush();
+      bands.push({ wide: true, ids: [item.id] });
+      continue;
+    }
+    const center = item.col + span / 2;
+    if (center <= cols / 2) {
+      left.push(item.id);
+      leftEdge = Math.max(leftEdge, item.col + span);
+    } else {
+      right.push(item.id);
+    }
+  }
+  flush();
+
+  // 左栏宽度：画布上左边那组格子实际占到哪一列（real 用例是 8/12 = 0.667）
+  const share = Math.min(0.72, Math.max(0.42, leftEdge > 0 ? leftEdge / cols : 0.62));
+  const leftCm = contentCm * share;
+  const rightCm = contentCm - leftCm;
+  // 通栏大图的高度：按它在自己那一列里占的纵向比例换算成厘米。
+  // 写死「版心高 - 9cm」会算出 16cm，一页排不下，正文被挤到下一页（只剩几行，难看）。
+  const rows = Math.max(1, settings.grid?.rows ?? 12);
+  const imageItem = items.find((item) => item.id === 'image');
+  const rowsTaken = imageItem ? Math.max(1, imageItem.rowSpan ?? 1) : Math.round(rows * 0.42);
+  // 有章头（紧凑章头 / 章扉页残段）时再让出 2.4cm，否则「章头 + 图 + 两栏」正好比一页多一点，
+  // 末尾的「类别」会被挤到下一页，单独一行占一整页（用户会当成 bug）。
+  const headingCm = params.heading && params.heading.length > 0 ? 2.4 : 0;
+  const imageHeightCm = Math.max(4.5, Math.min(15, (rowsTaken / rows) * contentHeightCm * 0.6 - headingCm));
+
+  const mkCtx = (widthCm: number): BlockContext => ({
+    photo,
+    index,
+    image,
+    settings: {
+      ...settings,
+      includeStory: true,
+      includeTechnique: true,
+      includeTags: true,
+      includeMood: true,
+      includeAlt: true,
+      includeScoreDetail: true,
+      captionUnderImage: true,
+    },
+    analysis: photo.status === 'success' ? photo.analysis : undefined,
+    contentCm: widthCm,
+    imageRoomCm: imageHeightCm,
+    imageFrame: { widthCm, heightCm: imageHeightCm },
+    sticky: false,
+  });
+
+  const render = (list: PhotoBlockId[], widthCm: number, lead: boolean): (Paragraph | Table)[] => {
+    const ctx = mkCtx(widthCm);
+    const out: (Paragraph | Table)[] = [];
+    list.forEach((id, i) => {
+      const isFirst = i === 0;
+      const isTail = i === list.length - 1;
+      const flat = renderFlatBlock({ id, analysis: ctx.analysis, widthCm, index });
+      if (flat && flat.length > 0) {
+        out.push(...flat);
+        return;
+      }
+      out.push(
+        ...renderBlock(id, ctx, { pageBreakBefore: lead && isFirst && !params.heading?.length }, isTail && !lead, true),
+      );
+    });
+    return out;
+  };
+
+  const out: (Paragraph | Table)[] = [];
+  if (params.heading && params.heading.length > 0) out.push(...params.heading);
+
+  let lead = Boolean(params.pageBreakBefore);
+  // 连续的左右并排块合成一张两栏表（左栏：参数/拍摄手法…；右栏：评分/标签/氛围…），
+  // 每块单独开一张表会在两段之间留出空行，读起来像断裂。
+  let pendingLeft: PhotoBlockId[] = [];
+  let pendingRight: PhotoBlockId[] = [];
+  const flushPair = (): void => {
+    if (pendingLeft.length === 0 && pendingRight.length === 0) return;
+    const leftTwips = Math.round(leftCm * 567);
+    const rightTwips = Math.round(rightCm * 567);
+    const leftCell = new TableCell({
+      width: { size: leftTwips, type: WidthType.DXA },
+      margins: { top: 0, bottom: 0, left: 0, right: 220 },
+      children: pendingLeft.length > 0 ? render(pendingLeft, leftCm, lead) : [new Paragraph({ text: '' })],
+    });
+    const rightCell = new TableCell({
+      width: { size: rightTwips, type: WidthType.DXA },
+      margins: { top: 0, bottom: 0, left: 200, right: 0 },
+      children: pendingRight.length > 0 ? render(pendingRight, rightCm, false) : [new Paragraph({ text: '' })],
+    });
+    out.push(
+      new Table({
+        width: { size: Math.round(contentCm * 567), type: WidthType.DXA },
+        layout: TableLayoutType.FIXED,
+        borders: NO_BORDERS,
+        rows: [new TableRow({ cantSplit: false, children: [leftCell, rightCell] })],
+      }),
+    );
+    pendingLeft = [];
+    pendingRight = [];
+    lead = false;
+  };
+
+  for (const band of bands) {
+    if (band.wide) {
+      flushPair();
+      out.push(...render(band.ids, contentCm, lead));
+      lead = false;
+      continue;
+    }
+    pendingLeft.push(...band.left);
+    pendingRight.push(...band.right);
+  }
+  flushPair();
   return out;
 }
 
@@ -1000,6 +1174,7 @@ export function buildCanvasFlowSection(params: CanvasFlowParams): (Paragraph | T
     contentHeightCm: pageHeightCm,
   };
 
+
   const totalTwips = Math.round(contentCm * 567);
   const colTwips = totalTwips / plan.cols;
   const rowTwips = Math.max(80, Math.round((pageHeightCm * 567) / plan.rows));
@@ -1029,7 +1204,7 @@ export function buildCanvasFlowSection(params: CanvasFlowParams): (Paragraph | T
       ? imagePlan(cell.widthCm, cell.heightCm)
       : canvasPlan(cell.id, cell.widthCm, cell.heightCm, cell.fontPt);
     const children = cellContent(inner, gridParams);
-    return new TableCell({
+      return new TableCell({
       width: { size: Math.round(colSpan * colTwips), type: WidthType.DXA },
       columnSpan: colSpan > 1 ? colSpan : undefined,
       rowSpan: rowSpan > 1 ? rowSpan : undefined,

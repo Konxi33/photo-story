@@ -7,14 +7,24 @@ import { TITLE_EXAMPLES, TITLE_STYLES, getTitleStyle } from '@/config/styles';
 import { polishTitle } from '@/lib/ai/polish';
 
 describe('标题命名法目录', () => {
-  it('六种命名法都在，且各自有例子', () => {
+  it('十种命名法都在，且各自有例子', () => {
+    // 0.8.6：从荷赛 / 索尼世界 / 哈苏大师 / BigPicture / GDT 的获奖标题里
+    // 补了四种「作品名」写法：临界点、处境、关系、尺度。
     expect(TITLE_STYLES.map((s) => s.id).sort()).toEqual(
-      ['cinematic', 'concise', 'literary', 'plain', 'poetic', 'symbol'].sort(),
+      ['cinematic', 'concise', 'literary', 'plain', 'poetic', 'symbol', 'moment', 'state', 'relation', 'scale'].sort(),
     );
     for (const style of TITLE_STYLES) {
       expect(style.label.length).toBeGreaterThan(0);
       expect(style.hint).toContain('例：');
       expect(style.note.length).toBeGreaterThan(0);
+    }
+  });
+
+  it('新补的四种命名法都带着可照抄的例子', () => {
+    for (const id of ['moment', 'state', 'relation', 'scale'] as const) {
+      const style = getTitleStyle(id);
+      expect(style.id).toBe(id);
+      expect(style.hint).toContain('例：');
     }
   });
 

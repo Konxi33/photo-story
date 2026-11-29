@@ -25,7 +25,7 @@ const AnalyzeRequestSchema = z
     style: z
       .object({
         titleStyle: z
-          .enum(['literary', 'concise', 'poetic', 'cinematic', 'plain', 'symbol'])
+          .enum(['literary', 'concise', 'poetic', 'cinematic', 'plain', 'symbol', 'moment', 'state', 'relation', 'scale'])
           .optional(),
         narrativeStyle: z
           .enum(['essay', 'documentary', 'prose-poem', 'diary', 'terse'])

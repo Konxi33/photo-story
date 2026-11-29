@@ -1,7 +1,7 @@
 // src/components/workbench/PhotoEditorSheet.tsx
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Images, Sparkles, Wand2 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -21,6 +21,7 @@ import { loadAnalyzeStyle } from '@/lib/ai/analyze-style';
 import { deriveSceneTitle } from '@/lib/ai/polish';
 import { formatAperture, formatShutter, type ExifInfo } from '@/lib/image/exif';
 import { AssetRepository, PhotoRepository } from '@/lib/db';
+import { DEFAULT_STORY_LENGTH, DEFAULT_TITLE_RANGE, clampTitleRange, getStoryLength } from '@/config/styles';
 import { cn } from '@/lib/utils';
 import type { Photo, PhotoAnalysis, Technique } from '@/types/domain';
 
@@ -32,8 +33,8 @@ interface PhotoEditorSheetProps {
   onSaved: (photo: Photo) => void;
 }
 
-const STORY_SOFT_LIMIT = 200;
-const TITLE_LIMIT = 20;
+/** 0.8.6：字数上限不再写死。标题区间与故事长度都读「设置 → 写作」里存的那一份（app:settings），
+    之前这里写死 200 字上限与「标题压在 10 字以内」，用户选 200–300 字时输入框仍然按 200 报红。 */
 
 export function PhotoEditorSheet({ photo, previewUrl, onClose, onSaved }: PhotoEditorSheetProps) {
   if (!photo) return null;
@@ -85,7 +86,23 @@ function PhotoEditorForm({
   const [description, setDescription] = useState('');
   const [describing, setDescribing] = useState(false);
 
-  const storyOverLimit = story.length > STORY_SOFT_LIMIT;
+  // 0.8.6：字数区间来自设置（标题区间 / 故事长度），默认值兜底
+  const [titleRange, setTitleRangeState] = useState(DEFAULT_TITLE_RANGE);
+  const [storyRange, setStoryRangeState] = useState(getStoryLength(DEFAULT_STORY_LENGTH));
+
+  useEffect(() => {
+    let alive = true;
+    void loadAnalyzeStyle().then((style) => {
+      if (!alive || !style) return;
+      setTitleRangeState(clampTitleRange(style.titleRange));
+      setStoryRangeState(getStoryLength(style.storyLength));
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const storyOverLimit = story.length > storyRange.max;
 
   const handleSave = async (): Promise<void> => {
     const technique: Technique = {
@@ -241,7 +258,9 @@ function PhotoEditorForm({
           {photo.exif && <ExifBlock exif={photo.exif} />}
 
           <div className="mt-auto hidden gap-1 rounded-xl border border-line/50 bg-surface/50 px-3 py-2 text-[11px] leading-relaxed text-ink-faint md:grid">
-            <span>标题压在 10 字以内、故事 40–110 字，最接近获奖图注的读感。</span>
+            <span>
+              标题 {titleRange.min}–{titleRange.max} 字、故事 {storyRange.min}–{storyRange.max} 字，最接近获奖图注的读感。
+            </span>
             <span>手改后会标「已手改」，点「重新生成」会用 AI 覆盖当前文字。</span>
           </div>
         </div>
@@ -255,13 +274,13 @@ function PhotoEditorForm({
                 标题
               </Label>
               <span className="text-[11px] tabular-nums text-ink-faint">
-                {title.length}/{TITLE_LIMIT}
+                {title.length}/{titleRange.max}
               </span>
             </div>
             <Input
               id="edit-title"
               value={title}
-              maxLength={TITLE_LIMIT}
+              maxLength={titleRange.max}
               onChange={(e) => setTitle(e.target.value)}
               placeholder="例如：雨停之前"
             />
@@ -305,7 +324,7 @@ function PhotoEditorForm({
                   storyOverLimit ? 'text-destructive' : 'text-ink-faint',
                 )}
               >
-                {story.length}/{STORY_SOFT_LIMIT}
+                {story.length}/{storyRange.max}
               </span>
             </div>
             <Textarea
@@ -313,7 +332,7 @@ function PhotoEditorForm({
               rows={6}
               value={story}
               onChange={(e) => setStory(e.target.value)}
-              placeholder="围绕照片写一段 120–200 字的故事或画面叙事"
+              placeholder={`围绕照片写一段 ${storyRange.min}–${storyRange.max} 字的故事或画面叙事`}
               className="resize-y"
             />
           </div>
