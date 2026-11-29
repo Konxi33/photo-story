@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { TITLE_RANGES, clampTitleRange } from '@/config/styles';
-import { countTitleShapes, fitTitleToRange, looksBland, looksLikeClause, refineTitle, shapeOf } from '@/lib/ai/title-doctor';
+import { countTitleShapes, fitTitleToRange, looksBland, looksLikeClause, looksLikeSerial, refineTitle, shapeOf } from '@/lib/ai/title-doctor';
 import { normalizePhotoAnalysis } from '@/lib/ai/schema';
 import type { PhotoAnalysis } from '@/types/domain';
 
@@ -208,5 +208,33 @@ describe('0.8.5 标题字数双向强制（fitTitleToRange）', () => {
     );
     expect(result.data.title.length).toBeGreaterThanOrEqual(4);
     expect(result.data.title.length).toBeLessThanOrEqual(12);
+  });
+});
+
+describe('标题不是物件上的印刷字（车牌 / 型号 / 参数）', () => {
+  const ctx = {
+    story: '路边停着一辆车，雨把车顶洗得发亮，尾灯还亮着。',
+    style: 'plain' as const,
+    range: { min: 2, max: 8 },
+  };
+
+  it('车牌被判出来', () => {
+    expect(looksLikeSerial('粤B·8Z123')).toBe(true);
+    expect(looksLikeSerial('京A12345')).toBe(true);
+    expect(looksLikeSerial('X5')).toBe(true);
+    expect(looksLikeSerial('ISO 3200')).toBe(true);
+  });
+
+  it('正常的名字不误伤', () => {
+    expect(looksLikeSerial('等红灯的车')).toBe(false);
+    expect(looksLikeSerial('1978，汉口')).toBe(false);
+    expect(looksLikeSerial('北岸，十一月')).toBe(false);
+  });
+
+  it('车牌进不了最终交付', () => {
+    const out = refineTitle('粤B·8Z123', ctx);
+    expect(looksLikeSerial(out.title)).toBe(false);
+    const fitted = fitTitleToRange('粤B·8Z123', ctx);
+    expect(looksLikeSerial(fitted.title)).toBe(false);
   });
 });

@@ -256,7 +256,7 @@ function salvageName(title: string, range: Range): string | null {
     .map((s) => s.replace(/^[的了着过]+/, '').trim())
     // 回收的必须是一个「名字」：带着 在/了/把/被/让/给/往/从 这些功能词的还是句子碎片，不要
     .filter((s) => s && !/[了着过在把被得让人给朝向往从对为用是有就]/.test(s))
-    .filter((s) => s && !looksBland(s) && !looksLikeClause(s) && inRange(s, range));
+    .filter((s) => s && !looksBland(s) && !looksLikeClause(s) && !looksLikeSerial(s) && inRange(s, range));
   if (!ok.length) return null;
   // 挑最长的那个：信息最多，也最像一个名字
   ok.sort((a, b) => titleChars(b) - titleChars(a));
@@ -287,6 +287,15 @@ export function refineTitle(
   if (shape === 'clause') {
     const next = rebuild(title, ctx, pathOf(existing, [shape]));
     if (next) return { title: next, note: '标题写成了句子，换成「' + next + '」' };
+  }
+
+  // 0.8.5：车牌 / 型号 / 参数 / 编号不是标题（「粤B·8Z123」）。按命名法重造一个，
+  // 重造不出来就让下面的流程收口（超长/不足），最后兜底编号。
+  if (shape !== 'numbered' && looksLikeSerial(title)) {
+    const next = rebuild(title, ctx, pathOf(existing, [shape]));
+    if (next && next !== title) {
+      return { title: next, note: '标题是车牌/型号/参数，换成「' + next + '」' };
+    }
   }
 
   // 空的套话（「时光的痕迹」）：换成像话的一行字，而不是换个套话继续
@@ -355,7 +364,7 @@ function rebuild(
     if (!built) return null;
     if (built.trim() === title.trim()) return null;
     if (!inRange(built, ctx.range)) return null;
-    if (looksBland(built) || looksLikeClause(built)) return null;
+    if (looksBland(built) || looksLikeClause(built) || looksLikeSerial(built)) return null;
     return built;
   };
 
@@ -451,7 +460,40 @@ export function fitTitleToRange(
     return { title: next, note: null };
   }
 
+  // 最后一道：交付的标题不能是车牌/型号/参数（下限分支可能拼出锚点，也不能是「ISO 3200」）
+  if (shapeOf(next) !== 'numbered' && looksLikeSerial(next)) {
+    const rebuilt = rebuild(next, { story: ctx.story, style: ctx.style, range: { min, max }, index: ctx.index }, pathOf(ctx.existingTitles ?? [], []));
+    if (rebuilt && titleChars(rebuilt) >= min && titleChars(rebuilt) <= max) {
+      return { title: rebuilt, note: '标题是车牌/型号/参数，换成「' + rebuilt + '」' };
+    }
+  }
+
   return { title: next, note: null };
+}
+
+/**
+ * 0.8.5：车牌、车型、设备参数、纯编号 —— 这些东西印在物件上，不是作品的名字。
+ * 用户拿一张车的照片，模型交了「粤B·8Z123」当标题：字数、句式都对，但那是一块铁皮上的字。
+ * 这条判定用在两处：模型交来的标题（refineTitle）与本地拼出来的候选（rebuild/回收）都要过。
+ * 注意别误伤合法的年份地名（「1978，汉口」带中文，放过）。
+ */
+const PLATE_RE = /[京津沪渝冀豫云辽黑湘皖鲁新苏浙赣鄂桂甘晋蒙陕吉闽贵粤青藏川宁琼使领警学][A-Z][·・\-]?[A-Z0-9]{4,6}/i;
+const PARAM_RE = /\b(?:iso\s*\d+|f\s*\/?\s*\d+(?:\.\d+)?|\d+\s*\/\s*\d+\s*s)\b/i;
+
+export function looksLikeSerial(title: string): boolean {
+  const t = title.trim();
+  if (!t) return false;
+  if (PLATE_RE.test(t)) return true;
+  if (PARAM_RE.test(t)) return true;
+  const digits = (t.match(/\d/g) ?? []).length;
+  const latin = (t.match(/[A-Za-z]/g) ?? []).length;
+  const hasCjk = /[\u4e00-\u9fa5]/.test(t);
+  // 纯型号 / 纯编号（X5、E300L、A7L）：没有中文、字母数字混排
+  if (!hasCjk && latin > 0 && digits > 0) return true;
+  // 数字太多的「标题」（编号、序列）：六位以上基本是流水号/时间戳，不是名字。
+  // 四位数字带中文的放过（「1978，汉口」是好标题）。
+  if (digits >= 6) return true;
+  return false;
 }
 
 /** 标题按字算（Array.from），与 story-length 的口径一致 */
