@@ -923,14 +923,20 @@ html[data-motion='drift'] .ps-drift-slow {
 
 /* 0.8.1：项目工作台（/projects/[id]）不经过 AppShell，普通页面的 3D 转场管不到它，
    所以「点卡片进项目」以前是一帧硬切。现在由两部分拼成一次过门：
-     · lib/page-veil 在点击时把一层帷幕盖上来，挂载后抹掉
-     · 下面这段让工作台自己从 1.016 倍收正、同时淡入 —— 镜头推近再落定
+     · lib/page-veil 在点击时把一层极薄的雾盖上来，挂载后抹掉
+     · 下面这段让工作台自己从 1.03 倍收正 —— 镜头推近再落定
    和 ps-page-next 一样只用 opacity + transform；fill-mode 用 backwards，
-   跑完不留下 transform，否则会变成 fixed 后代的包含块（0.5.5 那个浮层跑出屏幕的坑）。 */
+   跑完不留下 transform，否则会变成 fixed 后代的包含块（0.5.5 那个浮层跑出屏幕的坑）。
+
+   0.8.5：这段动画不再在挂载时自己播，而是等帷幕揭开的同一刻才挂上这个类
+   （[projectId]/page.tsx 里 veilOut 的 onReveal 回调）。原来是「幕还没散，
+   页面已经 settle 完了」，于是只剩一层白幕突然消失 = 一闪屏。
+   另外把 from 的 opacity 从 0 提到 0.72：揭幕时页面已经是看得见的，只是还没落定，
+   这样才读得出「推近」，而不是「白屏之后凭空出现一屏」。 */
 @keyframes ps-workbench-settle {
   from {
-    opacity: 0;
-    transform: scale(1.016);
+    opacity: 0.72;
+    transform: scale(1.03);
   }
   to {
     opacity: 1;
@@ -938,11 +944,11 @@ html[data-motion='drift'] .ps-drift-slow {
   }
 }
 .ps-workbench-enter {
-  animation: ps-workbench-settle 320ms var(--ease-out) backwards;
+  animation: ps-workbench-settle 340ms var(--ease-out) backwards;
   transform-origin: 50% 35%;
 }
 html[data-motion='minimal'] .ps-workbench-enter {
-  animation-duration: 190ms;
+  animation-duration: 200ms;
 }
 html[data-motion='off'] .ps-workbench-enter,
 html[data-motion-page='off'] .ps-workbench-enter {

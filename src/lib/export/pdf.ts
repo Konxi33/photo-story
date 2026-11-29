@@ -613,7 +613,9 @@ export async function buildAlbumHtml(params: ExportPdfParams): Promise<string> {
   .ov-kicker { font-size:7.5pt; letter-spacing:.32em; color:var(--ink-soft); font-variant-numeric:tabular-nums; }
   .ov-title { margin: 0; font-size:16pt; text-align:left; letter-spacing:.02em; }
   .ov-count { margin-left:auto; font-size:8pt; color:var(--ink-soft); }
-  .ov-grid { display:grid; gap: 5mm 4mm; margin:auto 0; align-items:start; }
+  /* 0.8.5：少张照片时整墙不再悬在页面中间（之前 margin:auto 0 上下居中，
+     4 张时标题下方空一大块、下面更空），改成贴着标头往下排。 */
+  .ov-grid { display:grid; gap: 5mm 4mm; margin:3mm 0 auto; align-items:start; }
   .ov-grid.cols-2 { grid-template-columns: repeat(2, 1fr); }
   .ov-grid.cols-3 { grid-template-columns: repeat(3, 1fr); }
   .ov-grid.cols-4 { grid-template-columns: repeat(4, 1fr); }

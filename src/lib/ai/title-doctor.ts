@@ -7,7 +7,7 @@
  * 光靠提示词治不住，所以这里加一道机械判定 + 机械重写：
  *
  *  1. 判「句子感」：带人称/指示代词的、带谓词又带「的」的、以「的/着/了/在/是」收尾的，一律算句子。
- *  2. 判「句式撞车」：一批照片里同一种句式（地名+时刻 / 单词 / 编号 / 并置）超过 3 张，就换一种。
+ *  2. 判「句式/套话」：写成整句的、空泛套话的、超过字数的才动手；单纯的句式统一不动。
  *  3. 重写只用赛事命名的四种构件，且只用照片自己正文里出现过的词：
  *     地名 + 时刻（「青石桥，清晨五点」）、单一实物词（「盐」）、无题编号（「无题 No.04」）、并置（「椅子与雨」）。
  *     ——不用正文里没有的词硬凑，凑不出来就退到编号，编号永远成立。
@@ -46,10 +46,37 @@ const THING_WORDS = [
   '电表', '门牌', '天线', '树', '叶子', '猫', '狗', '鸟', '云', '雾', '雪', '风',
 ];
 
-const CLAUSE_LEAD = /(它|他|她|我|你|这|那|其|还是|就是|只是|也是|都是|但是|因为|所以|不过|而且|如果|虽然)/;
+const CLAUSE_LEAD = /^(它|他|她|我|你|我们|他们|她们)(?=$|[^的])/;
 const CLAUSE_VERB = /(在|是|有|把|被|着|了|过|都|还|也|又|才|就|正|刚|要|会|能|让|给)/;
 /** 句子骨架：把字句、被字句、动词补语（洗得发白）—— 画册目录里不会出现这几种结构 */
 const CLAUSE_FRAME = /[把被得]/;
+/**
+ * 「半句解释」的骨架：副词 + 位移动词，收在名词上（「光只到了半条街」「雨一直落到伞上」）。
+ * 这类一眼就是被截断的一句话，目录里不会这么写；而「玻璃上凝了水汽」这种
+ * 主谓 + 宾语的短句是合格的图注，不能一起打死。
+ */
+const CLAUSE_HALF = /(只|一直|正在|已经|还在|都|也|又|就|才|从不|从没)(能|会|要|在|还)?(到|走|落|亮|灭|停|散|照|淌|流|过|进|出|开|合|翻|飘|倒|铺|爬|退|来|去)/;
+
+/**
+ * 句子感：这批标题里最刺眼的那种「散文半句」。
+ * 0.8.5 改窄了：以前 CLAUSE_LEAD 里有「这/那」，于是「虚焦的那朵」「那天的光」
+ * 这种完全合格的省略式名词短语被判成整句、被机械改成「无题 No.10」——
+ * 好标题被改坏，比坏标题漏过去更伤。
+ */
+export function looksLikeClause(title: string): boolean {
+  const t = title.trim();
+  if (!t) return false;
+  if (CLAUSE_FRAME.test(t)) return true;
+  if (/[的着了在是和与把被还也都就才又很更最]$/.test(t)) return true;
+  if (CLAUSE_VERB.test(t) && t.includes('的')) return true;
+  if (CLAUSE_HALF.test(t) && CLAUSE_VERB.test(t)) return true;
+  // 人称代词起头还要带谓词骨架才算句子（「它站在雨里」是，「他乡的灯」不是）
+  if (CLAUSE_LEAD.test(t) && (CLAUSE_VERB.test(t.slice(2)) || t.length > 6)) return true;
+  // 逗号后面接一长段（「北岸，雨把牌子洗得发白」）：地名 + 时刻 只允许两段都短
+  const parts = t.split(/[，,]/).filter(Boolean);
+  if (parts.length === 2 && parts[1]!.length > 6) return true;
+  return false;
+}
 
 /**
  * 在一段正文里挑一个构件词。挑**最长的那个**——「桥头」比「桥」具体，
@@ -100,20 +127,6 @@ export function shapeOf(title: string): TitleShape {
   return 'proper';
 }
 
-/** 句子感：这批标题里最刺眼的那种「散文半句」 */
-export function looksLikeClause(title: string): boolean {
-  const t = title.trim();
-  if (!t) return false;
-  if (CLAUSE_LEAD.test(t)) return true;
-  if (CLAUSE_FRAME.test(t)) return true;
-  if (CLAUSE_VERB.test(t) && t.includes('的')) return true;
-  if (/[的着了在是和与把被还也都就才又很更最]$/.test(t)) return true;
-  // 逗号后面接一长段（「北岸，雨把牌子洗得发白」）：地名 + 时刻 只允许两段都短
-  const parts = t.split(/[，,]/).filter(Boolean);
-  if (parts.length === 2 && parts[1]!.length > 6) return true;
-  return false;
-}
-
 /**
  * 空的套话词。模型最爱拿它们拼标题，读起来「像标题」但其实什么都没说：
  * 「时光的痕迹」「光影之间」「岁月的温柔」。
@@ -158,9 +171,12 @@ export function countTitleShapes(titles: string[]): Partial<Record<TitleShape, n
 const builders = {
   place(story: string): string | null {
     const { place, time } = storyTokens(story);
-    if (place && time) return `${place}，${time}`;
-    if (place) return place;
-    if (time) return time;
+    // 单字地名太泛（「街，夜里」还不如不写），要么两段都在 2 字以上、要么只有一段够长
+    const p = place && titleChars(place) >= 2 ? place : null;
+    const t = time && titleChars(time) >= 2 ? time : null;
+    if (p && t) return `${p}，${t}`;
+    if (p) return p;
+    if (t) return t;
     return null;
   },
   single(story: string): string | null {
@@ -210,7 +226,41 @@ interface Range {
 }
 
 function inRange(text: string, range: Range): boolean {
-  return text.length <= range.max;
+  const n = titleChars(text);
+  return n >= range.min && n <= range.max;
+}
+
+/**
+ * 0.8.5：从模型自己写的那句话里**回收**一个名字。
+ *
+ * 整句/套话必须重写，但重写成「地名＋时刻」的模板（甚至「无题 No.10」）反而更人机。
+ * 模型那句「光只到了半条街」里其实已经有现成的名字 —— 最后一个助词后面的「半条街」。
+ * 所以先在这条标题自己身上拆：去掉状语、去掉助词前的动作，剩下的名词短语
+ * 只要落在字数区间里、不是套话、不再是句子，就直接用它。
+ */
+function salvageName(title: string, range: Range): string | null {
+  const parts = title
+    .split(/[，,。；;：:、]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const candidates: string[] = [];
+  for (const part of parts) {
+    let cut = -1;
+    for (const ch of ['了', '着', '过', '得', '把', '被', '的']) {
+      cut = Math.max(cut, part.lastIndexOf(ch));
+    }
+    if (cut >= 0 && cut < part.length - 1) candidates.push(part.slice(cut + 1));
+    candidates.push(part.replace(/^(这|那|它|他|她|我|你|还是|就是|只是|也是|都是|但是|因为|所以|不过|而且|如果|虽然)+/, ''));
+  }
+  const ok = candidates
+    .map((s) => s.replace(/^[的了着过]+/, '').trim())
+    // 回收的必须是一个「名字」：带着 在/了/把/被/让/给/往/从 这些功能词的还是句子碎片，不要
+    .filter((s) => s && !/[了着过在把被得让人给朝向往从对为用是有就]/.test(s))
+    .filter((s) => s && !looksBland(s) && !looksLikeClause(s) && inRange(s, range));
+  if (!ok.length) return null;
+  // 挑最长的那个：信息最多，也最像一个名字
+  ok.sort((a, b) => titleChars(b) - titleChars(a));
+  return ok[0]!;
 }
 
 /**
@@ -218,7 +268,6 @@ function inRange(text: string, range: Range): boolean {
  * 只在这几种情况下动手，其余原样放行（模型偶尔也能写对，不要一律重写）：
  *  - 有句子感（clause）
  *  - 超长（> max）
- *  - 同一种句式在已用标题里已经出现 3 次以上
  */
 export function refineTitle(
   title: string,
@@ -258,15 +307,11 @@ export function refineTitle(
     if (next) return { title: next, note: '超过 ' + String(range.max) + ' 字，截短' };
   }
 
-  if (existing.length >= SHAPE_REPEAT_LIMIT) {
-    const sameShape = existing.filter((t) => shapeOf(t) === shape).length;
-    if (sameShape >= SHAPE_REPEAT_LIMIT && shape !== 'numbered') {
-      const next = rebuild(title, ctx, pathOf(existing, [shape]));
-      if (next && next !== title) {
-        return { title: next, note: '同一种句式已经用了 ' + String(sameShape) + ' 张，换一种' };
-      }
-    }
-  }
+  // 0.8.5：原来这里有一条「同一种句式用满三次就自动重写」的规则，删掉了。
+  // 用户选的就是**一种**命名法（「地名与时刻」「单词」…），整批统一是要求，不是毛病；
+  // 而自动重写只能靠正则从正文里抽词拼模板（「青石桥，清晨五点」），拼出来语义常偏，
+  // 一排开就是同一个模子 —— 用户说的「很人机」有相当一部分是这条规则制造的。
+  // 句式节奏上的问题交给提示词（同一命名法内部换措辞、错开字数），不再机械替换模型写的具体观察。
 
   return { title, note: null };
 }
@@ -296,17 +341,31 @@ function rebuild(
   // 句式用得越少越优先：地名+时刻用多了就先试单词，反之亦然
   order.sort((a, b) => (shapeCounts[a as TitleShape] ?? 0) - (shapeCounts[b as TitleShape] ?? 0));
 
-  for (const key of order) {
+  const attempt = (key: (typeof order)[number]): string | null => {
     const built =
       key === 'numbered'
         ? builders.numbered(ctx.index ?? 1)
         : (builders[key] as (s: string) => string | null)(story);
-    if (!built) continue;
-    if (built === title) continue;
-    if (!inRange(built, ctx.range)) continue;
+    if (!built) return null;
+    if (built.trim() === title.trim()) return null;
+    if (!inRange(built, ctx.range)) return null;
+    if (looksBland(built) || looksLikeClause(built)) return null;
     return built;
+  };
+
+  // 1) 先从模型自己写的那句里回收「像名字的」长片段（「光只到了半条街」→「半条街」）。
+  //    只收 3 字以上的：两字的片段太泛（「很久」「发白」），那种不如按命名法正着造一个。
+  const salvaged = ctx.style === 'symbol' ? null : salvageName(title, ctx.range);
+  if (salvaged && titleChars(salvaged) >= 3 && salvaged !== title) return salvaged;
+
+  // 2) 按用户选的命名法正着造一个（编号除外，它永远垫底）
+  for (const key of order) {
+    if (key === 'numbered') continue;
+    const built = attempt(key);
+    if (built) return built;
   }
-  return null;
+  // 3) 编号兜底
+  return attempt('numbered');
 }
 
 /**
@@ -352,15 +411,17 @@ export function fitTitleToRange(
     // 先试锚点：正文里出现过的地点/时刻/物名，拼成「地名，时刻」或「物名」
     const tokens = storyTokens(ctx.story);
     const extras: string[] = [];
-    if (tokens.time && !next.includes(tokens.time)) extras.push(tokens.time);
-    if (tokens.place && !next.includes(tokens.place)) extras.push(tokens.place);
+    // 0.8.5：锚点必须是像「名字」的词（≥2 字），单字拼音级碎片拼进去只会更怪。
+    if (tokens.time && tokens.time.length >= 2 && !next.includes(tokens.time)) extras.push(tokens.time);
+    if (tokens.place && tokens.place.length >= 2 && !next.includes(tokens.place)) extras.push(tokens.place);
     for (const thing of tokens.things) {
-      if (!next.includes(thing)) extras.push(thing);
+      if (thing.length >= 2 && !next.includes(thing)) extras.push(thing);
       if (extras.length >= 3) break;
     }
     // 一个锚点往往不够（「雨，清晨」才 4 字），所以还要试「锚点 + 锚点」的组合，
     // 拼出来仍然是一个能指认的名字，不是形容词堆砌。
-    const joiners = ['，', '·', '', ' '];
+    // 0.8.5：连接符只留「，」和「·」—— 之前还有 '' 和空格，会拼出「雨面馆」这种生造词。
+    const joiners = ['，', '·'];
     const combos: string[][] = [];
     for (const extra of extras) combos.push([extra]);
     for (let i = 0; i < extras.length; i += 1) {

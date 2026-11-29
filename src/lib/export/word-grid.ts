@@ -38,6 +38,7 @@ import type { ExportSettings, Photo, PhotoAnalysis, Technique } from '@/types/do
 
 import { type BlockContext, buildPhotoSection, renderBlock } from './body';
 import { type CanvasCell, planCanvasPage } from './canvas';
+import { blockHasContent } from './bands';
 import { type PhotoBlockId, resolveBlocks } from './blocks';
 import { layoutOrder } from './layout';
 import { buildRunStyle } from './fonts';
@@ -571,8 +572,23 @@ export function buildSingleFlowSection(params: SingleFlowParams): (Paragraph | T
   const analysis = photo.analysis;
   if (!analysis) return [];
 
-  const openSettings = { ...settings, useGrid: false } as ExportSettings;
   const order = layoutOrder(resolveLayout(settings));
+  // 0.8.5：单栏流式也要跟画布一致。
+  // resolveLayout 会按 settings.blocks 推出一套 include* 开关，但 document.ts 传给这里的
+  // settings.blocks 已经换成画布上的 items，两个来源一错位，「画布上明明摆着拍摄手法 /
+  // 标签 / 氛围 / 无障碍，Word 里却一个都没有」（PDF 有、Word 没有，用户说「根本不是一个样子」）。
+  // 所以这里直接以解析出来的 order 为准重算开关 —— 画布上有的块，Word 一定印。
+  const included = new Set<PhotoBlockId>(order);
+  const openSettings = {
+    ...settings,
+    useGrid: false,
+    includeStory: included.has('story') || settings.includeStory !== false,
+    includeTechnique:
+      included.has('technique') || included.has('params') || included.has('score') || included.has('advice'),
+    includeTags: included.has('tags'),
+    includeMood: included.has('mood'),
+    includeAlt: included.has('alt'),
+  } as ExportSettings;
   let ids: PhotoBlockId[] = order.filter((id) => id !== 'image');
   const out: (Paragraph | Table)[] = [];
 
@@ -626,6 +642,10 @@ export function buildSingleFlowSection(params: SingleFlowParams): (Paragraph | T
     .filter(Boolean)
     .join(' ');
   const costOf = (id: PhotoBlockId): number => {
+    // 0.8.5：没有内容的块不占高度。以前 `total` 对每个 id 都按一个固定值累加
+    // （标签/氛围/类别/无障碍各 0.9cm、评分 2.4cm），照片缺这些字段时估高凭空多出
+    // 五六厘米 —— 预算被吃掉，照片只好缩小，页底就空掉半页。
+    if (!blockHasContent(id, photo, openSettings)) return 0;
     if (id === 'story') return need(analysis.story, 10.5) + 0.7;
     if (id === 'score') return 2.4;
     if (id === 'advice') return adviceText.trim() ? need(adviceText, 9.5) + 2.4 : 0;
@@ -679,6 +699,7 @@ export function buildSingleFlowSection(params: SingleFlowParams): (Paragraph | T
   while (budget() < imageH && imageH > MIN_IMAGE) {
     imageH = Math.max(MIN_IMAGE, imageH * 0.88);
   }
+
   const imageFrame = {
     widthCm,
     heightCm: imageH,
@@ -780,7 +801,9 @@ export function buildSingleFlowSection(params: SingleFlowParams): (Paragraph | T
     };
     const flat = renderFlatBlock({ id, analysis, widthCm: contentCm, index });
     if (flat && flat.length > 0) return flat;
-    return renderBlock(id, ctx, {}, true);
+    const res = renderBlock(id, ctx, {}, true, true);
+
+    return res;
   };
 
   // 标题组（序号 + 标题）紧随其后；在没有标题的版式里也别把图顶到最上面
@@ -809,7 +832,8 @@ export function buildSingleFlowSection(params: SingleFlowParams): (Paragraph | T
     rest.unshift('caption');
   }
   for (const id of rest) {
-    out.push(...render(id));
+    const part = render(id);
+    out.push(...part);
   }
   // 有章头时，章头第一段自己带 pageBreakBefore；再塞一个分页段会多出整张白纸
   if (params.pageBreakBefore && (!params.heading || params.heading.length === 0)) {

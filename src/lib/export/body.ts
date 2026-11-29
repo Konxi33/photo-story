@@ -263,15 +263,25 @@ function resolveImageFrame(
   return { widthCm: base.widthCm, heightCm };
 }
 
-/** 按板块逐个渲染（每个函数只负责自己那几段） */
+/**
+ * 按板块逐个渲染（每个函数只负责自己那几段）
+ *
+ * 0.8.5：`flow` = Word 单栏流式（document.ts 的 canvasFlow=false 那条路）。
+ * 网格/画布里这些板块落在窄格子里，居中、左右留边看着才不散；但单栏流式是整页宽，
+ * 同样的居中会让「标签 / 氛围 / 无障碍 / 拍摄手法」几个块缩在页面中间，用户的原话是
+ * 「跟 PDF 根本不是一个样子」。流式下统一改左对齐、去左右内缩，跟 PDF 的观感对齐。
+ */
 export function renderBlock(
   id: PhotoBlockId,
   ctx: BlockContext,
   lead: LeadFlags,
   isTail: boolean,
+  flow = false,
 ): (Paragraph | Table)[] {
   const analysis = ctx.analysis;
   const settings = ctx.settings;
+  const wideAlign = flow ? AlignmentType.LEFT : AlignmentType.CENTER;
+  const flowInset = flow ? 0 : WORD_BODY.techniqueInsetTwips;
 
   switch (id) {
     case 'index':
@@ -283,7 +293,7 @@ export function renderBlock(
       return [
         blockParagraph({
           ctx,
-          alignment: AlignmentType.CENTER,
+          alignment: wideAlign,
           spacing: { before: 0, after: WORD_BODY.gapAfterTitlePt * 20, line: 288 },
           children: [
             new TextRun({
@@ -401,7 +411,7 @@ export function renderBlock(
       return [
         blockParagraph({
           ctx,
-          alignment: AlignmentType.CENTER,
+          alignment: wideAlign,
           spacing: { before: WORD_BODY.gapBeforeTechniquePt * 20, after: 40, line: 240 },
           children: [
             new TextRun({
@@ -443,7 +453,7 @@ export function renderBlock(
             after: WORD_BODY.gapAfterTechniquePt * 20,
             line: 240,
           },
-          indent: { left: WORD_BODY.techniqueInsetTwips, right: WORD_BODY.techniqueInsetTwips },
+          indent: { left: flowInset, right: flowInset },
           children: [
             new TextRun({
               ...buildRunStyle(WORD_FONTS.techniqueLabel, { color: toDocxColor(WORD_COLORS.midGray) }),
@@ -468,7 +478,7 @@ export function renderBlock(
               hangingTwips: WORD_BODY.techniqueHangingIndentTwips,
               lineTwips: WORD_BODY.techniqueLineTwips,
               spaceAfterPt: 2,
-              insetTwips: WORD_BODY.techniqueInsetTwips,
+              insetTwips: flowInset,
               keepNext: ctx.sticky && !(isTail && i === items.length - 1),
             },
           ),
@@ -483,7 +493,7 @@ export function renderBlock(
       return [
         blockParagraph({
           ctx,
-          alignment: AlignmentType.CENTER,
+          alignment: wideAlign,
           spacing: { before: WORD_BODY.gapBeforeTagsPt * 20, after: 40, line: 240 },
           children: [
             new TextRun({
@@ -502,7 +512,7 @@ export function renderBlock(
       return [
         blockParagraph({
           ctx,
-          alignment: AlignmentType.CENTER,
+          alignment: wideAlign,
           spacing: { before: WORD_BODY.gapBeforeTagsPt * 20, after: 0, line: WORD_BODY.tagsLineTwips },
           children: [
             new TextRun({
@@ -521,7 +531,7 @@ export function renderBlock(
       return [
         blockParagraph({
           ctx,
-          alignment: AlignmentType.CENTER,
+          alignment: wideAlign,
           spacing: { before: 0, after: 40, line: 240 },
           children: [
             new TextRun({
@@ -540,7 +550,7 @@ export function renderBlock(
       return [
         blockParagraph({
           ctx,
-          alignment: AlignmentType.CENTER,
+          alignment: wideAlign,
           spacing: { before: 0, after: 40, line: 240 },
           children: [
             new TextRun({

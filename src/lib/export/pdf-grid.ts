@@ -599,10 +599,10 @@ export function buildGridPhotoPage(params: GridPageParams): string {
     .map((cell) => {
       const fig = cell.id === 'image';
       const label = fig ? '' : MODULE_LABEL[cell.id] ?? '';
-      // 0.8.5：一格只有一行高（画布里氛围/标签/类别常常就是一格）时，标签单独占一行
-      // 会把内容挤得只剩半行、末行被 overflow 裁掉（审计报 clipped）。
-      // 这种格子改成「标签 · 内容」同一行，标签占宽度、不占高度。
-      const inline = label !== '' && cell.heightCm < 1.5;
+      // 0.8.5：一格只有一行时改成「标签 · 内容」同一行，标签占宽度、不占高度。
+      // 这个判断由 canvas.ts 在量高度时就定好了（写进 cell.inline），别在这里用高度再猜一次，
+      // 否则两边口径一错，标签会跟内容叠在一起。
+      const inline = cell.inline === true;
       const labelRoom = label && !inline ? 0.5 : 0;
       const boxW = Math.max(1, cell.widthCm - (inline ? 1.15 : 0.16));
       const boxH = Math.max(1, cell.heightCm - labelRoom);

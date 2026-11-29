@@ -109,15 +109,18 @@ describe('把句子换成命名法标题', () => {
     expect(out.title).toBe('无题 No.07');
   });
 
-  it('同一种句式用满三次就换一种', () => {
+  // 0.8.5：原来这条规则是「同一种句式用满三次就换一种」，靠正则抽词拼模板重写。
+  // 结果是第 4 张之后全被换成「青石桥，清晨五点」这类模板句 —— 用户说的「很人机」。
+  // 用户选的命名法本来就要求整批统一，所以现在只在「写成整句 / 套话 / 超长」时动手。
+  it('选定命名法后句式统一不再被机械重写', () => {
     const out = refineTitle('码头，凌晨', {
       story: '码头上立着一根铁皮杆，雨落在上面。',
       style: 'plain',
       range: { min: 2, max: 10 },
       existingTitles: ['北岸，十一月', '七楼，雨后', '青石桥，清晨五点'],
     });
-    expect(out.title).not.toBe('码头，凌晨');
-    expect(out.note).toContain('句式');
+    expect(out.title).toBe('码头，凌晨');
+    expect(out.note).toBeNull();
   });
 
   it('超长的标题按范围截短', () => {

@@ -94,12 +94,22 @@ export default function WorkbenchPage() {
    * 盖一下、揭一下、再跳一下，看起来就成了「一闪屏就到下一个界面」。
    */
   const veilLifted = useRef(false);
+  /**
+   * 0.8.5：工作台的「落定」动画不再在挂载时自己播，而是等帷幕揭开的**同一刻**再播
+   * （veilOut 的 onReveal）。这样「雾散」和「镜头从 1.03 收到 1」是同一段运动；
+   * 之前两边各播各的，帷幕还没散页面就已经settle完了，眼睛看到的就是
+   * 「白屏 → 换成新界面」，也就是用户说的「一闪屏就到下一个界面」。
+   * 默认 false = 不加动画类，页面本身就是可见的（动画没来也不会白屏）。
+   */
+  const [settling, setSettling] = useState(false);
   useEffect(() => {
     if (veilLifted.current || status !== 'ready') return;
     veilLifted.current = true;
     // 两帧：一帧让照片墙完成布局，一帧让首帧样式生效，然后再揭
     requestAnimationFrame(() => {
-      requestAnimationFrame(() => veilOut(0));
+      requestAnimationFrame(() => {
+        veilOut(0, () => setSettling(true));
+      });
     });
   }, [status]);
 
@@ -997,7 +1007,9 @@ export default function WorkbenchPage() {
   );
 
   return (
-    <div className="ps-workbench-enter min-h-dvh bg-paper">
+    <div
+      className={`min-h-dvh bg-paper ${settling ? 'ps-workbench-enter' : ''}`}
+    >
       <AppHeader
         projectName={project.name}
         onBack={handleBack}

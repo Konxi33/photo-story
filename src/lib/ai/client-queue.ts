@@ -110,6 +110,9 @@ export async function runBatchAnalysis(options: BatchAnalyzeOptions): Promise<Ba
         try {
           result = await analyzePhotoLocally(photo.id, asset.blob, asset.mime, controller.signal, {
             titleStyle: style?.titleStyle,
+            // 0.8.5：标题字数范围一直没往上传（工作台明明在传，这一层吞了），
+            // 所以用户改「标题字数」在批量生成里完全没反应。补上。
+            titleRange: style?.titleRange,
             narrativeStyle: style?.narrativeStyle,
             storyLength: style?.storyLength,
             existingTitles: [...usedTitles],
