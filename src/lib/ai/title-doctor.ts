@@ -308,3 +308,84 @@ function rebuild(
   }
   return null;
 }
+
+/**
+ * 0.8.5：把标题**真正**塞进用户设的字数区间。
+ *
+ * 以前只有上限生效（`refineTitle` 里 `title.length > range.max` 才动手），下限从来没人管 ——
+ * 用户把区间设成「4–12 字」，拿到一个两个字的词，就会觉得「字数限制没用」。
+ * 这里做最后一道收口：
+ *   1. 超上限：在逗号/破折号/空格处切；切不出就硬截；
+ *   2. 低于下限：先用正文里的锚点（地点、时刻、物名）把标题补成一段可指认的名字，
+ *      补不到就换个更长的句式重写，实在不行才原样放行（不硬塞形容词凑字数）。
+ */
+export function fitTitleToRange(
+  title: string,
+  ctx: { story?: string; style?: TitleStyle; range: Range; index?: number; existingTitles?: string[] },
+): { title: string; note: string | null } {
+  const min = Math.max(1, Math.floor(ctx.range.min));
+  const max = Math.max(min, Math.floor(ctx.range.max));
+  let next = title.trim();
+  if (!next) return { title, note: null };
+
+  if (titleChars(next) > max) {
+    const chars = Array.from(next);
+    let cut = -1;
+    // 切点必须落在 max 以内（i 个字 → slice(0,i) 就是 i 个字），
+    // 否则「青石桥，清晨五点半，雾还没散」设 6 字会被切到 9 字还超着走。
+    for (let i = Math.min(max, chars.length) - 1; i >= Math.max(1, Math.floor(max * 0.45)); i -= 1) {
+      const ch = chars[i]!;
+      if ('，,、·—：: '.includes(ch)) {
+        cut = i;
+        break;
+      }
+    }
+    next = cut > 0 ? chars.slice(0, cut).join('').trim() : chars.slice(0, max).join('').trim();
+    if (!next) next = chars.slice(0, max).join('').trim();
+    if (titleChars(next) < titleChars(title)) {
+      return { title: next, note: '超过 ' + String(max) + ' 字，收到 ' + String(titleChars(next)) + ' 字' };
+    }
+  }
+
+  if (titleChars(next) < min) {
+    const before = next;
+    // 先试锚点：正文里出现过的地点/时刻/物名，拼成「地名，时刻」或「物名」
+    const tokens = storyTokens(ctx.story);
+    const extras: string[] = [];
+    if (tokens.time && !next.includes(tokens.time)) extras.push(tokens.time);
+    if (tokens.place && !next.includes(tokens.place)) extras.push(tokens.place);
+    for (const thing of tokens.things) {
+      if (!next.includes(thing)) extras.push(thing);
+      if (extras.length >= 3) break;
+    }
+    // 一个锚点往往不够（「雨，清晨」才 4 字），所以还要试「锚点 + 锚点」的组合，
+    // 拼出来仍然是一个能指认的名字，不是形容词堆砌。
+    const joiners = ['，', '·', '', ' '];
+    const combos: string[][] = [];
+    for (const extra of extras) combos.push([extra]);
+    for (let i = 0; i < extras.length; i += 1) {
+      for (let j = i + 1; j < extras.length; j += 1) combos.push([extras[i]!, extras[j]!]);
+    }
+    for (const combo of combos) {
+      for (const joiner of joiners) {
+        const candidate = next + joiner + combo.join(joiner);
+        if (titleChars(candidate) >= min && titleChars(candidate) <= max && !ctx.existingTitles?.includes(candidate)) {
+          return { title: candidate, note: '不足 ' + String(min) + ' 字，补成「' + candidate + '」' };
+        }
+      }
+    }
+    // 再试重写一个更长的句式（地名 + 时刻、并置）
+    const rebuilt = rebuild(before, { story: ctx.story, style: ctx.style, range: { min, max }, index: ctx.index }, pathOf(ctx.existingTitles ?? [], []));
+    if (rebuilt && titleChars(rebuilt) >= min && titleChars(rebuilt) <= max) {
+      return { title: rebuilt, note: '不足 ' + String(min) + ' 字，换成「' + rebuilt + '」' };
+    }
+    return { title: next, note: null };
+  }
+
+  return { title: next, note: null };
+}
+
+/** 标题按字算（Array.from），与 story-length 的口径一致 */
+function titleChars(text: string): number {
+  return Array.from(text.replace(/\s+/g, '')).length;
+}

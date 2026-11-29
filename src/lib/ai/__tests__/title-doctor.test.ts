@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { TITLE_RANGES, clampTitleRange } from '@/config/styles';
-import { countTitleShapes, looksBland, looksLikeClause, refineTitle, shapeOf } from '@/lib/ai/title-doctor';
+import { countTitleShapes, fitTitleToRange, looksBland, looksLikeClause, refineTitle, shapeOf } from '@/lib/ai/title-doctor';
 import { normalizePhotoAnalysis } from '@/lib/ai/schema';
 import type { PhotoAnalysis } from '@/types/domain';
 
@@ -165,5 +165,45 @@ describe('标题字数范围', () => {
       { titleRange: { min: 2, max: 6 }, titleStyle: 'plain' },
     );
     expect(result.data.title.length).toBeLessThanOrEqual(6);
+  });
+});
+
+describe('0.8.5 标题字数双向强制（fitTitleToRange）', () => {
+  const countChars = (text: string): number => Array.from(text.replace(/\s+/g, '')).length;
+  const ctx = {
+    story: '青石桥的桥头，清晨五点半，雾还没散。',
+    style: 'plain' as const,
+    index: 1,
+  };
+
+  it('超上限时在标点处收短', () => {
+    const out = fitTitleToRange('青石桥，清晨五点半，雾还没散', { ...ctx, range: { min: 2, max: 6 } });
+    expect(countChars(out.title)).toBeLessThanOrEqual(6);
+    expect(out.note).not.toBeNull();
+  });
+
+  it('低于下限时用故事里的地名/时刻补足，而不是塞形容词', () => {
+    const out = fitTitleToRange('雨', { ...ctx, range: { min: 6, max: 10 } });
+    expect(countChars(out.title)).toBeGreaterThan(1);
+    expect(out.title.includes('青石桥') || out.title.includes('清晨')).toBe(true);
+    expect(/安静|美好|温柔|高级感|氛围感/.test(out.title)).toBe(false);
+  });
+
+  it('已经落在区间里的标题原样返回', () => {
+    const out = fitTitleToRange('桥头，清晨', { ...ctx, range: { min: 2, max: 8 } });
+    expect(out.title).toBe('桥头，清晨');
+    expect(out.note).toBeNull();
+  });
+
+  it('一个字都不许超（收尾流程也守得住）', () => {
+    const result = normalizePhotoAnalysis(
+      analysis({
+        title: '雨夜面馆门口那把翻着的塑料椅',
+        story: '青石桥的桥头，清晨五点半，雾还没散。面馆的灯先亮了，门口的塑料椅翻着。',
+      }),
+      { titleRange: { min: 4, max: 12 }, titleStyle: 'plain', storyLength: 'short' },
+    );
+    expect(result.data.title.length).toBeGreaterThanOrEqual(4);
+    expect(result.data.title.length).toBeLessThanOrEqual(12);
   });
 });

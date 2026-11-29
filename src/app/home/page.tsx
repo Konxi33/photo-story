@@ -36,6 +36,7 @@ import { APP_VERSION, ROUTES } from '@/config/app';
 import { ThemeToggle } from '@/components/theme-toggle';
 import { MODULES } from '@/config/modules';
 import { AssetRepository, PhotoRepository, ProjectRepository } from '@/lib/db';
+import { veilIn } from '@/lib/page-veil';
 import { withTimeout } from '@/lib/utils';
 import type { Photo, ProjectSummary } from '@/types/domain';
 
@@ -362,6 +363,9 @@ function ResumeCard({ card, loading }: { card: Card | null; loading: boolean }) 
   return (
     <Link
       href={ROUTES.project(card.id)}
+      // 0.8.5：按下就盖帷幕，别等 click —— 等 click 就来不及了（见 lib/page-veil）
+      onPointerDown={() => veilIn(card.name)}
+      onClick={() => veilIn(card.name)}
       className="group relative flex min-h-[188px] overflow-hidden rounded-[18px] border border-line/60 bg-[var(--color-surface)] transition-[transform,box-shadow,border-color] duration-[380ms] ease-[var(--ease-out)] hover:-translate-y-0.5 hover:border-ink/15 hover:shadow-[var(--elev-hover)]"
     >
       <span className="relative w-[46%] shrink-0 overflow-hidden bg-surface-3">
@@ -492,6 +496,8 @@ function ShelfCard({ card }: { card: Card }) {
   return (
     <Link
       href={ROUTES.project(card.id)}
+      onPointerDown={() => veilIn(card.name)}
+      onClick={() => veilIn(card.name)}
       className="group ps-card ps-card-lift block overflow-hidden"
     >
       <span className="relative block aspect-[16/10] overflow-hidden bg-surface-3">

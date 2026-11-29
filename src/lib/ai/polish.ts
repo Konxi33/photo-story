@@ -9,8 +9,10 @@
 // 这一层只做保守修改：删掉、替换、统一标点。不改写内容，不新增信息。
 // 同一批照片的标题去重也在这里（标题撞车是最容易被看出来的破绽）。
 
-import type { PhotoAnalysis, TitleStyle } from '@/types/domain';
-import { refineTitle } from '@/lib/ai/title-doctor';
+import type { PhotoAnalysis, StoryLength, TitleStyle } from '@/types/domain';
+import { fitTitleToRange, refineTitle } from '@/lib/ai/title-doctor';
+import { countStoryChars, fitStoryToRange } from '@/lib/ai/story-length';
+import { getStoryLength } from '@/config/styles';
 
 /** 单个分析结果的收尾报告，方便开发时看「到底改了什么」 */
 export interface PolishNote {
@@ -504,10 +506,15 @@ export interface PolishOptions {
   titleStyle?: TitleStyle;
   /**
    * 0.8.2 补丁：用户在设置里定的标题字数范围。
-   * max 是硬约束（超了就截），min 只交给提示词与重写层尽力满足——
-   * 一个词的写法本来就可能只有一两个字，硬撑长反而更假。
+   * 0.8.5：min 也真正生效了（`fitTitleToRange` 会用正文锚点补到下限），
+   * 不再只是「交给提示词」。
    */
   titleRange?: { min: number; max: number };
+  /**
+   * 0.8.5：故事长度（短/中/长）。以前只写进提示词，模型超长就超长 ——
+   * 现在本地按句裁剪到区间内（`fitStoryToRange`），导出的版式才不会被正文撑爆。
+   */
+  storyLength?: StoryLength;
 }
 
 /**
@@ -542,6 +549,23 @@ export function polishAnalysis(analysis: PhotoAnalysis, options: PolishOptions =
   // 用原始正文会把「在这张照片中」这种报幕词捞成标题。
   const storyResult = polishStory(analysis.story);
   notes.push(...storyResult.notes);
+
+  // 0.8.5：故事长度本地收口。
+  // 设置里选「短（80–120 字）」，模型写 260 字也照单全收过 —— 用户设了等于没设，
+  // 导出的 PDF 里正文格被撑爆、Word 里图片和配文被挤到两页。这里按句裁到区间内。
+  const storyRange = getStoryLength(options.storyLength);
+  const fittedStory = fitStoryToRange(storyResult.story, { min: storyRange.min, max: storyRange.max });
+  if (fittedStory.trimmed) {
+    notes.push({
+      field: 'story',
+      from: storyResult.story,
+      to: fittedStory.text,
+      reason:
+        '超过 ' + String(storyRange.max) + ' 字（' + storyRange.label + '），按句收到 ' +
+        String(countStoryChars(fittedStory.text)) + ' 字',
+    });
+    storyResult.story = fittedStory.text;
+  }
 
   const titleResult = polishTitle(analysis.title, {
     story: storyResult.story,
@@ -585,6 +609,25 @@ export function polishAnalysis(analysis: PhotoAnalysis, options: PolishOptions =
       reason: refined.note ?? '换了一种句式',
     });
     title = refined.title;
+  }
+
+  // 0.8.5：最后再核一次字数区间 —— 上面每一步都可能把标题改长或改短
+  // （重写句式、补锚点、换名），用户设的 4–12 字必须真的落在里面。
+  const ranged = fitTitleToRange(title, {
+    story: storyResult.story,
+    style: options.titleStyle,
+    range: { min: options.titleRange?.min ?? 1, max: options.titleRange?.max ?? 14 },
+    index: used.length + 1,
+    existingTitles: used,
+  });
+  if (ranged.title !== title) {
+    notes.push({
+      field: 'title',
+      from: title,
+      to: ranged.title,
+      reason: ranged.note ?? '按设定的字数收口',
+    });
+    title = ranged.title;
   }
 
   const mood = collapse(analysis.mood)

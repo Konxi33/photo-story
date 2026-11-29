@@ -537,6 +537,9 @@ function ProjectCard({
           以前靠 onClick 跳转就会「点项目进不去」；链接由浏览器兜底，点了就一定能进。 */}
       <Link
         href={ROUTES.project(project.id)}
+        // 0.8.5：改成按下就盖帷幕。onClick 要等松开鼠标，那几十毫秒里
+        // 导航可能已经提交了，帷幕还没盖上 —— 看起来就是「一闪」。
+        onPointerDown={() => veilIn(project.name)}
         onClick={() => veilIn(project.name)}
         aria-label={`打开项目 ${project.name}`}
         className="block cursor-pointer rounded-[14px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink/40"

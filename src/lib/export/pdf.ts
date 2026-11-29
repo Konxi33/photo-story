@@ -624,23 +624,24 @@ export async function buildAlbumHtml(params: ExportPdfParams): Promise<string> {
   .ov-cell figcaption b { font-weight:400; color:var(--ink); margin-right:2mm; }
 
   .chips { display:flex; flex-wrap:wrap; gap:6px; justify-content:center; margin:0 0 12px; }
-  .chip { border:1px solid var(--hairline); background:var(--paper-soft); border-radius:4px;
-    padding:2px 7px; font-size:9pt; color:var(--ink); }
-  .chip b { color:var(--ink-soft); font-weight:400; margin-right:5px; }
-  .module { border:1px solid var(--hairline); background:var(--paper-soft); border-radius:6px;
-    padding:8px 10px; margin:0 0 10px; break-inside: avoid; }
+  /* 0.8.5：胶囊、评分卡、建议卡全部去掉描边和底色 —— 整页只保留一种线
+     （标签下面那道发丝线），层级靠字号与灰阶拉开。以前每块都有边框，
+     米白纸上边框几乎看不见、深色纸上又抢戏，读者只看到一堆框。 */
+  .chip { border:0; background:none; border-radius:0; padding:0; font-size:9pt; color:var(--ink); }
+  .chip b { color:var(--ink-soft); font-weight:400; margin-right:2.4mm; }
+  .module { border:0; background:none; border-radius:0; padding:0; margin:0 0 10px; break-inside: avoid; }
   .score { display:flex; align-items:center; gap:14px; }
   .score-num { font-size:24pt; font-weight:600; line-height:1; white-space:nowrap; }
   .score-num small { font-size:8pt; color:var(--ink-soft); font-weight:400; margin-left:3px; }
   .score-grid { flex:1; display:grid; grid-template-columns:1fr 1fr; gap:3px 16px; }
   .bar { display:grid; grid-template-columns:2.6em 1fr 2.2em; align-items:center;
     gap:6px; font-size:8.5pt; color:#6b6b6b; }
-  .bar i { display:block; height:3px; background:var(--hairline); border-radius:2px; overflow:hidden; }
-  .bar em { display:block; height:100%; background:#9a958a; }
+  .bar i { display:block; height:1px; background:var(--hairline); border-radius:0; overflow:hidden; }
+  .bar em { display:block; height:100%; background:var(--ink-soft); }
   .bar u { text-decoration:none; text-align:right; color:var(--ink); font-variant-numeric: tabular-nums; }
   .advice { display:grid; grid-template-columns:repeat(3, 1fr); gap:8px; margin:0 0 10px; }
-  .advice .card { border:1px solid var(--hairline); background:var(--paper-soft); border-radius:6px; padding:7px 9px;
-    break-inside: avoid; }
+  .advice .card { border:0; border-left:0.18mm solid var(--hairline); background:none; border-radius:0;
+    padding:0 0 0 2.4mm; break-inside: avoid; }
   .card-title { margin:0 0 4px; font-size:8.5pt; letter-spacing:.08em; color:var(--ink-soft); }
   .card-line { margin:0 0 2px; font-size:9pt; line-height:1.5; color:var(--ink); }
 
@@ -652,13 +653,19 @@ export async function buildAlbumHtml(params: ExportPdfParams): Promise<string> {
   .gpage { overflow:hidden; break-inside: avoid; position:relative; }
   .gpage:last-child { break-after: auto; }
   .gitem { position:absolute; min-height:0; overflow:hidden; }
-  .gitem-text { padding:0.4mm 0.6mm; }
-.gitem-text[data-label] { padding:4.2mm 1.6mm 1.2mm; border:0.2mm solid var(--hairline); border-radius:0.8mm; background:var(--paper-soft); }
-.gitem-text[data-label]::before {
-  content:attr(data-label);
-  position:absolute; left:0.6mm; top:1.1mm;
-  font-size:7pt; letter-spacing:.16em; color:var(--ink-soft);
-}
+  .gitem-text { display:flex; flex-direction:column; padding:0; }
+  /* 0.8.5：文字块 = 小标签 + 一道发丝线 + 内容。
+     线只画在标签下面，内容多高、线就跟着多高；画布里剩下的空间是干净的纸。
+     0.8.4 是给整格描边、内容顶在格里 —— 正文格常有六七厘米高、正文只有两行，
+     导出后就是一大片**空框**，看着像排版崩了（用户：「有一些方框它都直接不显示」）。 */
+  .glabel { margin:0; padding:0 0 0.9mm; flex:0 0 auto;
+    font-size:6.4pt; line-height:1.25; letter-spacing:.2em;
+    color:var(--ink-soft); border-bottom:0.18mm solid var(--hairline); }
+  .gbody { margin-top:1.2mm; flex:0 1 auto; min-height:0; overflow:hidden; }
+  /* 一格只有一行高时，标签与内容同排（标签占宽度、不占高度） */
+  .gbody-inline { margin-top:0; display:flex; align-items:baseline; gap:1.6mm; }
+  .glabel-inline { flex:0 0 auto; white-space:nowrap; font-size:6.4pt; letter-spacing:.14em; color:var(--ink-soft); }
+  .gbody-inline > * { min-width:0; flex:0 1 auto; }
   .gitem-fig { display:flex; align-items:center; justify-content:center; }
   .gitem figure { margin:0; width:100%; height:100%; display:flex; align-items:center; justify-content:center; }
   .gitem figure img { max-width:100%; max-height:100%; object-fit:contain;
@@ -687,10 +694,11 @@ export async function buildAlbumHtml(params: ExportPdfParams): Promise<string> {
     margin:0; text-align:left; font-size:1em; line-height:1.5;
     overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
   .gitem .tags { line-height:1.6; }
-  .gitem .chips { margin:0; justify-content:flex-start; align-content:flex-start; gap:1.2mm; }
+  .gitem .chips { margin:0; justify-content:flex-start; align-content:flex-start; gap:0.9mm 3.2mm; }
   /* 胶囊宽度参与折行计算，所以一律不换行（宽度按单行实测） */
-  .gitem .chip { font-size:1em; padding:0.3mm 1.2mm; line-height:1.35; white-space:nowrap; }
-  .gitem .module { margin:0; padding:1.2mm 1.6mm; }
+  .gitem .chip { font-size:1em; padding:0; line-height:1.35; white-space:nowrap; }
+  .gitem .chip b { margin-right:1.6mm; }
+  .gitem .module { margin:0; padding:0; }
   .gitem .score { gap:2.5mm; }
   .gitem .score.compact { display:block; }
   .gitem .score-num { font-size:2.2em; }
@@ -699,9 +707,9 @@ export async function buildAlbumHtml(params: ExportPdfParams): Promise<string> {
   .gitem .bar { font-size:0.85em; line-height:1.3; }
   .gscore-line { margin:0.4mm 0 0; font-size:0.9em; line-height:1.45; color:#6b6b6b;
     font-variant-numeric:tabular-nums; }
-  .gitem .advice { margin:0; gap:1.2mm; align-content:start;
+  .gitem .advice { margin:0; gap:2.6mm; align-content:start;
     grid-template-columns:repeat(auto-fit, minmax(4.2cm, 1fr)); }
-  .gitem .advice .card { padding:1mm 1.4mm; }
+  .gitem .advice .card { padding:0 0 0 1.8mm; }
   .gitem .card-title { font-size:0.85em; margin:0 0 0.5mm; line-height:1.35; }
   .gitem .card-line { font-size:1em; line-height:1.5; margin:0; overflow-wrap:anywhere; }
 

@@ -77,22 +77,31 @@ export default function WorkbenchPage() {
   const router = useRouter();
   const projectId = params.projectId;
 
-  /**
-   * 0.8.1：从书架点进来时，列表页先盖了一层帷幕（见 lib/page-veil）。
-   * 工作台挂载、首帧画完之后把帷幕抹掉，配合根节点上的 ps-workbench-enter
-   * 就是「镜头推进去、落定」。延迟一帧是为了让下面那排工具栏先完成布局，
-   * 否则抹掉帷幕的瞬间能看到内容从 0 高度展开。
-   */
-  useEffect(() => {
-    veilOut(60);
-  }, []);
-
   const [status, setStatus] = useState<LoadStatus>(() => (recallProject(projectId) ? 'ready' : 'loading'));
   const [project, setProject] = useState<Project | null>(() => recallProject(projectId));
   const [photos, setPhotos] = useState<Photo[]>([]);
   const [filter, setFilter] = useState<PhotoFilter>('all');
   const [hasKey, setHasKey] = useState(false);
   const [previews, setPreviews] = useState<Record<string, string>>({});
+
+  /**
+   * 0.8.1：从书架点进来时，列表页先盖了一层帷幕（见 lib/page-veil）。
+   * 工作台挂载、首帧画完之后把帷幕抹掉，配合根节点上的 ps-workbench-enter
+   * 就是「镜头推进去、落定」。
+   *
+   * 0.8.5：改成等数据真的就位（status === 'ready'）再揭幕。
+   * 0.8.1 是挂载就揭，底下其实还是空壳，揭完 60ms 内容才长出来 ——
+   * 盖一下、揭一下、再跳一下，看起来就成了「一闪屏就到下一个界面」。
+   */
+  const veilLifted = useRef(false);
+  useEffect(() => {
+    if (veilLifted.current || status !== 'ready') return;
+    veilLifted.current = true;
+    // 两帧：一帧让照片墙完成布局，一帧让首帧样式生效，然后再揭
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => veilOut(0));
+    });
+  }, [status]);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   // 0.7.7：「写法」面板——标题风格/叙事笔法/故事长度，项目里直接改

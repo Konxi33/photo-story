@@ -26,7 +26,7 @@ import type { ExportSettings, Photo, PhotoAnalysis, Technique } from '@/types/do
 
 import { planCanvasPage } from './canvas';
 import { HEAD_FONT_CSS, bodyFontOption } from './bookStyle';
-import { type ItemPlan } from './layout';
+import { blockNeedCm, type ItemPlan } from './layout';
 import { tidyParam } from './params';
 import {
   PT_TO_MM,
@@ -71,8 +71,13 @@ const MODULE_LABEL: Partial<Record<string, string>> = {
   alt: '无障碍',
 };
 
-/** `.gitem-text` 的内边距（mm）：0.4mm 上下 + 0.6mm 左右，写死在这里与 pdf.ts 的 CSS 对齐 */const BOX_PAD_X_MM = 1.2;
-const BOX_PAD_Y_MM = 0.8;
+/**
+ * 积木内框的安全余量（mm）。
+ * 0.8.5：文字块不再有内边距与整格描边，只剩标签下面那道线，所以余量可以收到很小 ——
+ * 测量宽度更接近真实可用宽度，长句能少断一行、标签能多留一个词。
+ */
+const BOX_PAD_X_MM = 0.4;
+const BOX_PAD_Y_MM = 0.4;
 
 const TECH_LABELS: { key: keyof Technique; label: string }[] = [
   { key: 'composition', label: '构图' },
@@ -288,13 +293,25 @@ function chipsHtml(params: NonNullable<PhotoAnalysis['params']>, pt: number, wid
   const chipPadMm = 2 * 1.2 + 2 * 0.265; // 左右 padding + 1px 边框
   const chipH = font.linePt * PT_TO_MM + 0.6 + 0.53;
   const gapMm = 1.2;
+  // 0.8.5：值本身已经带单位/前缀时不再重复印标签。
+  // 以前 `ISO 3200` 会渲染成「ISOISO 3200」—— 标签一个 ISO、值里又一个 ISO。
+  const stripLabel = (label: string, value: string): { label: string; value: string } => {
+    const v = value.trim();
+    if (v.slice(0, label.length).toLowerCase() === label.toLowerCase()) {
+      return { label: '', value: v.slice(label.length).trim() };
+    }
+    return { label, value: v };
+  };
   const items = [
     ['焦段', tidyParam(params.focalLength, 'focal')],
     ['光圈', tidyParam(params.aperture, 'aperture')],
     ['快门', tidyParam(params.shutter, 'shutter')],
     ['ISO', tidyParam(params.iso, 'iso')],
     ['调色', tidyParam(params.colorGrade, 'color')],
-  ].filter(([, v]) => v && v.trim()) as [string, string][];
+  ]
+    .filter(([, v]) => v && v.trim())
+    .map(([k, v]) => [k, stripLabel(k, v)] as const)
+    .map(([k, v]) => [v.label || k, v.value] as [string, string]);
 
   const kept: [string, string][] = [];
   let rowW = 0;
@@ -464,22 +481,50 @@ function blockInner(plan: ItemPlan, pt: number, ctx: ItemContext): string {
 
     case 'tags': {
       if (!a || a.tags.length === 0) return '';
-      const text = a.tags.map((tag) => '#' + tag).join('　');
-      // 标签常常四五个挤在一行，按正文同号会只剩「#城市天际线 #光…」。
-      // 这里降一号再量，尽量多留住几个词（画布里这一格只有一行高，装不下两行）。
+      // 0.8.5：标签不再「塞一行 + 省略号」。按格子实际能放下的行数贪心排，
+      // 放不下的词换成「+2」这种计数，读者知道还有没印出来的，而不是看到一个
+      // 断在半截的「#纪…」。窄格子会自动降到 7.5pt 尽量多留一个词。
       const tagPt = Math.max(7.5, pt - 1);
-      return paragraphHtml('tags', text, innerW, innerH, makeFont(ctx.serif, tagPt, tagPt * 1.55), 1.55);
+      const font = makeFont(ctx.serif, tagPt, tagPt * 1.55);
+      const lineH = tagPt * 1.55 * PT_TO_MM;
+      const maxLines = Math.max(1, Math.floor((innerH + 0.01) / lineH));
+      const words = a.tags.map((tag) => '#' + tag.trim()).filter((w) => w.length > 1);
+      const sep = '\u2002';
+      let kept = 0;
+      let text = '';
+      for (let i = 0; i < words.length; i += 1) {
+        const next = i === 0 ? words[i]! : text + sep + words[i]!;
+        const m = measureHeightMm(next, innerW, font);
+        if (m > maxLines * lineH) break;
+        text = next;
+        kept = i + 1;
+      }
+      if (kept === 0) {
+        const only = words[0] ?? '';
+        return paragraphHtml('tags', only, innerW, innerH, font, 1.55);
+      }
+      const rest = words.length - kept;
+      if (rest > 0) {
+        // 计数本身也要放得下：放不下就少留一个词，把「+N」让出来
+        const withCount = `${text}${sep}+${rest}`;
+        text = measureHeightMm(withCount, innerW, font) > maxLines * lineH
+          ? `${text.split(sep).slice(0, -1).join(sep)}${sep}+${rest + 1}`
+          : withCount;
+      }
+      return paragraphHtml('tags', text, innerW, innerH, font, 1.55);
     }
 
     case 'mood': {
       if (!a?.mood) return '';
-      return paragraphHtml('mood', `氛围：${a.mood}`, innerW, innerH, makeFont(ctx.serif, pt, pt * 1.5), 1.5);
+      // 标签已经写着「氛围」，正文里不用再重复一遍前缀（重复会白占一行宽度）
+      return paragraphHtml('mood', a.mood.trim(), innerW, innerH, makeFont(ctx.serif, pt, pt * 1.5), 1.5);
     }
 
     case 'alt': {
       const raw = (a?.alt ?? '').trim();
       if (!raw) return '';
-      return paragraphHtml('alt', `无障碍：${raw}`, innerW, innerH, makeFont(ctx.serif, pt, pt * 1.5), 1.5);
+      // 同上：标签已经写着「无障碍」
+      return paragraphHtml('alt', raw, innerW, innerH, makeFont(ctx.serif, pt, pt * 1.5), 1.5);
     }
 
     default:
@@ -553,17 +598,41 @@ export function buildGridPhotoPage(params: GridPageParams): string {
   const cellsHtml = plan.cells
     .map((cell) => {
       const fig = cell.id === 'image';
-      const pt = fig ? 0 : cell.fontPt;
-      // 标签条（CSS 里的 padding-top 4.2mm）会吃掉格子里的高度，测量时要先让出来，
-      // 否则文字按满格量、落进格子却少了 4mm，最后一行就被 overflow 切掉（clipped）。
       const label = fig ? '' : MODULE_LABEL[cell.id] ?? '';
-      const labelRoom = label ? 0.5 : 0;
+      // 0.8.5：一格只有一行高（画布里氛围/标签/类别常常就是一格）时，标签单独占一行
+      // 会把内容挤得只剩半行、末行被 overflow 裁掉（审计报 clipped）。
+      // 这种格子改成「标签 · 内容」同一行，标签占宽度、不占高度。
+      const inline = label !== '' && cell.heightCm < 1.5;
+      const labelRoom = label && !inline ? 0.5 : 0;
+      const boxW = Math.max(1, cell.widthCm - (inline ? 1.15 : 0.16));
+      const boxH = Math.max(1, cell.heightCm - labelRoom);
+
+      // 0.8.5：单行高的格子要「装得下全文」而不是「挤一行 + 省略号」。
+      // 标签占了 1.15cm 宽度后，一行常常放不下「安静、潮湿、带着一点将散未散的暖」，
+      // 于是降一号再量，最多降到 7.5pt —— 一行放不下就让它排两行，两行也放得下。
+      let pt = fig ? 0 : cell.fontPt;
+      if (inline) {
+        for (const candidate of [pt, pt - 1, pt - 2, 7.5]) {
+          const need = blockNeedCm({
+            id: cell.id,
+            widthCm: boxW,
+            photo,
+            settings,
+            fontPt: candidate,
+            index,
+          });
+          pt = Math.max(7.5, candidate);
+          if (need <= boxH) break;
+        }
+      }
+
       const inner = blockInner(
         {
           item: { id: cell.id, col: 0, row: 0, colSpan: 1, rowSpan: 1 },
-          widthCm: Math.max(1, cell.widthCm - (label ? 0.32 : 0.12)),
-          heightCm: Math.max(1, cell.heightCm - labelRoom),
-          fontPt: fig ? 10.5 : cell.fontPt,
+          // 0.8.5：文字块不再有内边距，只留一点避免贴边，量出来的宽度就是渲染宽度
+          widthCm: boxW,
+          heightCm: boxH,
+          fontPt: fig ? 10.5 : pt,
           needCm: cell.needCm,
           fits: true,
           truncated: false,
@@ -576,11 +645,23 @@ export function buildGridPhotoPage(params: GridPageParams): string {
       const box =
         `left:${mm(cell.leftCm)};top:${mm(cell.topCm)};` +
         `width:${mm(cell.widthCm)};height:${mm(cell.heightCm)}`;
-      // 0.8.5：每个文字块挂一个小标签（正文/评分/拍摄手法…）。0.8.4 之前整页全是
-      // 同一套灰字，读者看不出哪一块是什么（用户：「感觉全部都杂乱排在一起」）。
-      return `<div class="gitem ${fig ? 'gitem-fig' : 'gitem-text'}" data-block="${cell.id}"${
-        label ? ` data-label="${label}"` : ''
-      } style="${box}${fig ? '' : ';font-size:' + pt + 'pt'}">${inner}</div>`;
+      // 0.8.5：文字块改成「小标签 + 一道细线 + 内容」，内容贴着自己的高度走。
+      //
+      // 0.8.4 是给整格描边框、内容顶在框里 —— 画布里一个正文格常有六七厘米高，
+      // 而正文只有两行，结果导出后是一大片**空框**，看着像排版出错（用户原话
+      // 「还有一些方框它都直接不显示 / 没有那种线条框起来的秩序感」）。
+      // 现在线只画在标签下面、内容多高框就多高，多余的地方就是干净的纸，
+      // 不再是空框 —— 留白看起来是留白，而不是没填满。
+      if (fig) {
+        return `<div class="gitem gitem-fig" data-block="${cell.id}" style="${box}">${inner}</div>`;
+      }
+      if (inline) {
+        return `<div class="gitem gitem-text" data-block="${cell.id}" style="${box};font-size:${pt}pt">` +
+          `<div class="gbody gbody-inline"><span class="glabel-inline">${label}</span>${inner}</div></div>`;
+      }
+      return `<div class="gitem gitem-text" data-block="${cell.id}" style="${box};font-size:${pt}pt">${
+        label ? `<p class="glabel">${label}</p>` : ''
+      }<div class="gbody">${inner}</div></div>`;
     })
     .filter(Boolean)
     .join('\n');

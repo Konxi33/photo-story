@@ -8,6 +8,7 @@ import type {
   PhotoAnalysis,
   PhotoScore,
   ShootingParams,
+  StoryLength,
   Technique,
   TitleRange,
   TitleStyle,
@@ -160,7 +161,13 @@ function normalizeBullets(input: string[] | undefined, warnings: string[], label
 
 export function normalizePhotoAnalysis(
   input: PhotoAnalysis,
-  options: { usedTitles?: string[]; titleStyle?: TitleStyle; titleRange?: TitleRange } = {},
+  options: {
+    usedTitles?: string[];
+    titleStyle?: TitleStyle;
+    titleRange?: TitleRange;
+    /** 0.8.5：故事长度（短/中/长），这里本地按句裁剪到区间内 */
+    storyLength?: StoryLength;
+  } = {},
 ): {
   data: PhotoAnalysis;
   warnings: string[];
@@ -251,6 +258,7 @@ export function normalizePhotoAnalysis(
     usedTitles: options.usedTitles,
     titleStyle: options.titleStyle,
     titleRange: options.titleRange,
+    storyLength: options.storyLength,
   });
   for (const note of polished.notes) {
     warnings.push(`文案收尾：${note.field} 已修正（${note.reason}）`);
@@ -292,7 +300,12 @@ function extractJsonText(raw: string): string | null {
 
 export function parsePhotoAnalysis(
   raw: string,
-  options: { usedTitles?: string[]; titleStyle?: TitleStyle; titleRange?: TitleRange } = {},
+  options: {
+    usedTitles?: string[];
+    titleStyle?: TitleStyle;
+    titleRange?: TitleRange;
+    storyLength?: StoryLength;
+  } = {},
 ): ParsePhotoAnalysisResult {
   const jsonText = extractJsonText(raw);
   if (!jsonText) {

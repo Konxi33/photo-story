@@ -7,7 +7,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
-import { ArrowDownWideNarrow, ArrowUpNarrowWide, Hand, ImageOff, Images, LayoutGrid, Maximize2, Mouse, Search, Waves, X } from 'lucide-react';
+import { ArrowDownWideNarrow, ArrowUpNarrowWide, CalendarDays, Hand, ImageOff, Images, LayoutGrid, Maximize2, Mouse, Search, Waves, X } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { AppShell } from '@/components/app-shell';
@@ -39,8 +39,13 @@ type SortKey = 'added' | 'taken';
 /**
  * 0.7.1：照片墙是这一版的新玩法，但网格是大家用惯的方式 —— 两种都留着。
  * 视图选择存在 localStorage（跟外观一样，切页面不丢，也不必等数据库）。
+ *
+ * 0.8.5：新增「相册」——按天分组、等比方块的手机相册排法。
+ * 用户原话：「再新增一个排版，就是一开始那样子像小米相册一样，而不是像这样子堆叠的」。
+ * 照片墙是自由拖动、网格是等高卡片（有留白、有标题），都不像手机相册；
+ * 相册这一档不显示标题、不留白，只按日期分节铺满方块。
  */
-type GalleryView = 'wall' | 'grid';
+type GalleryView = 'wall' | 'grid' | 'album';
 const VIEW_STORAGE_KEY = 'ps:gallery-view';
 
 /**
@@ -56,6 +61,9 @@ const SORT_LABELS: Record<SortKey, string> = {
   added: '添加时间',
   taken: '拍摄时间',
 };
+
+/** 相册视图的日期小标题用 */
+const WEEKDAY = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 
 /** 模糊匹配：字序子序列 + 连续命中加权；返回 -1 表示不匹配 */
 function fuzzyScore(haystack: string, needle: string): number {
@@ -92,7 +100,7 @@ export default function GalleryPage() {
   useEffect(() => {
     try {
       const saved = window.localStorage.getItem(VIEW_STORAGE_KEY);
-      if (saved === 'grid' || saved === 'wall') setView(saved);
+      if (saved === 'grid' || saved === 'wall' || saved === 'album') setView(saved);
       // 0.7.2：方块大小也沿用上次的选择
       const size = Number(window.localStorage.getItem(WALL_SIZE_KEY));
       if (Number.isFinite(size) && size >= WALL_MIN && size <= WALL_MAX) setTileSize(size);
@@ -221,6 +229,37 @@ export default function GalleryPage() {
   }, [items, category, keyword, sortKey, desc]);
 
   const photos = useMemo(() => visible.map((it) => it.photo), [visible]);
+
+  /**
+   * 0.8.5：相册视图按天分组。
+   * 日期口径跟排序一致（`item.when` = 拍摄时间，没有则回落到添加时间），
+   * 否则同一批照片会被切成两段。分组按 visible 的现有顺序落座，
+   * 所以「倒序」时最近的一天仍然在最上面。
+   */
+  const albumDays = useMemo(() => {
+    const groups: { key: string; label: string; weekday: string; items: Item[] }[] = [];
+    const seat = new Map<string, number>();
+    for (const item of visible) {
+      const date = new Date(item.when);
+      const key = `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`;
+      const found = seat.get(key);
+      if (found === undefined) {
+        seat.set(key, groups.length);
+        groups.push({
+          key,
+          label: `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日`,
+          weekday: WEEKDAY[date.getDay()] ?? '',
+          items: [item],
+        });
+      } else {
+        groups[found]!.items.push(item);
+      }
+    }
+    return groups;
+  }, [visible]);
+
+  /** 相册方块点开时要的是「在整个 visible 里的第几张」，预览才能左右翻 */
+  const orderOf = useMemo(() => new Map(visible.map((it, i) => [it.photo.id, i])), [visible]);
 
   /**
    * 大图预览要 objectURL。墙上的方块各自懒加载自己的预览，这里只把
@@ -429,6 +468,7 @@ export default function GalleryPage() {
               [
                 { id: 'wall' as GalleryView, label: '照片墙', hint: '拖动查看，像推一块冰', Icon: Waves },
                 { id: 'grid' as GalleryView, label: '网格', hint: '铺成格子，一眼看完', Icon: LayoutGrid },
+                { id: 'album' as GalleryView, label: '相册', hint: '按天分块，像手机相册', Icon: CalendarDays },
               ]
             ).map(({ id, label, hint, Icon }) => (
               <button
@@ -491,6 +531,29 @@ export default function GalleryPage() {
               fill
             />
           </div>
+        ) : view === 'album' ? (
+          /* 0.8.5：相册 —— 按天分节、等比方块铺满，几乎没有留白 */
+          <div className="ps-enter -mx-1 h-full min-h-0 overflow-y-auto px-1 pb-3">
+            {albumDays.map((day) => (
+              <section key={day.key} className="mb-4 last:mb-0">
+                <h3 className="sticky top-0 z-10 mb-1.5 flex items-baseline gap-2 bg-[var(--color-paper)] py-1.5">
+                  <span className="text-[13.5px] font-semibold tracking-[-0.01em] text-ink">{day.label}</span>
+                  <span className="text-[11px] text-ink-faint">{day.weekday}</span>
+                  <span className="ml-auto text-[10.5px] tabular-nums text-ink-faint">{day.items.length} 张</span>
+                </h3>
+                <div className="grid grid-cols-3 gap-[3px] sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-7">
+                  {day.items.map((item) => (
+                    <AlbumTile
+                      key={item.photo.id}
+                      item={item}
+                      url={previewMap[item.photo.id]}
+                      onOpen={(rect) => openPreview(orderOf.get(item.photo.id) ?? 0, rect)}
+                    />
+                  ))}
+                </div>
+              </section>
+            ))}
+          </div>
         ) : (
           <div className="ps-enter grid h-full min-h-0 grid-cols-2 gap-3 overflow-y-auto pb-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
             {visible.map((item, index) => (
@@ -528,6 +591,75 @@ function WallHint({ icon: Icon, text }: { icon: typeof Hand; text: string }) {
       <Icon className="h-3 w-3" strokeWidth={1.8} />
       {text}
     </span>
+  );
+}
+
+/**
+ * 0.8.5：相册方块。
+ * 跟网格卡片不一样 —— 不显示标题、不加边框、圆角只有 3px、间距 3px，
+ * 一屏能看很多张，扫一眼就是「那天的照片」。悬停才浮出时间和拍摄参数。
+ */
+function AlbumTile({ item, url, onOpen }: { item: Item; url: string | undefined; onOpen: (rect: DOMRect) => void }) {
+  const ref = useRef<HTMLButtonElement | null>(null);
+  const [own, setOwn] = useState<string | undefined>(url);
+  const photo = item.photo;
+  const src = url ?? own;
+  const label = photo.analysis?.title || photo.fileName;
+
+  useEffect(() => {
+    if (url) {
+      setOwn(url);
+      return;
+    }
+    const cached = peekPreview(photo.id);
+    if (cached) {
+      setOwn(cached);
+      return;
+    }
+    let cancelled = false;
+    void loadPreview(photo.id).then((next) => {
+      if (!cancelled && next) setOwn(next);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [photo.id, url]);
+
+  return (
+    <button
+      ref={ref}
+      type="button"
+      onClick={() => {
+        const rect = ref.current?.getBoundingClientRect();
+        if (rect) onOpen(rect);
+      }}
+      title={`${label}\n${formatDateTime(item.when)}`}
+      aria-label={`打开 ${label}`}
+      className="group relative aspect-square w-full overflow-hidden rounded-[3px] bg-surface-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink/40"
+    >
+      {src ? (
+        <FadeImg
+          src={src}
+          alt={photo.analysis?.alt ?? photo.fileName}
+          className="h-full w-full object-cover transition-transform duration-[420ms] ease-[var(--ease-out)] group-hover:scale-[1.06]"
+        />
+      ) : (
+        <span className="flex h-full w-full items-center justify-center">
+          <ImageOff className="h-4 w-4 text-ink-faint" />
+        </span>
+      )}
+
+      {photo.selected && (
+        <span className="pointer-events-none absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-copper ring-2 ring-white/70" />
+      )}
+
+      <span
+        aria-hidden
+        className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-between gap-1 bg-gradient-to-t from-black/66 to-transparent px-1.5 pt-6 pb-1 text-[9.5px] leading-none text-white/90 opacity-0 transition-opacity duration-[220ms] group-hover:opacity-100"
+      >
+        <span className="truncate">{formatDateTime(item.when).split(' ')[1] ?? ''}</span>
+      </span>
+    </button>
   );
 }
 

@@ -131,10 +131,12 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
     // 0.8.0：把同批已占用的标题传下去，收尾时才能把「空椅 / 一把空椅」这类近义改写换掉
     const outcome = parsePhotoAnalysis(result.raw, {
-    usedTitles: req.style?.existingTitles,
-    titleStyle: req.style?.titleStyle,
-    titleRange: req.style?.titleRange,
-  });
+      usedTitles: req.style?.existingTitles,
+      titleStyle: req.style?.titleStyle,
+      titleRange: req.style?.titleRange,
+      // 0.8.5：故事长度本地兜底 —— 用户在设置里选「短」，模型写长也会被按句裁回去
+      storyLength: req.style?.storyLength,
+    });
     if (!outcome.ok) {
       return fail(outcome.error.code, outcome.error.message, 422, outcome.error.raw);
     }

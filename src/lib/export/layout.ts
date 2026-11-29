@@ -531,9 +531,17 @@ export function blockNeedCm(input: NeedInput): number {
     case 'index':
       // 0.8.4：序号不再导出，也不占高度
       return 0;
-    case 'category':
-    case 'mood':
-      return lineH + 0.1;
+    case 'category': {
+      // 0.8.5：按真实文案量（以前一律按一行算，长一点的类别/氛围就会被裁成「带一点…」）
+      const category = analysis?.tags?.[0]?.trim() || analysis?.mood?.trim() || '';
+      if (!category) return 0;
+      return measureTextCm(`类别：${category}`, widthCm, fontPt, 1.5).needCm + 0.1;
+    }
+    case 'mood': {
+      const mood = analysis?.mood?.trim() ?? '';
+      if (!mood) return 0;
+      return measureTextCm(mood, widthCm, fontPt, 1.5).needCm + 0.1;
+    }
     case 'caption': {
       // 0.8.4：图注不再带编号前缀（只有标题/参数），与 PDF、Word 的渲染口径一致
       const text =
