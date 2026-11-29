@@ -1,4 +1,4 @@
-// src/lib/export/chapter.ts
+﻿// src/lib/export/chapter.ts
 // 0.5.2：把「编排」里的章节结构画进 Word。
 // 每章一页章节页：章号 → 细分隔线 → 章节标题 → 题记，然后才进照片。
 // 没有章节数据时走原来的平铺逻辑，导出的样子不变。
@@ -11,6 +11,7 @@ import { PT_TO_HALF_POINT, WORD_BODY, WORD_COLORS, WORD_FONTS, toDocxColor } fro
 
 import { buildRunStyle } from './fonts';
 import { dividerParagraph, pageBreakParagraph, spacerParagraph } from './paragraphs';
+import { looksLikeChapterNumber } from './typography';
 
 export interface ChapterOpenerParams {
   /** 章节序号，从 1 开始 */
@@ -63,6 +64,7 @@ function buildQuietPage(
   return blocks;
 }
 
+
 export function buildChapterOpener(params: ChapterOpenerParams): (Paragraph | Table)[] {
   const {
     index,
@@ -85,12 +87,15 @@ export function buildChapterOpener(params: ChapterOpenerParams): (Paragraph | Ta
   }
 
   const name = title.trim() || '第 ' + index + ' 章';
+  // 0.8.5：章名就是章号时不再印上面那行小字章号（否则「第 01 章 第 1 章」重复）
+  const showIndex = !looksLikeChapterNumber(name);
   const blocks: (Paragraph | Table)[] = [];
   const noteText = note.trim();
 
   // 扉页上的内容块大概多高（cm）：章号 + 空档 + 细线 + 空档 + 章名 + 题记
   const titleCm = name.length <= 8 ? 1.9 : name.length <= 14 ? 1.6 : 1.3;
-  const blockCm = 0.95 + 0.5 + 0.3 + 0.55 + titleCm + (noteText.length > 0 ? 1.5 : 0);
+  const headCm = showIndex ? 0.95 + 0.5 + 0.3 + 0.55 : 0.35;
+  const blockCm = headCm + titleCm + (noteText.length > 0 ? 1.5 : 0);
   // 上下留白相等，扉页内容落在纸面中线附近；太靠上会显得像排版没做完
   const topCm = Math.max(4.5, Math.min(11.5, (contentHeightCm - blockCm) / 2));
 
@@ -98,31 +103,42 @@ export function buildChapterOpener(params: ChapterOpenerParams): (Paragraph | Ta
 
   blocks.push(spacerParagraph(topCm));
 
-  blocks.push(
-    new Paragraph({
-      alignment: AlignmentType.CENTER,
-      spacing: { before: 0, after: 0, line: 260, lineRule: 'auto' },
-      children: [
-        new TextRun({
-          ...buildRunStyle(WORD_FONTS.sectionIndex, {
-            color: toDocxColor(WORD_COLORS.lightGray),
+  if (showIndex) {
+    blocks.push(
+      new Paragraph({
+        alignment: AlignmentType.CENTER,
+        spacing: { before: 0, after: 0, line: 260, lineRule: 'auto' },
+        children: [
+          new TextRun({
+            ...buildRunStyle(WORD_FONTS.sectionIndex, {
+              color: toDocxColor(WORD_COLORS.lightGray),
+            }),
+            text: '第 ' + pad2(index) + ' 章',
+            characterSpacing: 60,
           }),
-          text: '第 ' + pad2(index) + ' 章',
-          characterSpacing: 60,
-        }),
-      ],
-    }),
-  );
+        ],
+      }),
+    );
 
-  blocks.push(spacerParagraph(0.5));
-  blocks.push(
-    dividerParagraph(3.6, {
-      color: WORD_COLORS.lineBeige,
-      sizeEighths: 6,
-      contentWidthCm: contentWidthCm ?? WORD_BODY.frameCompact.widthCm,
-    }),
-  );
-  blocks.push(spacerParagraph(0.55));
+    blocks.push(spacerParagraph(0.5));
+    blocks.push(
+      dividerParagraph(3.6, {
+        color: WORD_COLORS.lineBeige,
+        sizeEighths: 6,
+        contentWidthCm: contentWidthCm ?? WORD_BODY.frameCompact.widthCm,
+      }),
+    );
+    blocks.push(spacerParagraph(0.55));
+  } else {
+    blocks.push(
+      dividerParagraph(3.6, {
+        color: WORD_COLORS.lineBeige,
+        sizeEighths: 6,
+        contentWidthCm: contentWidthCm ?? WORD_BODY.frameCompact.widthCm,
+      }),
+    );
+    blocks.push(spacerParagraph(0.55));
+  }
 
   blocks.push(
     new Paragraph({
@@ -184,6 +200,8 @@ export function buildChapterHeading(params: {
   }
 
   const name = params.title.trim() || '第 ' + params.index + ' 章';
+  // 0.8.5：章名就是章号时不再叠一行小字章号（否则「第 01 章 第 1 章」）
+  const showIndex = !looksLikeChapterNumber(name);
   const contentCm = params.contentWidthCm ?? WORD_BODY.frameCompact.widthCm;
   const blocks: (Paragraph | Table)[] = [];
 
@@ -199,12 +217,18 @@ export function buildChapterHeading(params: {
         border: { bottom: { style: BorderStyle.SINGLE, size: 4, color: 'D8D8D8', space: 6 } },
         spacing: { before: 0, after: 160, line: 380, lineRule: 'auto' },
         children: [
-          new TextRun({
-            ...buildRunStyle(WORD_FONTS.sectionIndex, { color: toDocxColor(WORD_COLORS.lightGray) }),
-            text: '第 ' + pad2(params.index) + ' 章',
-            characterSpacing: 40,
-          }),
-          new TextRun({ text: '　' }),
+          ...(showIndex
+            ? [
+                new TextRun({
+                  ...buildRunStyle(WORD_FONTS.sectionIndex, {
+                    color: toDocxColor(WORD_COLORS.lightGray),
+                  }),
+                  text: '第 ' + pad2(params.index) + ' 章',
+                  characterSpacing: 40,
+                }),
+                new TextRun({ text: '　' }),
+              ]
+            : []),
           new TextRun({
             ...buildRunStyle(WORD_FONTS.sectionTitle, { color: toDocxColor(WORD_COLORS.nearBlack) }),
             text: name,
@@ -224,31 +248,34 @@ export function buildChapterHeading(params: {
     return blocks;
   }
 
-  blocks.push(
-    new Paragraph({
-      // 章节之间仍然必须从新页开始，用段落属性而不是分页段落，
-      // 这样后面的照片不会再多分一次页（多一页空白）。
-      pageBreakBefore: true,
-      alignment: AlignmentType.CENTER,
-      keepNext: true,
-      spacing: { before: 0, after: 0, line: 280, lineRule: 'auto' },
-      children: [
-        new TextRun({
-          ...buildRunStyle(WORD_FONTS.sectionIndex, {
-            color: toDocxColor(WORD_COLORS.lightGray),
+  if (showIndex) {
+    blocks.push(
+      new Paragraph({
+        // 章节之间仍然必须从新页开始，用段落属性而不是分页段落，
+        // 这样后面的照片不会再多分一次页（多一页空白）。
+        pageBreakBefore: true,
+        alignment: AlignmentType.CENTER,
+        keepNext: true,
+        spacing: { before: 0, after: 0, line: 280, lineRule: 'auto' },
+        children: [
+          new TextRun({
+            ...buildRunStyle(WORD_FONTS.sectionIndex, {
+              color: toDocxColor(WORD_COLORS.lightGray),
+            }),
+            text: '第 ' + pad2(params.index) + ' 章',
+            characterSpacing: 60,
           }),
-          text: '第 ' + pad2(params.index) + ' 章',
-          characterSpacing: 60,
-        }),
-      ],
-    }),
-  );
+        ],
+      }),
+    );
+  }
 
   blocks.push(
     new Paragraph({
+      ...(showIndex ? {} : { pageBreakBefore: true }),
       alignment: AlignmentType.CENTER,
       keepNext: true,
-      spacing: { before: 40, after: 80, line: 420, lineRule: 'auto' },
+      spacing: { before: showIndex ? 40 : 0, after: 80, line: 420, lineRule: 'auto' },
       children: [
         new TextRun({
           ...buildRunStyle(WORD_FONTS.sectionTitle, {

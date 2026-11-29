@@ -183,6 +183,15 @@ export function chapterNumber(no: number): string {
 }
 
 /**
+ * 章名本身就是章号（「第一章」「第 1 章」「第 01 章」）时，不要再在旁边叠一个章号。
+ * 0.8.5：用户把章节命名成「第 1 章」，或者章节没起名（默认就叫「第 N 章」），
+ * 章头上就会印成「第 01 章 第 1 章」，扉页上会印两行章号。
+ */
+export function looksLikeChapterNumber(text: string): boolean {
+  return /^第\s*[0-9０-９一二三四五六七八九十百零〇两]+\s*章$/.test(text.trim());
+}
+
+/**
  * 把一段中文正文按中文标点避头尾规则整理：
  * 行首不留 ，。、；：！？」』）】 之类的收尾标点（由 CSS line-break: strict 处理，
  * 这里只做「连续空白合并 + 去句尾多余空格」这类模型常犯的小毛病）。

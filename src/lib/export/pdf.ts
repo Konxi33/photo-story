@@ -1,4 +1,4 @@
-// src/lib/export/pdf.ts
+﻿// src/lib/export/pdf.ts
 'use client';
 
 // 导出 PDF：先生成排版好的 HTML，交由 Electron 的 Chromium 打印成矢量 PDF。
@@ -31,7 +31,7 @@ import { exportContentCm, exportContentHeightCm, exportMarginCm } from './metric
 import { HEAD_FONT_CSS, bodyFontOption, normalizeExportSettings, paperTintOption } from './bookStyle';
 import { type PageEnv, designCss, renderChapterPage, renderFigurePage } from './pdf-design';
 import { makeFont, measureLines, singleLineWidthMm, PT_TO_MM } from './text-measure';
-import { pageStyle } from './typography';
+import { looksLikeChapterNumber, pageStyle } from './typography';
 
 interface Candidate {
   photo: Photo;
@@ -105,7 +105,8 @@ function inlineHeadingHeightCm(title: string, note: string | undefined, contentW
   const pxMm = 25.4 / 96; // CSS px → mm
   const lineMm = (pt: number): number => pt * 1.7 * PT_TO_MM;
   let h = 2; // .chapter-inline { padding-top: 2mm }
-  h += lineMm(10); // .chapter-no 10pt / 1.7
+  // 0.8.5：章名本身就是章号时，章头里不再印那一行小字章号，别再给它留高度
+  if (!looksLikeChapterNumber(title)) h += lineMm(10); // .chapter-no 10pt / 1.7
   const nameLines = Math.max(1, measureLines(title, contentWmm, makeFont(HEAD_FONT_CSS, 17, 17 * 1.7, 600, 0.04)));
   h += 10 * pxMm + nameLines * lineMm(17); // .chapter-name { margin-top:10px; font-size:17pt }
   if (note) {

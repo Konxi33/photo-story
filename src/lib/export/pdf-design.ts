@@ -1,4 +1,4 @@
-// src/lib/export/pdf-design.ts
+﻿// src/lib/export/pdf-design.ts
 // 0.6.5：PDF 竖排照片页 —— 一条统一左边线、字号层级固定、图注贴图片左边线、
 // 页码永远在页脚外侧，绝不裁字。
 //
@@ -26,6 +26,7 @@ import {
   type PageStyle,
   type TypeSpec,
   chapterNumber,
+  looksLikeChapterNumber,
   tidyReading,
 } from './typography';
 
@@ -373,8 +374,10 @@ export function renderFigurePage(input: FigureInput): string {
   html.push(`<div class="pg-flow"${topPad > 0 ? ` style="padding-top:${topPad.toFixed(1)}mm"` : ''}>`);
 
   if (input.chapter) {
+    // 0.8.5：章名就是章号时不再叠一个章号（「第 01 章 第 1 章」）
+    const showIndex = !looksLikeChapterNumber(input.chapter.title);
     html.push(`<div class="pg-chapter">
-      <span class="pg-chapter-no">${escapeHtml(chapterNumber(input.chapter.no))}</span>
+      ${showIndex ? `<span class="pg-chapter-no">${escapeHtml(chapterNumber(input.chapter.no))}</span>` : ''}
       <h3 class="pg-chapter-title">${escapeHtml(input.chapter.title)}</h3>
       ${input.chapter.note ? `<span class="pg-chapter-note">${escapeHtml(input.chapter.note)}</span>` : ''}
     </div>`);
@@ -438,9 +441,11 @@ export function renderFigurePage(input: FigureInput): string {
  * 而是让眼睛先歇一下，再翻到照片。
  */
 export function renderChapterPage(_env: PageEnv, chapter: { no: number; title: string; note?: string }): string {
+  // 0.8.5：章名就是章号时不再印上面那行小字章号（否则「第 01 章 / 第 1 章」重复）
+  const showIndex = !looksLikeChapterNumber(chapter.title);
   return `<section class="pg pg-chapter-page">
   <div class="cp-block">
-    <p class="pg-chapter-no">${escapeHtml(chapterNumber(chapter.no))}</p>
+    ${showIndex ? `<p class="pg-chapter-no">${escapeHtml(chapterNumber(chapter.no))}</p>` : ''}
     <h2 class="cp-title">${escapeHtml(chapter.title)}</h2>
     <div class="cp-rule"></div>
     ${chapter.note ? `<p class="pg-chapter-note">${escapeHtml(chapter.note)}</p>` : ''}
