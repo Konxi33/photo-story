@@ -15,7 +15,7 @@ import {
   type ITableBordersOptions,
 } from 'docx';
 
-import { WORD_BODY, WORD_COLORS, WORD_FONTS, toDocxColor } from '@/config/wordLayout';
+import { type WordFontSpec, WORD_BODY, WORD_COLORS, WORD_FONTS, toDocxColor } from '@/config/wordLayout';
 import { formatCamera, formatExifLine } from '@/lib/image/exif';
 import type { ExportSettings, Photo, PhotoAnalysis, Technique } from '@/types/domain';
 
@@ -122,6 +122,20 @@ export interface BlockContext {
    * 一个不可分割的整体；最后由 buildPhotoSection 收尾的那个空段落结束链条。
    */
   sticky: boolean;
+  /** 0.8.6：Word 版画布条带用紧凑字号（字号 ×0.8、行距 ×0.84），一页才装得下 */
+  compact?: boolean;
+}
+
+/** 0.8.6：紧凑模式下的字号规格（Word 画布条带） */
+function fontOf(ctx: BlockContext, spec: WordFontSpec): WordFontSpec {
+  if (!ctx.compact) return spec;
+  const sizePt = Math.round(spec.sizePt * 0.8 * 2) / 2;
+  return { ...spec, sizePt, sizeHalfPt: Math.round(sizePt * 2) };
+}
+
+/** 0.8.6：紧凑模式下的行距（twips） */
+function lineOf(ctx: BlockContext, twips: number): number {
+  return ctx.compact ? Math.round(twips * 0.84) : twips;
 }
 
 /** 段落通用外壳：居中/左对齐 + 粘合 + 可选「另起一页」 */
@@ -217,10 +231,10 @@ export function buildPhotoSection(params: PhotoSectionParams): (Paragraph | Tabl
       blockParagraph({
         ctx,
         alignment: AlignmentType.CENTER,
-        spacing: { before: 0, after: 0, line: WORD_BODY.storyLineTwips },
+        spacing: { before: 0, after: 0, line: lineOf(ctx, WORD_BODY.storyLineTwips) },
         children: [
           new TextRun({
-            ...buildRunStyle(WORD_FONTS.storyBody, { color: toDocxColor(WORD_COLORS.lightGray) }),
+            ...buildRunStyle(fontOf(ctx, WORD_FONTS.storyBody), { color: toDocxColor(WORD_COLORS.lightGray) }),
             text: '（待补充）',
           }),
         ],
@@ -297,7 +311,7 @@ export function renderBlock(
           spacing: { before: 0, after: WORD_BODY.gapAfterTitlePt * 20, line: 288 },
           children: [
             new TextRun({
-              ...buildRunStyle(WORD_FONTS.sectionTitle, { color: toDocxColor(WORD_COLORS.nearBlack) }),
+              ...buildRunStyle(fontOf(ctx, WORD_FONTS.sectionTitle), { color: toDocxColor(WORD_COLORS.nearBlack) }),
               text: analysis?.title || ctx.photo.fileName,
             }),
           ],
@@ -353,7 +367,7 @@ export function renderBlock(
           },
           children: [
             new TextRun({
-              ...buildRunStyle(WORD_FONTS.caption, { color: toDocxColor(WORD_COLORS.midGray) }),
+              ...buildRunStyle(fontOf(ctx, WORD_FONTS.caption), { color: toDocxColor(WORD_COLORS.midGray) }),
               text: caption,
             }),
           ],
@@ -367,9 +381,9 @@ export function renderBlock(
       if (!analysis) return [];
       if (settings.includeStory === false || !analysis.story.trim()) return [];
       return [
-        bodyParagraph(analysis.story, WORD_FONTS.storyBody, {
+        bodyParagraph(analysis.story, fontOf(ctx, WORD_FONTS.storyBody), {
           firstLineTwips: WORD_BODY.storyFirstLineIndentTwips,
-          lineTwips: Math.round(WORD_BODY.storyLineTwips * (settings.lineSpacing / 1.6)),
+          lineTwips: lineOf(ctx, Math.round(WORD_BODY.storyLineTwips * (settings.lineSpacing / 1.6))),
           spaceAfterPt: WORD_BODY.gapAfterStoryPt,
           pageBreakBefore: lead.pageBreakBefore,
           keepNext: ctx.sticky && !isTail,
@@ -415,7 +429,7 @@ export function renderBlock(
           spacing: { before: WORD_BODY.gapBeforeTechniquePt * 20, after: 40, line: 240 },
           children: [
             new TextRun({
-              ...buildRunStyle(WORD_FONTS.caption, { color: toDocxColor(WORD_COLORS.midGray) }),
+              ...buildRunStyle(fontOf(ctx, WORD_FONTS.caption), { color: toDocxColor(WORD_COLORS.midGray) }),
               text: lines.join('　·　'),
             }),
           ],
@@ -456,7 +470,7 @@ export function renderBlock(
           indent: { left: flowInset, right: flowInset },
           children: [
             new TextRun({
-              ...buildRunStyle(WORD_FONTS.techniqueLabel, { color: toDocxColor(WORD_COLORS.midGray) }),
+              ...buildRunStyle(fontOf(ctx, WORD_FONTS.techniqueLabel), { color: toDocxColor(WORD_COLORS.midGray) }),
               text: '拍摄手法',
             }),
           ],
@@ -469,14 +483,14 @@ export function renderBlock(
             [
               {
                 text: TECHNIQUE_LABELS[key] + ' · ',
-                spec: WORD_FONTS.techniqueLabel,
+                spec: fontOf(ctx, WORD_FONTS.techniqueLabel),
                 color: WORD_COLORS.midGray,
               },
-              { text: analysis.technique[key].trim(), spec: WORD_FONTS.techniqueBody, color: WORD_COLORS.nearBlack },
+              { text: analysis.technique[key].trim(), spec: fontOf(ctx, WORD_FONTS.techniqueBody), color: WORD_COLORS.nearBlack },
             ],
             {
-              hangingTwips: WORD_BODY.techniqueHangingIndentTwips,
-              lineTwips: WORD_BODY.techniqueLineTwips,
+              hangingTwips: flow ? 0 : WORD_BODY.techniqueHangingIndentTwips,
+              lineTwips: lineOf(ctx, WORD_BODY.techniqueLineTwips),
               spaceAfterPt: 2,
               insetTwips: flowInset,
               keepNext: ctx.sticky && !(isTail && i === items.length - 1),
@@ -497,7 +511,7 @@ export function renderBlock(
           spacing: { before: WORD_BODY.gapBeforeTagsPt * 20, after: 40, line: 240 },
           children: [
             new TextRun({
-              ...buildRunStyle(WORD_FONTS.mood, { color: toDocxColor(WORD_COLORS.midGray) }),
+              ...buildRunStyle(fontOf(ctx, WORD_FONTS.mood), { color: toDocxColor(WORD_COLORS.midGray) }),
               text: '类别：' + category,
             }),
           ],
@@ -516,7 +530,7 @@ export function renderBlock(
           spacing: { before: WORD_BODY.gapBeforeTagsPt * 20, after: 0, line: WORD_BODY.tagsLineTwips },
           children: [
             new TextRun({
-              ...buildRunStyle(WORD_FONTS.tags, { color: toDocxColor(WORD_COLORS.midGray) }),
+              ...buildRunStyle(fontOf(ctx, WORD_FONTS.tags), { color: toDocxColor(WORD_COLORS.midGray) }),
               text: analysis.tags.map((tag) => '#' + tag).join('  '),
             }),
           ],
@@ -535,7 +549,7 @@ export function renderBlock(
           spacing: { before: 0, after: 40, line: 240 },
           children: [
             new TextRun({
-              ...buildRunStyle(WORD_FONTS.mood, { color: toDocxColor(WORD_COLORS.midGray) }),
+              ...buildRunStyle(fontOf(ctx, WORD_FONTS.mood), { color: toDocxColor(WORD_COLORS.midGray) }),
               text: '氛围：' + analysis.mood.trim(),
             }),
           ],
@@ -554,7 +568,7 @@ export function renderBlock(
           spacing: { before: 0, after: 40, line: 240 },
           children: [
             new TextRun({
-              ...buildRunStyle(WORD_FONTS.alt, { color: toDocxColor(WORD_COLORS.lightGray) }),
+              ...buildRunStyle(fontOf(ctx, WORD_FONTS.alt), { color: toDocxColor(WORD_COLORS.lightGray) }),
               text: '无障碍：' + analysis.alt.trim(),
             }),
           ],

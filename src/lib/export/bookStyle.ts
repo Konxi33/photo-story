@@ -89,10 +89,10 @@ export const PAPER_TINY_OPTIONS: PaperTintOption[] = [
     id: 'ivory',
     label: '米白',
     hint: '像画册内页的胶版纸，眼睛舒服',
-    bg: '#f6eedd',
+    bg: '#faf5ea',
     ink: '#2b241c',
-    inkSoft: '#6d6353',
-    line: '#d9cdb4',
+    inkSoft: '#6a6154',
+    line: '#e3dccb',
   },
   {
     id: 'gray',
