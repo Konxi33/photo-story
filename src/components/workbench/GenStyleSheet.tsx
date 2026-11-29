@@ -136,7 +136,7 @@ export function GenStyleSheet({ open, onOpenChange, value, onSaved }: GenStyleSh
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-lg">
+      <DialogContent className="max-h-[92vh] max-w-lg overflow-y-auto overscroll-contain">
         <DialogHeader>
           <DialogTitle>写法</DialogTitle>
           <DialogDescription>
@@ -178,14 +178,32 @@ export function GenStyleSheet({ open, onOpenChange, value, onSaved }: GenStyleSh
 
           <div className="grid gap-2">
             <span className="ps-eyebrow">标题</span>
-            <Segmented
-              block
-              size="sm"
-              ariaLabel="标题写法"
-              value={draft.titleStyle}
-              onChange={(next) => setDraft((prev) => ({ ...prev, titleStyle: next }))}
-              options={TITLE_STYLES.map((style) => ({ value: style.id, label: style.label }))}
-            />
+            {/* 0.8.6 修：命名法从 6 种加到 10 种，Segmented 是 flex-1 等分、每项 whitespace-nowrap，
+                十项塞不进 512px 宽的弹窗，按钮会被挤到框外（用户报的「写法编辑时超格」）。
+                改成会自动换行的网格，两个或三个一行，窄屏也不会横向溢。 */}
+            <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3" role="radiogroup" aria-label="标题写法">
+              {TITLE_STYLES.map((style) => {
+                const active = draft.titleStyle === style.id;
+                return (
+                  <button
+                    key={style.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    title={style.note}
+                    onClick={() => setDraft((prev) => ({ ...prev, titleStyle: style.id }))}
+                    className={cn(
+                      'ps-pressable min-w-0 truncate rounded-lg border px-2 py-1.5 text-[12.5px] leading-none transition-colors',
+                      active
+                        ? 'border-ink/45 bg-ink text-paper'
+                        : 'border-line/70 bg-surface-2/60 text-ink-soft hover:border-ink/25 hover:text-ink',
+                    )}
+                  >
+                    {style.label}
+                  </button>
+                );
+              })}
+            </div>
             <p className="text-[11.5px] leading-relaxed text-ink-faint">{titleHint}</p>
             {titleExamples.length > 0 && (
               <p className="text-[11px] leading-relaxed text-ink-faint/80">
