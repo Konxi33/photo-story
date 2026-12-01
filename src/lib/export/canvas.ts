@@ -18,6 +18,7 @@
 // 装不下时按「先缩图 → 再按 DROP_ORDER 让块 → 最后降字号」收拾，绝不搬到别的页。
 
 import type { ExportSettings, Photo, PhotoAnalysis } from '@/types/domain';
+import { formatCamera, formatExifLine } from '@/lib/image/exif';
 import type { PhotoBlockId } from '@/lib/export/blocks';
 import { blockNeedCm, resolveLayout } from './layout';
 import { blockHasContent } from './bands';
@@ -413,8 +414,6 @@ function refinedNeedCm(
   input: { id: PhotoBlockId; fontPt: number; photo: Photo; settings: ExportSettings },
   widthCm: number,
 ): number {
-  const a = input.photo.status === 'success' ? input.photo.analysis : undefined;
-  if (!a) return 0;
   const family = bodyFontOption(input.settings.bodyFont).css;
   // 比渲染端窄 2.2mm 再量：渲染端的断行还受标点挤压、两端对齐影响，按真实宽度量的
   // 结果常常「正好两行」，落到浏览器里就变三行、末行被吃掉。量窄一点多留行，绝不截字。
@@ -427,6 +426,22 @@ function refinedNeedCm(
     const font = makeFont(family, pt, pt * ratio);
     return measureHeightMm(text, widthMm, font, indentEm > 0 ? { firstIndentEm: indentEm } : {}) / 10;
   };
+
+  // 0.8.7：EXIF 行带相机型号（「Xiaomi 14 Ultra/24031PN0DC · 1/60 · f/2.8 · ISO 800」），
+  // 窄格里会折到三四行。原来直接走 blockNeedCm 的固定高度，超出的部分被裁掉
+  // （realActual 审计 clipped=3）。放在 analysis 检查之前 —— 没有 AI 分析时 EXIF 照样要印。
+  if (input.id === 'exif') {
+    const exif = input.photo.exif;
+    if (!exif) return 0;
+    const stamp = exif.takenAt
+      ? new Date(exif.takenAt).toLocaleString('zh-CN', { hour12: false })
+      : '';
+    const text = [formatCamera(exif), formatExifLine(exif), stamp].filter(Boolean).join(' ·　');
+    return measure(text, 1.5);
+  }
+
+  const a = input.photo.status === 'success' ? input.photo.analysis : undefined;
+  if (!a) return 0;
 
   switch (input.id) {
     case 'story':
@@ -441,6 +456,7 @@ function refinedNeedCm(
     }
     case 'params':
       return chipsNeedCm(a, pt, widthMm, family);
+
     case 'technique':
       return techniqueNeedCm(a, pt, widthMm, family);
     case 'tags':

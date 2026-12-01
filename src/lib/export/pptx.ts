@@ -1,8 +1,14 @@
-// src/lib/export/pptx.ts
+﻿// src/lib/export/pptx.ts
 'use client';
 
-// 导出 PPT：封面一页 + 每张照片一页（图左文右）。
+// 导出 PPT：封面一页 + 每张照片一页。
 // pptxgenjs 的浏览器包放在 public/vendor，运行时按需加载，不打进 Next bundle。
+//
+// 0.8.7：版式可选（用户说「PPT 固定排版不能自定义」）。
+//   split   图左文右 —— 讲解稿，一段故事能读下来（默认，跟之前一样）
+//   stacked 图占上半、文字带在下 —— 竖构图照片不再被挤成窄条
+//   full    一整页大图，标题与参数压在图下 —— 放映时像画册跨页
+// 画幅 16:9 / 4:3 也能选；所有坐标都按画幅算，不再写死 13.333×7.5。
 
 import { AssetRepository } from '@/lib/db';
 import { formatDate } from '@/lib/utils';
@@ -12,6 +18,13 @@ import { paperTintOption } from './bookStyle';
 import { applyFrame } from './frame';
 import { encodeImageForDocx, type EncodedImage } from './image-encode';
 import { saveDocument } from './output';
+import {
+  WRAP_SAFE_MM,
+  fitText,
+  makeFont,
+  measureLines,
+  normalizeText,
+} from './text-measure';
 
 /**
  * 0.8.5：PPT 底色跟着「纸面底色」走。
@@ -21,11 +34,20 @@ function pptPaper(settings: ExportSettings | undefined): string {
   return paperTintOption(settings?.paper).bg.replace('#', '').toUpperCase();
 }
 
+/** 纸色越深，正文颜色越浅 —— 墨黑纸上印深灰字等于没字 */
+function pptInk(settings: ExportSettings | undefined): { strong: string; body: string; soft: string } {
+  const dark = settings?.paper === 'night';
+  return dark
+    ? { strong: 'F2EFE9', body: 'D8D3CA', soft: 'A29C92' }
+    : { strong: '1A1A1A', body: '3A3A3A', soft: '8A8A8A' };
+}
+
 /** pptxgenjs 浏览器包的运行期形态（只用到其中几个方法） */
 interface PptxSlide {
   background?: { color: string };
   addText: (text: string, options: Record<string, unknown>) => void;
   addImage: (options: Record<string, unknown>) => void;
+  addShape?: (shape: unknown, options: Record<string, unknown>) => void;
 }
 
 interface PptxInstance {
@@ -38,6 +60,7 @@ interface PptxInstance {
 
 interface PptxConstructor {
   new (): PptxInstance;
+  ShapeType?: Record<string, string>;
 }
 
 declare global {
@@ -80,8 +103,20 @@ export interface ExportPptxParams {
   outputDir?: string;
 }
 
-const SLIDE_W = 13.333;
-const SLIDE_H = 7.5;
+type PptLayoutId = 'split' | 'stacked' | 'full';
+
+/** 画幅：16:9 是 13.333×7.5 英寸，4:3 是 10×7.5 英寸 */
+function slideSize(settings: ExportSettings | undefined): { w: number; h: number; layout: string } {
+  return settings?.pptAspect === 'standard'
+    ? { w: 10, h: 7.5, layout: 'LAYOUT_4x3' }
+    : { w: 13.333, h: 7.5, layout: 'LAYOUT_WIDE' };
+}
+
+function pptLayoutOf(settings: ExportSettings | undefined): PptLayoutId {
+  const value = settings?.pptLayout;
+  return value === 'stacked' || value === 'full' ? value : 'split';
+}
+
 const MARGIN = 0.55;
 
 function bytesToBase64(bytes: Uint8Array): string {
@@ -104,86 +139,150 @@ function fitBox(
   return { w: image.width * scale, h: image.height * scale };
 }
 
+/**
+ * 0.8.7：文字高度不再「按字数估」，改用 text-measure 的真实测量。
+ *
+ * 之前用 `perLine = widthIn*72/(sizePt*1.02)` 估每行字数，中文夹标点时实际行数比估计多
+ * 15% 以上，PowerPoint 里文字就漫过 `h` 压到下一块上（用户看到的「文字叠在一起」）。
+ * 这里跟 PDF/Word 走同一套测量口径，估计即所见。
+ */
+function textInches(text: string, sizePt: number, widthIn: number, lineMult = 1.25): number {
+  const clean = normalizeText(text);
+  if (!clean) return 0;
+  const lines = measureLines(
+    clean,
+    Math.max(8, widthIn * 25.4 - WRAP_SAFE_MM),
+    makeFont('serif', sizePt, sizePt * lineMult),
+  );
+  return (lines * sizePt * lineMult) / 72;
+}
+
+
+interface FittedBlock {
+  /** 实际要写的文字（排不下时按整句丢掉尾巴、补省略号） */
+  text: string;
+  /** 实际字号 */
+  size: number;
+  /** 实际高度（英寸） */
+  height: number;
+  /** 被省略号截过了 */
+  truncated: boolean;
+}
+
+/**
+ * 一次算好「写什么、多大字、占多高」：
+ * 1. 先在 size..minSize 之间找能把整段放下（不截断）的最大字号；
+ * 2. 最小字号还放不下，就按整句丢尾 + 省略号（fitText 的规则），保证绝不漫出框。
+ */
+function fitBlock(
+  text: string,
+  sizePt: number,
+  widthIn: number,
+  maxHeightIn: number,
+  minSize = 8,
+  lineMult = 1.25,
+): FittedBlock {
+  const clean = normalizeText(text);
+  const widthMm = Math.max(8, widthIn * 25.4 - WRAP_SAFE_MM);
+  if (!clean || maxHeightIn <= 0.05) {
+    return { text: clean, size: sizePt, height: 0, truncated: true };
+  }
+  let size = sizePt;
+  while (size > minSize) {
+    const h = textInches(clean, size, widthIn, lineMult);
+    if (h <= maxHeightIn) return { text: clean, size, height: h, truncated: false };
+    size -= 0.5;
+  }
+  const fit = fitText(clean, widthMm, maxHeightIn * 25.4, makeFont('serif', size, size * lineMult));
+  return {
+    text: fit.text,
+    size,
+    height: fit.heightMm / 25.4,
+    truncated: fit.truncated,
+  };
+}
+
 export async function exportToPptx(
   params: ExportPptxParams,
 ): Promise<{ fileName: string; bytes: number; filePath?: string }> {
   const { project, photos, onProgress } = params;
   const edge = params.imageEdge ?? 1600;
+  const settings = params.settings;
+  const layoutId = pptLayoutOf(settings);
+  const { w: SLIDE_W, h: SLIDE_H, layout } = slideSize(settings);
+  const paper = pptPaper(settings);
+  const ink = pptInk(settings);
+  // 4:3 时同字号会显得更大，按画幅宽度等比缩一点字号
+  const fontScale = SLIDE_W / 13.333;
 
   const Pptx = await loadPptx();
   const pptx = new Pptx();
   // 0.8.5：必须用 LAYOUT_WIDE（13.333×7.5 英寸）。原来写 'LAYOUT_16x9'，
   // 但 pptxgenjs 的 LAYOUT_16x9 是 10×5.63 英寸 —— 所有 x/y 都按 13.333 算，
   // 结果图片比框宽、右栏文字直接跑到幻灯片外面被裁掉（用户说的「PPT 一坨」）。
-  pptx.layout = 'LAYOUT_WIDE';
+  pptx.layout = layout;
   pptx.author = '照片故事';
   pptx.title = project.name;
 
   const cover = pptx.addSlide();
-  cover.background = { color: pptPaper(params.settings) };
-  cover.addText(project.name, {
-    x: MARGIN,
-    y: 2.4,
-    w: SLIDE_W - MARGIN * 2,
-    h: 1.2,
-    fontSize: 40,
-    bold: true,
-    color: '1A1A1A',
-    fontFace: '宋体',
-  });
-  cover.addText('照片故事', {
-    x: MARGIN,
-    y: 3.6,
-    w: SLIDE_W - MARGIN * 2,
-    h: 0.6,
-    fontSize: 16,
-    color: '6B6B6B',
-    fontFace: '宋体',
-  });
-  // 0.8.4：日期跟「封面印日期」同一个开关走，关掉后只留张数。
-  cover.addText(
-    (params.settings?.showDate === false ? '' : formatDate(new Date()) + ' · ') + '共 ' + photos.length + ' 张',
-    {
-      x: MARGIN,
-      y: 4.2,
-      w: SLIDE_W - MARGIN * 2,
-      h: 0.5,
-      fontSize: 12,
-      color: '8A8A8A',
-      fontFace: '宋体',
-    },
-  );
+  cover.background = { color: paper };
 
-  const frameSettings = params.settings;
-  // 0.8.5：封面得有一张照片。之前封面只有书名+张数，转成 PDF 一看大半页是空的。
+  /** 把一张处理过的照片放进某个框里（居中、等比、不裁切） */
+  const place = (
+    slide: PptxSlide,
+    encoded: EncodedImage,
+    box: { x: number; y: number; w: number; h: number },
+  ): { x: number; y: number; w: number; h: number } => {
+    const size = fitBox(encoded, { w: box.w, h: box.h });
+    const pos = {
+      x: box.x + (box.w - size.w) / 2,
+      y: box.y + (box.h - size.h) / 2,
+      w: size.w,
+      h: size.h,
+    };
+    slide.addImage({
+      data: 'image/jpeg;base64,' + bytesToBase64(encoded.data),
+      x: pos.x,
+      y: pos.y,
+      w: pos.w,
+      h: pos.h,
+    });
+    return pos;
+  };
+
   const coverPhoto = photos[0];
+  // 0.8.7：封面改成「满版图 + 压深色条」——画册封面该有的样子。
+  // 之前是 contain 放进一个 40% 高的框里，3:2 的横图只占半页宽、四周一片纸白，
+  // 印出来像「图片没放好」而不是封面。
   if (coverPhoto) {
     try {
       const asset = await AssetRepository.get(coverPhoto.id, 'doc');
       if (asset) {
         const framed =
-          !frameSettings || (frameSettings.frame === 'none' && !frameSettings.watermark)
+          !settings || (settings.frame === 'none' && !settings.watermark)
             ? asset.blob
             : await applyFrame(asset.blob, {
-                style: frameSettings.frame ?? 'none',
-                watermark: frameSettings.watermark,
-                device: frameSettings.watermarkText,
-                author: frameSettings.watermarkAuthor,
+                style: settings.frame ?? 'none',
+                watermark: settings.watermark,
+                device: settings.watermarkText,
+                author: settings.watermarkAuthor,
                 params: coverPhoto.analysis?.params,
               });
         const encodedCover = await encodeImageForDocx(
           framed,
-          edge,
+          Math.max(edge, 2400),
           framed === asset.blob ? coverPhoto.id : coverPhoto.id + ':frame',
         );
-        const box = { x: MARGIN, y: 2.85, w: SLIDE_W - MARGIN * 2, h: 3.9 };
-        const size = fitBox(encodedCover, box);
+        // 满版：等比放大到盖住整页，多出来的部分落在页面外，PowerPoint 不会画出去
+        const scale = Math.max(SLIDE_W / encodedCover.width, SLIDE_H / encodedCover.height);
+        const w = encodedCover.width * scale;
+        const h = encodedCover.height * scale;
         cover.addImage({
           data: 'image/jpeg;base64,' + bytesToBase64(encodedCover.data),
-          x: box.x + (box.w - size.w) / 2,
-          y: box.y + (box.h - size.h) / 2,
-          w: size.w,
-          h: size.h,
+          x: (SLIDE_W - w) / 2,
+          y: (SLIDE_H - h) / 2,
+          w,
+          h,
         });
       }
     } catch {
@@ -191,26 +290,156 @@ export async function exportToPptx(
     }
   }
 
+  /** 半透明横条：任何照片上当底都能压住字（老版本 pptxgenjs 没有形状就跳过） */
+  const scrim = (
+    slide: PptxSlide,
+    box: { x: number; y: number; w: number; h: number },
+    transparency = 58,
+  ): boolean => {
+    try {
+      const rect = Pptx.ShapeType?.rect;
+      if (!rect || !slide.addShape) return false;
+      slide.addShape(rect, {
+        ...box,
+        fill: { color: '000000', transparency },
+        line: { color: '000000', transparency: 100 },
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  // 封面文字区块：压在下半页的深色条上
+  /** 一条细线（形状画不出来就跳过） */
+  const smLine = (
+    slide: PptxSlide,
+    box: { x: number; y: number; w: number; h: number },
+    color: string,
+    transparency = 30,
+  ): void => {
+    try {
+      const rect = Pptx.ShapeType?.rect;
+      if (!rect || !slide.addShape) return;
+      slide.addShape(rect, {
+        ...box,
+        fill: { color, transparency },
+        line: { color, transparency: 100 },
+      });
+    } catch {
+      /* 老版本 pptxgenjs 没有 addShape */
+    }
+  };
+  const coverTextX = MARGIN * 1.4;
+  const coverTextW = SLIDE_W - coverTextX * 2;
+  const coverTitleSize = Math.round(Math.min(44, Math.max(26, 40 * fontScale)));
+  const coverTitleH = Math.min(
+    1.5,
+    Math.max(0.62, textInches(project.name, coverTitleSize, coverTextW, 1.12) + 0.06),
+  );
+  const coverMetaY = SLIDE_H - MARGIN * 1.6 - 0.3;
+  const coverTitleY = coverMetaY - coverTitleH - 0.42;
+  const scrimTop = Math.max(SLIDE_H * 0.5, coverTitleY - 0.5);
+  scrim(cover, { x: 0, y: scrimTop, w: SLIDE_W, h: SLIDE_H - scrimTop }, 60);
+
+  cover.addText(project.name, {
+    x: coverTextX,
+    y: coverTitleY,
+    w: coverTextW,
+    h: coverTitleH,
+    fontSize: coverTitleSize,
+    bold: true,
+    color: 'FFFFFF',
+    fontFace: '宋体',
+    valign: 'bottom',
+    charSpacing: 1,
+  });
+
+  // 一条细分隔线（画不出来就跳过，不影响内容）
+  smLine(cover, { x: coverTextX, y: coverTitleY + coverTitleH + 0.16, w: 2.4, h: 0.014 }, 'FFFFFF', 25);
+
+  cover.addText('照片故事', {
+    x: coverTextX,
+    y: coverMetaY,
+    w: coverTextW * 0.5,
+    h: 0.3,
+    fontSize: Math.round(13 * fontScale),
+    color: 'EDE8DE',
+    fontFace: '宋体',
+    charSpacing: 3,
+  });
+  // 0.8.4：日期跟「封面印日期」同一个开关走，关掉后只留张数。
+  cover.addText(
+    (settings?.showDate === false ? '' : formatDate(new Date()) + ' · ') + '共 ' + photos.length + ' 张',
+    {
+      x: coverTextX + coverTextW * 0.5,
+      y: coverMetaY,
+      w: coverTextW * 0.5,
+      h: 0.3,
+      fontSize: Math.round(11 * fontScale),
+      color: 'EDE8DE',
+      fontFace: '宋体',
+      align: 'right',
+    },
+  );
+
+  // 满版版式：底部留一条纸色说明带，图片按「填满图片区」的比例中心裁切（画册跨页的做法）。
+  // 不再用半透明形状压字 —— pptxgenjs 的 ShapeType 在部分构建里拿不到，靠形状压字不可靠。
+  const FULL_BAND_H = Math.max(1.0, Math.min(1.55, SLIDE_H * 0.17));
+  const fullImgW = SLIDE_W - MARGIN * 2;
+  const fullImgH = SLIDE_H - MARGIN * 2 - FULL_BAND_H - 0.22;
+
   let done = 0;
   for (const photo of photos) {
+    const a = photo.status === 'success' ? photo.analysis : undefined;
+    const titleText = (a?.title || photo.fileName || '').trim();
+    const paramLine = a?.params
+      ? [a.params.focalLength, a.params.aperture, a.params.shutter, a.params.iso]
+          .filter((v) => v && v.trim())
+          .join('  ·  ')
+      : '';
+    const storyText = (a?.story ?? '').trim();
+    const scoreLine = a?.score
+      ? '总分 ' +
+        a.score.overall.toFixed(1) +
+        '　构图 ' +
+        a.score.breakdown.composition.toFixed(0) +
+        '　光线 ' +
+        a.score.breakdown.lighting.toFixed(0) +
+        '　调色 ' +
+        a.score.breakdown.color.toFixed(0)
+      : '';
+    const techLines = a
+      ? ([
+          ['构图', a.technique.composition],
+          ['光线', a.technique.lighting],
+          ['色彩', a.technique.color],
+        ] as const)
+          .filter(([, v]) => v && v.trim())
+          .map(([k, v]) => k + ' · ' + v)
+          .join('\n')
+      : '';
+    const tagLine = a && a.tags.length > 0 ? a.tags.slice(0, 5).map((t) => '#' + t).join(' ') : '';
+
     let encoded: EncodedImage | null = null;
     try {
       const asset = await AssetRepository.get(photo.id, 'doc');
       if (asset) {
         const framed =
-          !frameSettings || (frameSettings.frame === 'none' && !frameSettings.watermark)
+          !settings || (settings.frame === 'none' && !settings.watermark)
             ? asset.blob
             : await applyFrame(asset.blob, {
-                style: frameSettings.frame ?? 'none',
-                watermark: frameSettings.watermark,
-                device: frameSettings.watermarkText,
-                author: frameSettings.watermarkAuthor,
+                style: settings.frame ?? 'none',
+                watermark: settings.watermark,
+                device: settings.watermarkText,
+                author: settings.watermarkAuthor,
                 params: photo.analysis?.params,
               });
         encoded = await encodeImageForDocx(
           framed,
           edge,
           framed === asset.blob ? photo.id : photo.id + ':frame',
+          layoutId === 'full' ? fullImgW / fullImgH : undefined,
         );
       }
     } catch {
@@ -218,113 +447,278 @@ export async function exportToPptx(
     }
 
     const slide = pptx.addSlide();
-    slide.background = { color: pptPaper(params.settings) };
+    slide.background = { color: paper };
 
-    const imgBox = { x: MARGIN, y: MARGIN, w: 7.1, h: SLIDE_H - MARGIN * 2 };
-    if (encoded) {
-      const size = fitBox(encoded, { w: imgBox.w, h: imgBox.h });
-      slide.addImage({
-        data: 'image/jpeg;base64,' + bytesToBase64(encoded.data),
-        x: imgBox.x + (imgBox.w - size.w) / 2,
-        y: imgBox.y + (imgBox.h - size.h) / 2,
-        w: size.w,
-        h: size.h,
+    if (layoutId === 'split') {
+      // ── 图左文右（讲解稿）──────────────────────────────────────────
+      // 右侧一栏从上往下：标题 → 参数 → 分隔线 → 正文；评分与标签贴页底。
+      // 每块的高度都先用 text-measure 真量过，再决定字号/是否收省略号，绝不压到下一块上。
+      const imgBox = {
+        x: MARGIN,
+        y: MARGIN,
+        w: SLIDE_W * 0.54 - MARGIN * 2,
+        h: SLIDE_H - MARGIN * 2,
+      };
+      if (encoded) place(slide, encoded, imgBox);
+      const textX = MARGIN + imgBox.w + 0.58;
+      const textW = SLIDE_W - textX - MARGIN;
+      const bottom = SLIDE_H - MARGIN;
+      let cursor = MARGIN;
+
+      const title = fitBlock(titleText, 26 * fontScale, textW, 1.3, 15, 1.1);
+      if (title.text) {
+        slide.addText(title.text, {
+          x: textX,
+          y: cursor,
+          w: textW,
+          h: title.height + 0.1,
+          fontSize: title.size,
+          bold: true,
+          color: ink.strong,
+          fontFace: '宋体',
+          valign: 'top',
+          lineSpacingMultiple: 1.1,
+        });
+        cursor += title.height + 0.16;
+      }
+      if (paramLine) {
+        const params = fitBlock(paramLine, 8.5 * fontScale, textW, 0.26, 7.5);
+        if (params.text) {
+          slide.addText(params.text, {
+            x: textX,
+            y: cursor,
+            w: textW,
+            h: params.height + 0.08,
+            fontSize: params.size,
+            color: ink.soft,
+            fontFace: '宋体',
+            valign: 'top',
+            charSpacing: 0.5,
+          });
+          cursor += params.height + 0.14;
+        }
+      }
+      smLine(slide, { x: textX, y: cursor, w: textW * 0.92, h: 0.012 }, ink.soft, 55);
+      cursor += 0.28;
+
+      // 页底固定区（从下往上算，正文不许压进来）
+      const footer: { text: string; size: number; color: string; bold: boolean }[] = [];
+      if (scoreLine) footer.push({ text: scoreLine, size: 9.5 * fontScale, color: ink.strong, bold: true });
+      if (tagLine) footer.push({ text: tagLine, size: 8.5 * fontScale, color: ink.soft, bold: false });
+      const footerFitted = footer.map((f) => fitBlock(f.text, f.size, textW, f.bold ? 0.75 : 0.4, 7.5));
+      const footerH = footerFitted.reduce((sum, f, i) => sum + (f.text ? f.height : 0) + (i > 0 ? 0.12 : 0), 0);
+      // 拍摄手法（构图/光线/色彩…）占一条窄带贴在页底上方：PPT 是讲解用的，
+      // 把「怎么拍的」写出来才像作品集的一页；故事短的时候正好用它补满下半栏。
+      const techBlock = techLines ? fitBlock(techLines, 8.5 * fontScale, textW, 2.2, 7.5, 1.25) : null;
+      const techH = techBlock?.text ? techBlock.height + 0.3 : 0;
+      const storyMaxH = bottom - cursor - footerH - techH - (footerH > 0 ? 0.34 : 0);
+      if (storyText && storyMaxH > 0.5) {
+        // 从大字号往下试：内容少就往大排（放映时好读），内容多自动缩到 9pt，
+        // 都不会超过 storyMaxH —— 这是印刷/画册里的「撑满一栏」规则。
+        const story = fitBlock(storyText, 17 * fontScale, textW, storyMaxH, 9, 1.3);
+        if (story.text) {
+          // 剩的空隙不留在底部，把整段往下挪一点，视觉上压在版的中间
+          const slack = Math.max(0, storyMaxH - story.height);
+          const dy = slack > 1 ? Math.min(slack * 0.32, 1.5) : 0;
+          slide.addText(story.text, {
+            x: textX,
+            y: cursor + dy,
+            w: textW,
+            h: story.height + 0.1,
+            fontSize: story.size,
+            color: ink.body,
+            fontFace: '宋体',
+            valign: 'top',
+            lineSpacingMultiple: 1.35,
+          });
+        }
+      }
+      if (techBlock?.text) {
+        slide.addText(techBlock.text, {
+          x: textX,
+          y: bottom - footerH - (footerH > 0 ? 0.24 : 0) - techBlock.height,
+          w: textW,
+          h: techBlock.height + 0.08,
+          fontSize: techBlock.size,
+          color: ink.soft,
+          fontFace: '宋体',
+          valign: 'top',
+          lineSpacingMultiple: 1.25,
+        });
+      }
+      let footerY = bottom - footerH;
+      footerFitted.forEach((f, i) => {
+        if (!f.text) return;
+        slide.addText(f.text, {
+          x: textX,
+          y: footerY,
+          w: textW,
+          h: f.height + 0.08,
+          fontSize: f.size,
+          bold: footer[i].bold,
+          color: footer[i].color,
+          fontFace: '宋体',
+          valign: 'top',
+          lineSpacingMultiple: 1.2,
+        });
+        footerY += f.height + 0.12;
       });
-    }
+    } else if (layoutId === 'stacked') {
+      // ── 图上文下（竖构图照片不再被挤成窄条）────────────────────────
+      const bandW = SLIDE_W - MARGIN * 2;
+      const title = fitBlock(titleText, 24 * fontScale, bandW, 0.62, 15, 1.1);
+      const params = paramLine ? fitBlock(paramLine, 8.5 * fontScale, bandW, 0.24, 7.5) : null;
+      const headH =
+        (title.text ? title.height + 0.14 : 0) + (params?.text ? params.height + 0.06 : 0) + 0.34;
+      const imgBox = {
+        x: MARGIN,
+        y: MARGIN,
+        w: bandW,
+        h: Math.max(2.2, SLIDE_H - MARGIN * 2 - headH - 1.5),
+      };
+      const placed = encoded ? place(slide, encoded, imgBox) : null;
+      let cursor = (placed ? placed.y + placed.h : imgBox.y + imgBox.h) + 0.3;
 
-    // 0.8.5：右栏改成「按顺序往下排」，每块自己占多高算清楚，不再用一堆写死的 y
-    // —— 之前标题（y0.8,h1.0）和参数行（y1.62）叠在一起，正文也压着技术档，
-    // 转成 PDF 一看就是一坨（用户：「PPT 我从来没看过」）。
-    const textX = imgBox.x + imgBox.w + 0.55;
-    const textW = SLIDE_W - textX - MARGIN;
-    const a = photo.status === 'success' ? photo.analysis : undefined;
-    let cursor = MARGIN;
+      if (title.text) {
+        slide.addText(title.text, {
+          x: MARGIN,
+          y: cursor,
+          w: bandW,
+          h: title.height + 0.08,
+          fontSize: title.size,
+          bold: true,
+          color: ink.strong,
+          fontFace: '宋体',
+          valign: 'top',
+          lineSpacingMultiple: 1.1,
+        });
+        cursor += title.height + 0.1;
+      }
+      if (params?.text) {
+        slide.addText(params.text, {
+          x: MARGIN,
+          y: cursor,
+          w: bandW,
+          h: params.height + 0.06,
+          fontSize: params.size,
+          color: ink.soft,
+          fontFace: '宋体',
+          valign: 'top',
+          charSpacing: 0.5,
+        });
+        cursor += params.height + 0.12;
+      }
+      // 正文左、拍摄手法与评分在右
+      const storyW = bandW * 0.6;
+      const sideW = bandW - storyW - 0.45;
+      const availH = SLIDE_H - MARGIN - cursor;
+      if (storyText && availH > 0.4) {
+        const story = fitBlock(storyText, 11 * fontScale, storyW, availH, 9, 1.3);
+        if (story.text) {
+          slide.addText(story.text, {
+            x: MARGIN,
+            y: cursor,
+            w: storyW,
+            h: story.height + 0.08,
+            fontSize: story.size,
+            color: ink.body,
+            fontFace: '宋体',
+            valign: 'top',
+            lineSpacingMultiple: 1.3,
+          });
+        }
+      }
+      const sideText = [scoreLine, techLines, tagLine].filter(Boolean).join('\n\n');
+      if (sideText && availH > 0.4) {
+        const side = fitBlock(sideText, 8.5 * fontScale, sideW, availH, 7.5, 1.2);
+        if (side.text) {
+          slide.addText(side.text, {
+            x: MARGIN + storyW + 0.45,
+            y: cursor,
+            w: sideW,
+            h: side.height + 0.08,
+            fontSize: side.size,
+            color: ink.soft,
+            fontFace: '宋体',
+            valign: 'top',
+            lineSpacingMultiple: 1.2,
+          });
+        }
+      }
+    } else {
+      // ── 满版大图 + 纸色说明带（画册跨页）────────────────────────────
+      const imgBox = { x: MARGIN, y: MARGIN, w: fullImgW, h: fullImgH };
+      if (encoded) {
+        // encoded 已按图片区的比例裁好，直接铺满，不留 letterbox
+        slide.addImage({
+          data: 'image/jpeg;base64,' + bytesToBase64(encoded.data),
+          x: imgBox.x,
+          y: imgBox.y,
+          w: imgBox.w,
+          h: imgBox.h,
+        });
+      }
 
-    const put = (
-      text: string,
-      h: number,
-      opts: { size: number; bold?: boolean; color?: string; gap?: number; lines?: number } = {
-        size: 11,
-      },
-    ): void => {
-      slide.addText(text, {
-        x: textX,
-        y: cursor,
-        w: textW,
-        h,
-        fontSize: opts.size,
-        bold: opts.bold ?? false,
-        color: opts.color ?? '3A3A3A',
-        fontFace: '宋体',
-        valign: 'top',
-        lineSpacingMultiple: opts.lines ?? 1.2,
-      });
-      cursor += h + (opts.gap ?? 0.12);
-    };
+      const bandY = imgBox.y + imgBox.h + 0.22;
+      const bandX = MARGIN;
+      const bandW = SLIDE_W - MARGIN * 2;
+      smLine(slide, { x: bandX, y: bandY, w: bandW, h: 0.012 }, ink.soft, 60);
 
-    const titleText = (a?.title || photo.fileName || '').trim();
-    if (titleText) put(titleText, 0.72, { size: 24, bold: true, color: '1A1A1A', gap: 0.06 });
-
-    if (a?.params) {
-      const paramLine = [a.params.focalLength, a.params.aperture, a.params.shutter, a.params.iso]
-        .filter((v) => v && v.trim())
-        .join('  ·  ');
-      if (paramLine) put(paramLine, 0.3, { size: 9, color: '8A8A8A', gap: 0.18 });
-    }
-
-    const storyText = (a?.story ?? '').trim();
-    if (storyText) put(storyText, 2.55, { size: 11, gap: 0.16 });
-
-    if (a?.score) {
-      put(
-        '总分 ' +
-          a.score.overall.toFixed(1) +
-          '　构图 ' +
-          a.score.breakdown.composition.toFixed(0) +
-          '　光线 ' +
-          a.score.breakdown.lighting.toFixed(0) +
-          '　调色 ' +
-          a.score.breakdown.color.toFixed(0),
-        0.32,
-        { size: 10, color: '1A1A1A', gap: 0.14 },
-      );
-    }
-
-    const bullets = [
-      ...(a?.whyGood ?? []).slice(0, 2),
-      ...(a?.improve ?? []).slice(0, 2),
-    ].filter((v) => v && v.trim());
-    if (bullets.length > 0) {
-      put(
-        bullets.map((v) => '· ' + v).join('\n'),
-        Math.min(1.5, 0.34 * bullets.length + 0.1),
-        { size: 9.5, color: '3A3A3A', lines: 1.15, gap: 0.14 },
-      );
-    }
-
-    const tech = a
-      ? [
-          ['构图', a.technique.composition],
-          ['光线', a.technique.lighting],
-          ['色彩', a.technique.color],
-        ]
-          .filter(([, v]) => v && v.trim())
-          .map(([k, v]) => k + ' · ' + v)
-          .join('\n')
-      : '';
-    if (tech && SLIDE_H - MARGIN - cursor > 0.8) {
-      put(tech, Math.min(SLIDE_H - MARGIN - cursor, 1.5), { size: 8.5, color: '6B6B6B', lines: 1.12 });
-    }
-
-    if (a && a.tags.length > 0 && SLIDE_H - MARGIN - cursor > 0.34) {
-      put(
-        a.tags
-          .slice(0, 4)
-          .map((t) => '#' + t)
-          .join(' '),
-        0.3,
-        { size: 8.5, color: '8A8A8A' },
-      );
+      const metaW = bandW * 0.42;
+      const titleW = bandW - metaW - 0.3;
+      const titleRoom = Math.min(FULL_BAND_H - 0.42, 0.72);
+      const title = fitBlock(titleText, 21 * fontScale, titleW, titleRoom, 13, 1.1);
+      if (title.text) {
+        slide.addText(title.text, {
+          x: bandX,
+          y: bandY + 0.14,
+          w: titleW,
+          h: title.height + 0.06,
+          fontSize: title.size,
+          bold: true,
+          color: ink.strong,
+          fontFace: '宋体',
+          valign: 'top',
+          lineSpacingMultiple: 1.1,
+        });
+      }
+      const meta = [paramLine, scoreLine].filter(Boolean).join('　·　');
+      if (meta) {
+        const metaBlock = fitBlock(meta, 8.5 * fontScale, metaW, 0.34, 7.5, 1.2);
+        if (metaBlock.text) {
+          slide.addText(metaBlock.text, {
+            x: bandX + titleW + 0.3,
+            y: bandY + 0.18,
+            w: metaW,
+            h: metaBlock.height + 0.06,
+            fontSize: metaBlock.size,
+            color: ink.soft,
+            fontFace: '宋体',
+            align: 'right',
+            valign: 'top',
+            lineSpacingMultiple: 1.2,
+          });
+        }
+      }
+      // 说明带最后一行：故事开头一句（放得下多少写多少，绝不越过页面底边）
+      const subY = bandY + 0.14 + title.height + 0.12;
+      const subRoom = SLIDE_H - MARGIN - subY;
+      if (subRoom > 0.24) {
+        const sub = fitBlock(storyText || tagLine, 9 * fontScale, bandW, subRoom, 7.5, 1.25);
+        if (sub.text) {
+          slide.addText(sub.text, {
+            x: bandX,
+            y: subY,
+            w: bandW,
+            h: sub.height + 0.04,
+            fontSize: sub.size,
+            color: ink.body,
+            fontFace: '宋体',
+            valign: 'top',
+            lineSpacingMultiple: 1.25,
+          });
+        }
+      }
     }
 
     done += 1;

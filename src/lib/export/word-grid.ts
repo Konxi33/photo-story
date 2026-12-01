@@ -562,18 +562,40 @@ export interface CanvasBandsParams {
 }
 
 /**
- * 0.8.6：Word 也照排版台排 —— 但不用「跨行跨列 + 精确行高」的表格。
+ * 0.8.7：Word 照排版台排 —— 「通栏块 + 两栏区」的混合结构。
  *
- * 上一版试过把画布原样翻译成 Word 表格（vMerge + rowSpan + HeightRule.EXACT），
- * 在 LibreOffice / Word 里整页塌掉：标题消失、正文被截成「雨停之后，车…」、
- * 拍摄手法只剩标签行。docx 的行高不会裁内容，跨行合并也不会像浏览器那样撑开，
- * 这条路走不通。
+ * 历史教训（都踩过）：
+ *   · 把画布原样翻译成 docx 表格（vMerge + rowSpan + HeightRule.EXACT）→ Word 里
+ *     整页塌掉：标题消失、正文被截成「雨停之后，车…」。docx 的行高不裁内容，
+ *     跨行合并也不会像浏览器那样撑开。
+ *   · 按画布「一行一张表带、共 12 列」→ 第 18/19 行只有右栏有块，左栏留两行空白
+ *     （用户看到的「参数和拍摄手法之间空一大块」）；而且每行独立估高再相加，
+ *     比真实排版高 30% 以上，「类别」被挤到下一页 —— 一张白纸上只有一行「类别：雨夜」。
  *
- * 换成「按画布纵向切成条带」：
- *   · 横跨大半张纸的块（标题、大图、类别这类）→ 通栏，挨着往下排；
- *   · 左右并排的块（正文 / 评分 / 参数 / 标签…）→ 合成一条两栏表格，
- *     左栏宽度取画布左边那组格子的实际右边线。
- * 高度全部交给 Word 自然撑开，绝不写死行高 —— 结构像排版台，字永远不会被裁。
+ * 现在：
+ *   · 占满整幅的块（标题、大图、类别）→ 通栏，挨着往下排；
+ *   · 其余连续的窄块 → 合并成**一个两栏区**：按中轴线分左右，左栏一块、右栏一块，
+ *     栏高取两边较高者。这样既保留「正文在左、评分/标签在右」的画布观感，
+ *     又不会为空行付白纸，也不会把高度估虚高。
+ *   · 高度一律不写死，全部交给 Word 自然撑开 —— 字永远不会被裁、被压。
+ */
+/**
+ * 0.8.7：Word 照排版台排 —— 「通栏块 + 两栏区」的混合结构。
+ *
+ * 历史教训（都踩过）：
+ *   · 把画布原样翻译成 docx 表格（vMerge + rowSpan + HeightRule.EXACT）→ Word 里
+ *     整页塌掉：标题消失、正文被截成「雨停之后，车…」。docx 的行高不裁内容，
+ *     跨行合并也不会像浏览器那样撑开。
+ *   · 按画布「一行一条表带、共 12 列」→ 第 18/19 行只有右栏有块，左栏留两行空白
+ *     （用户看到的「参数和拍摄手法之间空一大块」）；而且每行独立估高再相加，
+ *     比真实排版高 30% 以上，「类别」被挤到下一页 —— 一张白纸上只有一行「类别：雨夜」。
+ *
+ * 现在：
+ *   · 占满整幅的块（标题、大图、类别）→ 通栏，挨着往下排；
+ *   · 其余连续的窄块 → 合并成**一个两栏区**：按中轴线分左右，左栏一块、右栏一块，
+ *     栏高取两边较高者。这样既保留「正文在左、评分/标签在右」的画布观感，
+ *     又不会为空行付白纸，也不会把高度估虚高。
+ *   · 高度一律不写死，全部交给 Word 自然撑开 —— 字永远不会被裁、被压。
  */
 export function buildCanvasBandsSection(params: CanvasBandsParams): (Paragraph | Table)[] {
   const { photo, index, image, settings, contentCm, contentHeightCm } = params;
@@ -584,102 +606,174 @@ export function buildCanvasBandsSection(params: CanvasBandsParams): (Paragraph |
   if (!items.some((item) => item.id === 'image')) return [];
 
   const cols = Math.max(1, settings.grid?.cols ?? 12);
+  const unitCm = contentCm / cols;
 
-  // 0.8.6 修：按「画布行」切条带，而不是按「是不是通栏」猜左右。
-  // 旧算法把 colSpan ≥ 60% 的块都当通栏，于是 8/12 宽的「正文」「拍摄手法」也被拉成整幅，
-  // 右边那一列（评分 / 标签 / 氛围 / 无障碍）被甩到下面单独排 —— 整页就错乱了。
-  // 现在：同一行（row 起点相同）的块放进同一条表带，每块宽度照画布 colSpan 折算，
-  // 左边留空的用空单元格占位。高度仍然交给 Word 自然撑开，绝不写死行高。
-  type Band = { row: number; cells: { id: PhotoBlockId; col: number; span: number }[] };
-  const allBands: Band[] = [];
-  for (const item of items) {
-    const col = Math.max(0, Math.min(cols - 1, item.col ?? 0));
-    const span = Math.max(1, Math.min(cols - col, item.colSpan ?? 1));
-    const last = allBands[allBands.length - 1];
-    if (last && last.row === item.row) last.cells.push({ id: item.id, col, span });
-    else allBands.push({ row: item.row, cells: [{ id: item.id, col, span }] });
+  interface Cell {
+    id: PhotoBlockId;
+    col: number;
+    span: number;
   }
+  const cells: Cell[] = items.map((item) => {
+    const col = Math.max(0, Math.min(cols - 1, item.col ?? 0));
+    return { id: item.id, col, span: Math.max(1, Math.min(cols - col, item.colSpan ?? 1)) };
+  });
+  // 通栏 = 几乎占满整幅（12 列里 11 列也算）。8/12 的「正文」不是通栏，
+  // 它是左栏里的一块，要和右边的评分/标签并排。
+  const WIDE_MIN = cols - 1;
+
+  interface Region {
+    left: Cell[];
+    right: Cell[];
+    leftSpan: number;
+  }
+  type Block = { wide: Cell } | { region: Region };
+  const blocks: Block[] = [];
+  let run: Cell[] = [];
+  const flush = (): void => {
+    if (run.length === 0) return;
+    const left: Cell[] = [];
+    const right: Cell[] = [];
+    for (const cell of run) {
+      if (cell.col + cell.span / 2 <= cols / 2) left.push(cell);
+      else right.push(cell);
+    }
+    const spanFromCards = Math.max(...left.map((c) => c.col + c.span), 0);
+    const leftSpan = Math.min(cols - 1, Math.max(Math.ceil(cols * 0.5), spanFromCards));
+    blocks.push({ region: { left, right, leftSpan } });
+    run = [];
+  };
+  for (const cell of cells) {
+    if (cell.span >= WIDE_MIN) {
+      flush();
+      blocks.push({ wide: cell });
+    } else {
+      run.push(cell);
+    }
+  }
+  flush();
+
+  const regionLeftCm = (region: Region): number => unitCm * region.leftSpan;
+  const regionRightCm = (region: Region): number => contentCm - regionLeftCm(region);
 
   // 有章头（紧凑章头 / 章扉页残段）时让出 2.4cm。
   const headingCm = params.heading && params.heading.length > 0 ? 2.4 : 0;
 
-  // 0.8.6 修：一页装不装得下，按**画布里的实际栏宽**量。
-  // blocks.ts 的 blockHeightCm 是按整幅宽估的（拍摄手法一律 0.6cm 一行），
-  // 而画布里「拍摄手法」只占 8/12 宽、每行要折两三行，实际高度是估算的 1.5 倍 ——
-  // 照它排就会溢出到下一页（拍摄手法孤零零开头、「类别」单独占一页）。这里自己量：
-  // 用 text-measure 按单元格宽度真实换行，再留 18% 安全余量；
-  // 装不下时按 YIELD_ORDER 让掉低优先级板块，绝不让内容翻页。
-  const cmOf = (mm: number): number => mm / 10;
+  const analysis = photo.status === 'success' ? photo.analysis : undefined;
   const textCm = (text: string, widthCm: number, sizePt: number, linePt: number): number => {
     const body = normalizeText(text);
     if (!body) return 0;
     const font = makeFont('serif', sizePt, linePt);
     const lines = measureLines(body, Math.max(12, widthCm * 10 - 6), font);
-    return cmOf(lines * lineHeightMm(font));
+    return (lines * lineHeightMm(font)) / 10;
   };
-  const analysis = photo.status === 'success' ? photo.analysis : undefined;
+  // 字号与行距跟 body.ts 的 compact 口径一致（×0.8 / ×0.84），
+  // 估高用同一套数，才不会「以为装得下、实际溢出一页」。
   const estimateCm = (id: PhotoBlockId, widthCm: number): number => {
     switch (id) {
+      case 'image':
+        return 0;
       case 'title':
-        return textCm(analysis?.title ?? '', widthCm, 14.5, 19) + 0.5;
+        return textCm(analysis?.title ?? '', widthCm, 14.5 * 0.8, 19 * 0.84) + 0.55;
       case 'story':
-        return textCm(analysis?.story ?? '', widthCm, 9.2, 15.5) + 0.5;
+        return textCm(analysis?.story ?? '', widthCm, 9.2 * 0.8, 15.5 * 0.84) + 0.5;
       case 'technique': {
         if (!analysis) return 0;
-        const rowsUsed = TECHNIQUE_KEYS.filter((key) => analysis.technique[key].trim().length > 0);
-        if (rowsUsed.length === 0) return 0;
-        const each = rowsUsed.reduce(
-          (sum, key) => sum + textCm(`${key} · ${analysis.technique[key]}`, widthCm, 8.4, 14.3),
+        const used = TECHNIQUE_KEYS.filter((key) => (analysis.technique[key] ?? '').trim().length > 0);
+        if (used.length === 0) return 0;
+        const each = used.reduce(
+          (sum, key) =>
+            sum + textCm(`${key} · ${analysis.technique[key]}`, widthCm, 8.4 * 0.8, 14.3 * 0.84),
           0,
         );
-        return 0.8 + each + rowsUsed.length * 0.1;
+        return 0.65 + each + used.length * 0.12;
       }
       case 'score':
-        return widthCm < 6 ? 3.9 : 2.7;
+        return widthCm < 6 ? 3.4 : 2.6;
       case 'advice': {
         if (!analysis) return 0;
-        const all = [...(analysis.whyGood ?? []), ...(analysis.improve ?? []), ...(analysis.imitate ?? [])].join('');
-        return all.trim() ? textCm(all, widthCm, 9, 12) + 1.5 : 0;
+        const all = [...(analysis.whyGood ?? []), ...(analysis.improve ?? []), ...(analysis.imitate ?? [])]
+          .join('');
+        return all.trim() ? textCm(all, widthCm, 9 * 0.8, 12 * 0.84) + 1.2 : 0;
       }
       case 'params':
       case 'exif':
-        return 1.15;
+        return 1.05;
       case 'tags':
-        return analysis && analysis.tags.length > 0 ? textCm(analysis.tags.join(' '), widthCm, 9, 12) + 0.9 : 0;
+        return analysis && analysis.tags.length > 0
+          ? textCm(analysis.tags.map((t) => '#' + t).join(' '), widthCm, 9 * 0.8, 12 * 0.84) + 0.75
+          : 0;
       case 'mood':
-        return analysis && analysis.mood.trim() ? textCm(`氛围：${analysis.mood}`, widthCm, 9, 12) + 0.7 : 0;
+        return analysis && analysis.mood.trim()
+          ? textCm(`氛围：${analysis.mood}`, widthCm, 9 * 0.8, 12 * 0.84) + 0.6
+          : 0;
       case 'alt':
-        return analysis && analysis.alt.trim() ? textCm(analysis.alt, widthCm, 8.5, 11.5) + 0.6 : 0;
+        return analysis && analysis.alt.trim()
+          ? textCm(analysis.alt, widthCm, 8.5 * 0.8, 11.5 * 0.84) + 0.55
+          : 0;
       case 'category':
-        return 0.95;
+        return 0.9;
       default:
-        return 0.95;
+        return 0.9;
     }
   };
 
-  const heightOf = (band: Band): number =>
-    Math.max(...band.cells.map((cell) => estimateCm(cell.id, (contentCm * cell.span) / cols)), 0) + 0.34;
-
-  const YIELD_ORDER: PhotoBlockId[] = ['alt', 'mood', 'tags', 'exif', 'category', 'score', 'advice', 'story'];
   const dropped = new Set<PhotoBlockId>();
-  const bandsWithImage = (): Band[] =>
-    allBands
-      .map((band) => ({ row: band.row, cells: band.cells.filter((cell) => !dropped.has(cell.id)) }))
-      .filter((band) => band.cells.length > 0);
-  let textTotalCm = 0;
-  let bands: Band[] = [];
-  const MIN_IMAGE_CM = 5.5;
+  const blocksWithContent = (): Block[] =>
+    blocks
+      .map((block) => {
+        if ('wide' in block) return dropped.has(block.wide.id) ? null : block;
+        const left = block.region.left.filter((c) => !dropped.has(c.id));
+        const right = block.region.right.filter((c) => !dropped.has(c.id));
+        return left.length + right.length > 0 ? { region: { ...block.region, left, right } } : null;
+      })
+      .filter((block): block is Block => block !== null);
+
+  const textHeightOf = (list: Block[]): number =>
+    list.reduce((sum, block) => {
+      if ('wide' in block) {
+        const h = estimateCm(block.wide.id, contentCm);
+        return sum + h + (h > 0 ? 0.16 : 0);
+      }
+      const { region } = block;
+      const leftCm = regionLeftCm(region) - 0.4;
+      const rightCm = regionRightCm(region) - 0.4;
+      const leftH = region.left.reduce((s, c) => s + estimateCm(c.id, leftCm), 0);
+      const rightH = region.right.reduce((s, c) => s + estimateCm(c.id, rightCm), 0);
+      return sum + Math.max(leftH, rightH) + 0.3;
+    }, 0);
+
+  const MIN_IMAGE_CM = 5.6;
+  const YIELD_ORDER: PhotoBlockId[] = [
+    'alt',
+    'mood',
+    'tags',
+    'exif',
+    'category',
+    'score',
+    'advice',
+    'story',
+  ];
+  let kept: Block[] = blocksWithContent();
+  let textHeightCm = textHeightOf(kept);
   for (;;) {
-    bands = bandsWithImage();
-    textTotalCm = bands
-      .filter((band) => !band.cells.some((cell) => cell.id === 'image'))
-      .reduce((sum, band) => sum + heightOf(band), 0);
-    if (textTotalCm * 0.85 + MIN_IMAGE_CM <= contentHeightCm - headingCm) break;
-    const victim = YIELD_ORDER.find((id) => !dropped.has(id) && bands.some((b) => b.cells.some((c) => c.id === id)));
+    if (textHeightCm + MIN_IMAGE_CM <= contentHeightCm - headingCm - 0.3) break;
+    const victim = YIELD_ORDER.find(
+      (id) =>
+        !dropped.has(id) &&
+        kept.some((b) =>
+          'wide' in b ? b.wide.id === id : [...b.region.left, ...b.region.right].some((c) => c.id === id),
+        ),
+    );
     if (!victim) break;
     dropped.add(victim);
+    kept = blocksWithContent();
+    textHeightCm = textHeightOf(kept);
   }
-  const imageHeightCm = Math.max(4.5, Math.min(13, contentHeightCm - headingCm - textTotalCm * 0.85 - 0.6));
+  const imageHeightCm = Math.max(
+    4.6,
+    Math.min(13, contentHeightCm - headingCm - textHeightCm - 0.3),
+  );
+
   const mkCtx = (widthCm: number): BlockContext => ({
     photo,
     index,
@@ -714,7 +808,13 @@ export function buildCanvasBandsSection(params: CanvasBandsParams): (Paragraph |
         return;
       }
       out.push(
-        ...renderBlock(id, ctx, { pageBreakBefore: lead && isFirst && !params.heading?.length }, isTail && !lead, true),
+        ...renderBlock(
+          id,
+          ctx,
+          { pageBreakBefore: lead && isFirst && !params.heading?.length },
+          isTail && !lead,
+          true,
+        ),
       );
     });
     return out;
@@ -722,66 +822,51 @@ export function buildCanvasBandsSection(params: CanvasBandsParams): (Paragraph |
 
   const out: (Paragraph | Table)[] = [];
   if (params.heading && params.heading.length > 0) out.push(...params.heading);
-
-  // 分页必须放在表格外面：Word 不认表格单元格里的 pageBreakBefore，
-  // 所以画布页自己的分页段落要单独 push（否则四张照片会连排、看起来像一整页乱掉）。
+  // 分页必须放在表格外面：Word 不认表格单元格里的 pageBreakBefore。
   if (params.pageBreakBefore) out.push(new Paragraph({ pageBreakBefore: true, children: [] }));
-  let lead = false;
 
-  // 一条表带 = 画布上同一行的那几块。整页只用**一张** 12 列的表：
-  // 每块按 colSpan 合并单元格，左边留空补空格子，这样所有行共享同一套列线，
-  // Word 就能把整页当连续内容往下排 —— 不会因为「这一条表带单独一张表、塞不下就整块跳页」
-  // 在页脚留一大片白，然后剩下的内容挤到下一页去。
-  const unitCm = contentCm / cols;
-  const bandRows: TableRow[] = [];
-  for (const band of bands) {
-    const cells = [...band.cells].sort((a, b) => a.col - b.col);
-    const children: TableCell[] = [];
-    let cursor = 0;
-    for (const cell of cells) {
-      while (cell.col > cursor) {
-        children.push(
-          new TableCell({
-            width: { size: Math.round(unitCm * 567), type: WidthType.DXA },
-            margins: { top: 0, bottom: 0, left: 0, right: 0 },
-            children: [new Paragraph({ text: '' })],
-          }),
-        );
-        cursor += 1;
-      }
-      const cellCm = unitCm * cell.span;
-      children.push(
-        new TableCell({
-          width: { size: Math.round(cellCm * 567), type: WidthType.DXA },
-          columnSpan: cell.span > 1 ? cell.span : undefined,
-          margins: { top: 0, bottom: 0, left: 0, right: cell.span >= cols ? 0 : 180 },
-          children: render([cell.id], cellCm, lead && children.length === 0),
-        }),
-      );
-      cursor = cell.col + cell.span;
+  const cellMargin = { top: 0, bottom: 0, left: 0, right: 0 };
+  for (const block of kept) {
+    if ('wide' in block) {
+      out.push(...render([block.wide.id], contentCm, false));
+      continue;
     }
-    while (cursor < cols) {
-      children.push(
-        new TableCell({
-          width: { size: Math.round(unitCm * 567), type: WidthType.DXA },
-          margins: { top: 0, bottom: 0, left: 0, right: 0 },
-          children: [new Paragraph({ text: '' })],
-        }),
-      );
-      cursor += 1;
-    }
-    if (children.length === 0) continue;
-    bandRows.push(new TableRow({ cantSplit: false, children }));
-    lead = false;
-  }
-
-  if (bandRows.length > 0) {
+    const { region } = block;
+    const leftTwips = Math.round(regionLeftCm(region) * 567);
+    const rightTwips = Math.round(regionRightCm(region) * 567);
+    const leftKids = render(
+      region.left.map((c) => c.id),
+      regionLeftCm(region) - 0.4,
+      false,
+    );
+    const rightKids = render(
+      region.right.map((c) => c.id),
+      regionRightCm(region) - 0.4,
+      false,
+    );
     out.push(
       new Table({
         width: { size: Math.round(contentCm * 567), type: WidthType.DXA },
         layout: TableLayoutType.FIXED,
+        columnWidths: [leftTwips, rightTwips],
         borders: NO_BORDERS,
-        rows: bandRows,
+        rows: [
+          new TableRow({
+            cantSplit: false,
+            children: [
+              new TableCell({
+                width: { size: leftTwips, type: WidthType.DXA },
+                margins: { ...cellMargin, right: 120 },
+                children: leftKids.length > 0 ? leftKids : [new Paragraph({ text: '' })],
+              }),
+              new TableCell({
+                width: { size: rightTwips, type: WidthType.DXA },
+                margins: { ...cellMargin, left: 120 },
+                children: rightKids.length > 0 ? rightKids : [new Paragraph({ text: '' })],
+              }),
+            ],
+          }),
+        ],
       }),
     );
   }

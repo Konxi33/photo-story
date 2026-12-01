@@ -293,6 +293,15 @@ export interface ExportSettings {
    * 不填 = 印（保持老行为）。
    */
   showDate?: boolean;
+  /**
+   * 0.8.7：PPT 版式（以前写死「图左文右」，用户说「PPT 固定排版不能自定义」）。
+   *   split   —— 图左、文右（横排讲解稿，默认）
+   *   stacked —— 图占上半、文字带在下（竖构图照片不被裁）
+   *   full    —— 整页大图，标题与一行说明压在左下（放映用，像画册跨页）
+   */
+  pptLayout?: 'split' | 'stacked' | 'full';
+  /** 0.8.7：PPT 画幅。wide = 16:9（默认），standard = 4:3（老投影仪/打印讲义） */
+  pptAspect?: 'wide' | 'standard';
 }
 
 /** 相框样式 */

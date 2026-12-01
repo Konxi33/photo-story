@@ -152,6 +152,9 @@ export function ExportDialog({
   // 0.6.3：整本书的「字」与「纸」——字体、纸色、卷首语、后记
   const [bodyFont, setBodyFont] = useState<BookBodyFont>('song');
   const [paper, setPaper] = useState<PaperTintId>('white');
+  // 0.8.7：PPT 版式与画幅（以前写死「图左文右、16:9」）
+  const [pptLayout, setPptLayout] = useState<'split' | 'stacked' | 'full'>('split');
+  const [pptAspect, setPptAspect] = useState<'wide' | 'standard'>('wide');
   // 0.6.4：版式预设与照片圆角
   const [pageStyleId, setPageStyleId] = useState<'album' | 'essay' | 'archive'>('album');
   const [photoRadius, setPhotoRadius] = useState<0 | 2 | 4>(0);
@@ -262,6 +265,8 @@ export function ExportDialog({
     setCaptionStyle(s.captionStyle ?? 'title');
     setBodyFont((s.bodyFont as BookBodyFont) ?? 'song');
     setPaper((s.paper as PaperTintId) ?? 'white');
+    setPptLayout(s.pptLayout ?? 'split');
+    setPptAspect(s.pptAspect ?? 'wide');
     setPageStyleId((s.pageStyle as 'album' | 'essay' | 'archive') ?? 'album');
     setPhotoRadius(((s.photoRadius ?? 0) as 0 | 2 | 4));
     setShowDate(s.showDate !== false);
@@ -370,6 +375,9 @@ export function ExportDialog({
         // 落盘的永远是项目默认的纯白，所以「选米白导出还是白纸」。
         paper,
         showDate,
+        // 0.8.7：PPT 版式随导出设置落库，下次打开对话框还是上次选的那一种
+        pptLayout,
+        pptAspect,
       },
       blocks,
     );
@@ -1142,6 +1150,28 @@ export function ExportDialog({
 
         {format === 'pptx' && (
           <div className="grid gap-2.5">
+            <SettingRow label="版式">
+              <Select
+                value={pptLayout}
+                onValueChange={(v) => setPptLayout(v as 'split' | 'stacked' | 'full')}
+              >
+                <SelectTrigger className="w-32"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="split">图左文右</SelectItem>
+                  <SelectItem value="stacked">图上文下</SelectItem>
+                  <SelectItem value="full">整页大图</SelectItem>
+                </SelectContent>
+              </Select>
+            </SettingRow>
+            <SettingRow label="画幅">
+              <Select value={pptAspect} onValueChange={(v) => setPptAspect(v as 'wide' | 'standard')}>
+                <SelectTrigger className="w-32"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="wide">16:9 宽屏</SelectItem>
+                  <SelectItem value="standard">4:3 标准</SelectItem>
+                </SelectContent>
+              </Select>
+            </SettingRow>
             <SettingRow label="图片质量">
               <Select value={imageQuality} onValueChange={(v) => setImageQuality(v as ImageQuality)}>
                 <SelectTrigger className="w-24"><SelectValue /></SelectTrigger>
@@ -1153,7 +1183,11 @@ export function ExportDialog({
               </Select>
             </SettingRow>
             <p className="text-[11px] text-ink-faint">
-              PPT 为 16:9，一张照片一页：左侧大图，右侧标题、故事与拍摄手法。
+              {pptLayout === 'split'
+                ? '一张照片一页：左侧大图，右侧标题、故事与拍摄手法。'
+                : pptLayout === 'stacked'
+                  ? '一张照片一页：上半大图，下方正文与手法分两栏 —— 竖构图照片不再被挤成窄条。'
+                  : '一张照片一页：整页大图，标题与参数压在图下 —— 放映时像画册跨页。'}
             </p>
           </div>
         )}
