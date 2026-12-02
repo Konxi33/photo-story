@@ -8,7 +8,7 @@ import type { ExportSettings } from '@/types/domain';
  * 否则就会出现「屏幕上是宋体、纸上变成别的字体」这种经典错位。
  */
 
-export type BookBodyFont = 'song' | 'hei' | 'kai' | 'fang';
+export type BookBodyFont = 'song' | 'hei' | 'kai' | 'fang' | 'deng' | 'zhongsong' | 'simhei' | 'yuanyuan';
 
 interface BodyFontOption {
   id: BookBodyFont;
@@ -18,8 +18,16 @@ interface BodyFontOption {
   css: string;
   /** Word 里写的字体名，必须是 Windows 自带的名字 */
   word: string;
+  /** 配的西文字体（中英混排时数字与拉丁字母的样子差很多） */
+  latin: string;
 }
 
+/**
+ * 0.8.8：字体从 4 种扩到 8 种（用户说「可选字体太少了，基本都是宋体」）。
+ *
+ * 全部选 Windows 10/11 自带或 Office 常见的中文字体，装到别人机器上不会掉字；
+ * 想用同一款字体的不同气质时，靠标题/正文字体分开选（见 headFont）。
+ */
 export const BODY_FONT_OPTIONS: BodyFontOption[] = [
   {
     id: 'song',
@@ -27,6 +35,15 @@ export const BODY_FONT_OPTIONS: BodyFontOption[] = [
     hint: '默认。印刷体最耐读，适合大段正文',
     css: '"Songti SC", "SimSun", "宋体", serif',
     word: '宋体',
+    latin: 'Times New Roman',
+  },
+  {
+    id: 'hei',
+    label: '微软雅黑',
+    hint: '现代、干净，屏幕与投影都清楚',
+    css: '"Microsoft YaHei", "微软雅黑", "PingFang SC", sans-serif',
+    word: '微软雅黑',
+    latin: 'Segoe UI',
   },
   {
     id: 'kai',
@@ -34,6 +51,7 @@ export const BODY_FONT_OPTIONS: BodyFontOption[] = [
     hint: '像手写，适合散文、图注',
     css: '"Kaiti SC", "KaiTi", "楷体", "STKaiti", serif',
     word: '楷体',
+    latin: 'Times New Roman',
   },
   {
     id: 'fang',
@@ -41,13 +59,39 @@ export const BODY_FONT_OPTIONS: BodyFontOption[] = [
     hint: '公文与画册说明常用，笔画清瘦',
     css: '"FangSong", "仿宋", "STFangsong", serif',
     word: '仿宋',
+    latin: 'Times New Roman',
   },
   {
-    id: 'hei',
+    id: 'deng',
+    label: '等线',
+    hint: 'Windows 10 起的默认正文字，比雅黑更轻',
+    css: '"DengXian", "等线", "Microsoft YaHei", sans-serif',
+    word: '等线',
+    latin: 'Segoe UI',
+  },
+  {
+    id: 'zhongsong',
+    label: '华文中宋',
+    hint: '比宋体更厚一点的标题宋，画册书名常用',
+    css: '"STZhongsong", "华文中宋", "SimSun", serif',
+    word: '华文中宋',
+    latin: 'Times New Roman',
+  },
+  {
+    id: 'simhei',
     label: '黑体',
-    hint: '现代感强，适合小字距的短句',
-    css: '"Microsoft YaHei", "微软雅黑", "PingFang SC", sans-serif',
-    word: '微软雅黑',
+    hint: '老派黑体，字面更满，适合大标题',
+    css: '"SimHei", "黑体", "Microsoft YaHei", sans-serif',
+    word: '黑体',
+    latin: 'Arial',
+  },
+  {
+    id: 'yuanyuan',
+    label: '幼圆',
+    hint: '圆头笔画，适合轻松题材的小书',
+    css: '"YouYuan", "幼圆", "Microsoft YaHei", sans-serif',
+    word: '幼圆',
+    latin: 'Segoe UI',
   },
 ];
 
@@ -55,7 +99,14 @@ export function bodyFontOption(id: BookBodyFont | undefined): BodyFontOption {
   return BODY_FONT_OPTIONS.find((f) => f.id === id) ?? BODY_FONT_OPTIONS[0];
 }
 
-/** 标题一律走无衬线（黑体），和宋体正文形成层级对比 —— 这是画册最稳的一招 */
+/** 标题默认用无衬线，和宋体正文形成层级对比 —— 这是画册最稳的一招 */
+export const DEFAULT_HEAD_FONT: BookBodyFont = 'hei';
+
+export function headFontOption(id: BookBodyFont | undefined): BodyFontOption {
+  return bodyFontOption(id ?? DEFAULT_HEAD_FONT);
+}
+
+/** 标题一律走无衬线（黑体），和宋体正文形成层级对比 —— 旧调用点还在用这两个常量 */
 export const HEAD_FONT_CSS = '"Microsoft YaHei", "微软雅黑", "PingFang SC", sans-serif';
 export const HEAD_FONT_WORD = '微软雅黑';
 

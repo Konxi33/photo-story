@@ -24,6 +24,7 @@ import type {
 } from '@/types/domain';
 
 import { buildDocument } from './document';
+import { withEdition } from './edition';
 import { applyFrame } from './frame';
 import { clearImageCache, encodeImageForDocx, type EncodedImage } from './image-encode';
 import { saveDocument } from './output';
@@ -85,7 +86,9 @@ function qualityLabel(quality: ImageQuality): string {
 }
 
 export async function exportToDocx(params: ExportToDocxParams): Promise<ExportResult> {
-  const { project, photos, settings, onProgress, outputDir } = params;
+  const { project, photos, onProgress, outputDir } = params;
+  // 0.8.8：Word 有自己的一份版面（排版台 · Word）；没单独存过就跟 PDF 那份
+  const settings = withEdition(params.settings, 'word');
   const startedAt = Date.now();
   const exportDate = new Date();
 

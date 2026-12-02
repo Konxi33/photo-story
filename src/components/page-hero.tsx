@@ -9,7 +9,7 @@
 
 'use client';
 
-import type { CSSProperties, ReactNode } from 'react';
+import type { ReactNode } from 'react';
 
 import { cn } from '@/lib/utils';
 
@@ -43,7 +43,11 @@ export function PageHero({
   className,
 }: PageHeroProps) {
   return (
-    <header className={cn('ps-enter relative', className)} style={{ '--ps-delay': '20ms' } as CSSProperties}>
+    // 0.8.8：页首不再挂 ps-enter。它和父层的页面转场（ps-page-shell 的
+    // opacity+translate）是同一段时间里的两套动画，同一块内容被推两次 ——
+    // 页首是最先被眼睛抓住的东西，重复入场最容易被读成「卡一下」。
+    // 路由挂载后只保留一套动画：页面级只做 opacity（见 app-shell 的 WAAPI 转场）。
+    <header className={cn('relative', className)}>
       <div
         className={cn(
           'flex flex-wrap items-end justify-between gap-x-8 gap-y-5',

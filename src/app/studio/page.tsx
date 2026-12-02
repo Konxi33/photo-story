@@ -51,27 +51,22 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { ROUTES } from '@/config/app';
-import { DEFAULT_APP_SETTINGS, STORAGE_KEY_APP_SETTINGS } from '@/config/app';
 import { WORD_PAPER } from '@/config/wordLayout';
-import { KvRepository } from '@/lib/db';
-import type { AppSettings } from '@/types/domain';
 import { AssetRepository, PhotoRepository, ProjectRepository } from '@/lib/db';
 import { reviewLayout } from '@/lib/ai/layoutReview';
 import { ModuleGuide } from '@/components/module-guide';
 import { BLOCK_MAP, type PhotoBlockId } from '@/lib/export/blocks';
-import { exportContentCm, exportContentHeightCm, exportMarginCm } from '@/lib/export/metrics';
+import { exportMarginCm } from '@/lib/export/metrics';
 import {
   DEFAULT_BOX,
   GRID_COLS,
   GRID_ROWS,
   LAYOUT_PRESETS,
   MIN_BOX,
-  applyLayout,
   clampItem,
   getLayoutPreset,
   overlaps,
   planLayoutPage,
-  resolveLayout,
   toolboxBlocks,
   type LayoutItem,
   type PageLayout,
@@ -83,6 +78,15 @@ import {
   suggestLayoutName,
   type SavedLayout,
 } from '@/lib/export/layout-store';
+import {
+  SLIDE_COLS,
+  SLIDE_LAYOUTS,
+  SLIDE_ROWS,
+  applyEdition,
+  editionContentCm,
+  resolveEdition,
+  type EditionFormat,
+} from '@/lib/export/edition';
 import type { Photo, PhotoAnalysis, Project, ProjectSummary } from '@/types/domain';
 
 interface DragState {
@@ -103,6 +107,13 @@ export default function StudioPage() {
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
 
   const [layout, setLayout] = useState<PageLayout>(getLayoutPreset('photobook')!.layout);
+  // 0.8.8：同一个排版台，三套版面。
+  // 纸（PDF / Word）是 12×24 的竖版，幻灯片是 16×9 的横版 —— 一套格子套不到两处，
+  // 所以格式切换时整页版面会跟着换，各自存进 project.exportSettings.editions[format]。
+  const [format, setFormat] = useState<EditionFormat>('pdf');
+  const isSlide = format === 'ppt';
+  const gridCols = isSlide ? SLIDE_COLS : GRID_COLS;
+  const gridRows = isSlide ? SLIDE_ROWS : GRID_ROWS;
   const [selected, setSelected] = useState<PhotoBlockId | null>(null);
   // 0.6.3：拖到「放不下」的位置时给出红色虚框反馈 —— 之前是静默不动，用户以为拖不动
   const [ghost, setGhost] = useState<{ item: LayoutItem; ok: boolean } | null>(null);
@@ -134,8 +145,15 @@ export default function StudioPage() {
 
   layoutRef.current = layout;
 
-  const contentCm = project ? exportContentCm(project.exportSettings) : 16.6;
-  const contentHeightCm = project ? exportContentHeightCm(project.exportSettings) : 25.2;
+  // 这一格画布对应的就是「这一种导出格式」的版心：
+  // 纸是 A4 版心（随纸张/装订线变），幻灯片是 16:9 减去安全边。
+  const edition = useMemo(
+    () => resolveEdition(project?.exportSettings, format),
+    [project, format],
+  );
+  const paperCm = useMemo(() => editionContentCm(edition, format), [edition, format]);
+  const contentCm = paperCm.w;
+  const contentHeightCm = paperCm.h;
   // 0.6.1：画布上展示「哪一张照片」可以由用户换，方便看不同比例的照片在这套版式里什么样
   const renderable = useMemo(
     () => photos.filter((photo) => photo.status === 'success'),
@@ -187,26 +205,6 @@ export default function StudioPage() {
       if (!alive) return;
       setProject(full ?? null);
       setPhotos(list);
-      // 已经有自己的 grid 就照用；否则先给一版好看的模板，
-      // 别拿 0.5.x 那套竖排（图片格又高又窄，画布上看像排错了）。
-      const saved = full?.exportSettings.grid;
-      // 没存过版式时用「设置 → 外观/排版」里选的默认模板（默认还是摄影集）
-      let preset = getLayoutPreset('photobook')!;
-      try {
-        const settings = await KvRepository.get<AppSettings>(STORAGE_KEY_APP_SETTINGS);
-        const wanted = { ...DEFAULT_APP_SETTINGS, ...(settings ?? {}) }.defaultLayoutPreset;
-        if (wanted) preset = getLayoutPreset(wanted) ?? preset;
-      } catch {
-        /* 读不到设置就用摄影集，不影响使用 */
-      }
-      const nextLayout =
-        saved && saved.items.length > 0 ? resolveLayout(full!.exportSettings) : preset.layout;
-      setLayout(nextLayout);
-      setFromTemplate(!(saved && saved.items.length > 0));
-      setDirty(false);
-      setAdvice(null);
-      historyRef.current = [];
-      futureRef.current = [];
 
       const first = list.find((photo) => photo.status === 'success');
       setSampleId(first?.id ?? '');
@@ -220,6 +218,27 @@ export default function StudioPage() {
       alive = false;
     };
   }, [projectId]);
+
+  // 换格式（或换项目）时，把「这一种格式自己的版面」装进画布。
+  //
+  // 存过就照用（project.exportSettings.editions[format]）；
+  // 没存过给一版模板：纸用设置里选的默认模板（或老项目已有的 grid），
+  // 幻灯片按项目气质挑一套横版。这样老项目升级后打开还是原来那份书，
+  // 用户在哪一种格式里按过「保存排版」，那一种格式才变成自定义版面。
+  useEffect(() => {
+    if (!project) return;
+    const settings = project.exportSettings;
+    const saved = settings.editions?.[format];
+    const hasOwn = Boolean(saved?.layout?.items?.length);
+    const hasLegacy = format === 'word' ? Boolean(saved?.layout?.items?.length) : Boolean(settings.grid?.items?.length);
+    setLayout(resolveEdition(settings, format).layout);
+    setFromTemplate(!(hasOwn || (format !== 'ppt' && hasLegacy)));
+    setDirty(false);
+    setAdvice(null);
+    setSelected(null);
+    historyRef.current = [];
+    futureRef.current = [];
+  }, [project, format]);
 
   // 画布上的样片换人时重新取图（preview 变体最长边 640，够看版式）
   useEffect(() => {
@@ -292,8 +311,8 @@ export default function StudioPage() {
       const height = Math.max(box.rowSpan, rows);
 
       // 找一个能放下的空位：从上到下扫
-      for (let row = 0; row + height <= GRID_ROWS; row += 1) {
-        for (let col = 0; col + width <= GRID_COLS; col += 1) {
+      for (let row = 0; row + height <= gridRows; row += 1) {
+        for (let col = 0; col + width <= gridCols; col += 1) {
           const candidate: LayoutItem = { id, col, row, colSpan: width, rowSpan: height };
           if (!current.items.some((item) => overlaps(item, candidate))) {
             commit({ ...current, items: [...current.items, candidate] });
@@ -331,8 +350,8 @@ export default function StudioPage() {
     const rect = canvas.getBoundingClientRect();
     const { colSpan, rowSpan } = defaultSize(id);
     // 让块的中心跟着光标落，比左上角跟着光标更符合直觉
-    const col = Math.round((event.clientX - rect.left) / (rect.width / GRID_COLS) - colSpan / 2);
-    const row = Math.round((event.clientY - rect.top) / (rect.height / GRID_ROWS) - rowSpan / 2);
+    const col = Math.round((event.clientX - rect.left) / (rect.width / gridCols) - colSpan / 2);
+    const row = Math.round((event.clientY - rect.top) / (rect.height / gridRows) - rowSpan / 2);
 
     const current = layoutRef.current;
     const proposed = clampItem({ id, col, row, colSpan, rowSpan }, current);
@@ -411,13 +430,22 @@ export default function StudioPage() {
 
   const applyPreset = useCallback(
     (presetId: string) => {
+      // 幻灯片是横版，12×24 的纸版模板套上去会被拉成细长条，所以两套模板库分开。
+      if (format === 'ppt') {
+        const slide = SLIDE_LAYOUTS.find((row) => row.id === presetId);
+        if (!slide) return;
+        commit({ ...slide.layout });
+        setSelected(null);
+        toast.success(`已套用「${slide.name}」：${slide.hint}`);
+        return;
+      }
       const preset = getLayoutPreset(presetId);
       if (!preset) return;
       commit({ ...preset.layout });
       setSelected(null);
       toast.success(`已套用「${preset.name}」：${preset.hint}`);
     },
-    [commit],
+    [commit, format],
   );
 
   /* ---------------------------- 方案库 ---------------------------- */
@@ -483,8 +511,8 @@ export default function StudioPage() {
       startX: event.clientX,
       startY: event.clientY,
       origin: { ...item },
-      cellW: rect.width / GRID_COLS,
-      cellH: rect.height / GRID_ROWS,
+      cellW: rect.width / gridCols,
+      cellH: rect.height / gridRows,
     };
     setSelected(item.id);
     event.stopPropagation();
@@ -621,27 +649,30 @@ export default function StudioPage() {
     if (!project) return;
     setSaving(true);
     try {
-      const exportSettings = applyLayout(project.exportSettings, layout);
+      // 只写这一种格式自己的版面：PDF 那份同时兼容老代码（applyLayout 写回 grid），
+      // Word / PPT 各存各的，互相不顶掉。
+      const edition = { ...resolveEdition(project.exportSettings, format), layout };
+      const exportSettings = applyEdition(project.exportSettings, format, edition);
       const next = await ProjectRepository.update(project.id, { exportSettings });
       setProject(next ?? project);
       setDirty(false);
       setFromTemplate(false);
-      toast.success('已保存到项目，下次导出就用这套排版');
+      const label = format === 'ppt' ? '幻灯片' : format === 'word' ? 'Word' : 'PDF';
+      toast.success(`已保存到项目，下次导出${label}就用这套排版`);
     } catch {
       toast.error('保存失败，本地存储可能满了');
     } finally {
       setSaving(false);
     }
-  }, [layout, project]);
-
+  }, [layout, project, format]);
   const askAi = useCallback(async () => {
     setChecking(true);
     setAdvice(null);
     try {
       const result = await reviewLayout({
         layout: {
-          cols: GRID_COLS,
-          rows: GRID_ROWS,
+          cols: gridCols,
+          rows: gridRows,
           items: layout.items.map((item) => ({ ...item })),
         },
         sample: sampleAnalysis
@@ -688,8 +719,11 @@ export default function StudioPage() {
   const blocks = useMemo(() => toolboxBlocks().flatMap((group) => group.items), []);
   const activePreset = useMemo(
     () =>
-      LAYOUT_PRESETS.find((preset) => layoutSignature(preset.layout) === layoutSignature(layout)) ??
-      null,
+      isSlide
+        ? (SLIDE_LAYOUTS.find((preset) => layoutSignature(preset.layout) === layoutSignature(layout)) ??
+          null)
+        : (LAYOUT_PRESETS.find((preset) => layoutSignature(preset.layout) === layoutSignature(layout)) ??
+          null),
     [layout],
   );
   const activeSaved = useMemo(
@@ -698,11 +732,15 @@ export default function StudioPage() {
   );
   const currentLayoutName = activeSaved?.name ?? activePreset?.name ?? '自己摆的版式';
 
-  const paperMeta = project ? project.exportSettings : null;
+  const paperMeta = isSlide ? null : project ? project.exportSettings : null;
   const paper = WORD_PAPER[paperMeta?.paperSize ?? 'a4'] ?? WORD_PAPER.a4;
-  const marginCm = paperMeta ? exportMarginCm(paperMeta) : 2.2;
+  const marginCm = isSlide ? edition.marginCm : paperMeta ? exportMarginCm(paperMeta) : 2.2;
   const gutterCm = paperMeta?.gutter ?? 0;
   const orientation = paperMeta?.orientation ?? 'portrait';
+  const sheetLabel = isSlide ? '16:9' : paper.label;
+  const sheetW = isSlide ? 13.333 * 2.54 : paper.widthCm;
+  const sheetH = isSlide ? 7.5 * 2.54 : paper.heightCm;
+  const sheetOrientation = isSlide ? 'landscape' : orientation;
 
   const plan = useMemo(
     () =>
@@ -710,12 +748,17 @@ export default function StudioPage() {
         ? planLayoutPage({
             photo: sample,
             index: 1,
-            settings: project ? applyLayout(project.exportSettings, layout) : ({} as never),
+            settings: project
+              ? applyEdition(project.exportSettings, format, {
+                  ...resolveEdition(project.exportSettings, format),
+                  layout,
+                })
+              : ({} as never),
             contentCm,
             contentHeightCm,
           })
         : null,
-    [sample, project, layout, contentCm, contentHeightCm],
+    [sample, project, format, layout, contentCm, contentHeightCm],
   );
 
   return (
@@ -730,9 +773,13 @@ export default function StudioPage() {
             <Redo2 className="size-4" />
             <span className="sr-only">重做</span>
           </Button>
-          <Button variant="outline" size="sm" onClick={() => applyPreset('photobook')}>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => applyPreset(isSlide ? (SLIDE_LAYOUTS[0]?.id ?? 'slide-talk') : 'photobook')}
+          >
             <RotateCcw className="size-4" />
-            回到摄影集
+            {isSlide ? '回到讲解稿' : '回到摄影集'}
           </Button>
           <Button variant="outline" size="sm" onClick={askAi} disabled={checking}>
             {checking ? <Loader2 className="size-4 animate-spin" /> : <Sparkles className="size-4" />}
@@ -775,6 +822,36 @@ export default function StudioPage() {
               </p>
             </div>
             <div className="flex items-center gap-2">
+              {/* 0.8.8：一个排版台，三种格式各自的版面 —— 切换后画布、模板库、保存目标都跟着换 */}
+              <div
+                role="tablist"
+                aria-label="导出格式"
+                className="inline-flex items-center gap-0.5 rounded-lg border border-line/70 bg-surface-2/50 p-0.5"
+              >
+                {(
+                  [
+                    { id: 'pdf', label: 'PDF' },
+                    { id: 'word', label: 'Word' },
+                    { id: 'ppt', label: 'PPT' },
+                  ] as const
+                ).map((row) => (
+                  <button
+                    key={row.id}
+                    role="tab"
+                    aria-selected={format === row.id}
+                    type="button"
+                    onClick={() => setFormat(row.id)}
+                    className={
+                      'ps-pressable rounded-[6px] px-2.5 py-1 text-[11.5px] font-medium leading-none transition-colors ' +
+                      (format === row.id
+                        ? 'bg-ink text-paper'
+                        : 'text-ink-soft hover:text-ink')
+                    }
+                  >
+                    {row.label}
+                  </button>
+                ))}
+              </div>
               <Select value={projectId} onValueChange={setProjectId}>
                 <SelectTrigger className="h-9 w-[200px]">
                   <SelectValue placeholder="选择项目" />
@@ -839,12 +916,14 @@ export default function StudioPage() {
             </button>
           </div>
 
-          {/* A4 纸 */}
+          {/* 纸 / 幻灯片画幅 */}
           <div className="rounded-2xl border border-line/60 bg-surface-2/60 p-4">
             <div
               ref={canvasRef}
               data-paper="1"
-              className="relative mx-auto w-full max-w-[560px] overflow-hidden rounded-lg bg-[#fbfaf7] shadow-[0_18px_50px_-24px_rgba(0,0,0,0.45)] ring-1 ring-black/5"
+              className={`relative mx-auto w-full overflow-hidden rounded-lg bg-[#fbfaf7] shadow-[0_18px_50px_-24px_rgba(0,0,0,0.45)] ring-1 ring-black/5 ${
+                isSlide ? 'max-w-[880px]' : 'max-w-[560px]'
+              }`}
               style={{ aspectRatio: `${contentCm} / ${contentHeightCm}` }}
               onPointerDown={() => setSelected(null)}
               onDragOver={onCanvasDragOver}
@@ -858,7 +937,7 @@ export default function StudioPage() {
                 style={{
                   backgroundImage:
                     'linear-gradient(to right, rgba(0,0,0,0.055) 1px, transparent 1px), linear-gradient(to bottom, rgba(0,0,0,0.045) 1px, transparent 1px)',
-                  backgroundSize: `${100 / GRID_COLS}% ${100 / GRID_ROWS}%`,
+                  backgroundSize: `${100 / gridCols}% ${100 / gridRows}%`,
                 }}
               />
 
@@ -871,17 +950,17 @@ export default function StudioPage() {
                     dropGhost.ok ? 'ps-drop-ok' : 'ps-drop-bad',
                   ].join(' ')}
                   style={{
-                    left: `${(dropGhost.item.col / GRID_COLS) * 100}%`,
-                    top: `${(dropGhost.item.row / GRID_ROWS) * 100}%`,
-                    width: `${(dropGhost.item.colSpan / GRID_COLS) * 100}%`,
-                    height: `${(dropGhost.item.rowSpan / GRID_ROWS) * 100}%`,
+                    left: `${(dropGhost.item.col / gridCols) * 100}%`,
+                    top: `${(dropGhost.item.row / gridRows) * 100}%`,
+                    width: `${(dropGhost.item.colSpan / gridCols) * 100}%`,
+                    height: `${(dropGhost.item.rowSpan / gridRows) * 100}%`,
                   }}
                 >
                   <span
                     className={[
                       'absolute left-1 whitespace-nowrap rounded bg-black/70 px-1 py-0.5 text-[9px] text-white',
                       // 贴近纸底时把角标翻到块的上面，免得被纸边裁掉
-                      dropGhost.item.row + dropGhost.item.rowSpan > GRID_ROWS - 2 ? 'bottom-full mb-0.5' : 'top-1',
+                      dropGhost.item.row + dropGhost.item.rowSpan > gridRows - 2 ? 'bottom-full mb-0.5' : 'top-1',
                     ].join(' ')}
                   >
                     {dropGhost.item.colSpan}×{dropGhost.item.rowSpan}
@@ -895,10 +974,10 @@ export default function StudioPage() {
                   aria-hidden
                   className="pointer-events-none absolute z-30 rounded-[3px] border-2 border-dashed border-rose-400/80 bg-rose-400/10"
                   style={{
-                    left: `${(ghost.item.col / GRID_COLS) * 100}%`,
-                    top: `${(ghost.item.row / GRID_ROWS) * 100}%`,
-                    width: `${(ghost.item.colSpan / GRID_COLS) * 100}%`,
-                    height: `${(ghost.item.rowSpan / GRID_ROWS) * 100}%`,
+                    left: `${(ghost.item.col / gridCols) * 100}%`,
+                    top: `${(ghost.item.row / gridRows) * 100}%`,
+                    width: `${(ghost.item.colSpan / gridCols) * 100}%`,
+                    height: `${(ghost.item.rowSpan / gridRows) * 100}%`,
                   }}
                 >
                   <span className="absolute left-1 top-1 rounded bg-rose-500/90 px-1 py-0.5 text-[9px] text-white">
@@ -922,10 +1001,10 @@ export default function StudioPage() {
                         : 'z-10 bg-transparent ring-1 ring-dashed ring-black/10 hover:ring-black/25',
                     ].join(' ')}
                     style={{
-                      left: `${(item.col / GRID_COLS) * 100}%`,
-                      top: `${(item.row / GRID_ROWS) * 100}%`,
-                      width: `${(item.colSpan / GRID_COLS) * 100}%`,
-                      height: `${(item.rowSpan / GRID_ROWS) * 100}%`,
+                      left: `${(item.col / gridCols) * 100}%`,
+                      top: `${(item.row / gridRows) * 100}%`,
+                      width: `${(item.colSpan / gridCols) * 100}%`,
+                      height: `${(item.rowSpan / gridRows) * 100}%`,
                     }}
                   >
                     <BlockPreview id={item.id} analysis={sampleAnalysis} imageUrl={previewUrl} index={1} />
@@ -964,7 +1043,7 @@ export default function StudioPage() {
               </span>
               <span className="inline-flex items-center gap-1">
                 <Ruler className="size-3" aria-hidden />
-                {contentCm.toFixed(1)} × {contentHeightCm.toFixed(1)} cm · {GRID_COLS}×{GRID_ROWS} 格
+                {contentCm.toFixed(1)} × {contentHeightCm.toFixed(1)} cm · {gridCols}×{gridRows} 格
               </span>
               {plan && plan.warnings.length > 0 ? (
                 <span
@@ -1024,7 +1103,7 @@ export default function StudioPage() {
               <div>
                 <p className="ps-cap mb-1">内置模板</p>
                 <div className="grid grid-cols-2 gap-1.5">
-                  {LAYOUT_PRESETS.map((preset) => (
+                  {(isSlide ? SLIDE_LAYOUTS : LAYOUT_PRESETS).map((preset) => (
                     <PresetCard
                       key={preset.id}
                       name={preset.name}
@@ -1120,14 +1199,14 @@ export default function StudioPage() {
             </h2>
             <div className="mt-2">
               <PaperFacts
-                paperLabel={paper.label}
-                paperWidthCm={paper.widthCm}
-                paperHeightCm={paper.heightCm}
-                orientation={orientation}
-                marginCm={marginCm}
+                paperLabel={sheetLabel}
+                paperWidthCm={sheetW}
+                paperHeightCm={sheetH}
+                orientation={sheetOrientation}
+                marginCm={Number(marginCm.toFixed(2))}
                 gutterCm={gutterCm}
-                cols={GRID_COLS}
-                rows={GRID_ROWS}
+                cols={gridCols}
+                rows={gridRows}
               />
             </div>
             <Link

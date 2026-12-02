@@ -89,9 +89,17 @@ export function overlaps(a: LayoutItem, b: LayoutItem): boolean {
 
 /** 把单个积木夹回画布内并按最小值补齐 */
 export function clampItem(item: LayoutItem, layout: PageLayout): LayoutItem {
-  const min = MIN_BOX[item.id] ?? { colSpan: 1, rowSpan: 1 };
-  const colSpan = Math.max(min.colSpan, Math.min(layout.cols, Math.round(item.colSpan)));
-  const rowSpan = Math.max(min.rowSpan, Math.min(layout.rows, Math.round(item.rowSpan)));
+  const base = MIN_BOX[item.id] ?? { colSpan: 1, rowSpan: 1 };
+  const paperGrid = layout.cols === GRID_COLS && layout.rows === GRID_ROWS;
+  // 0.8.8：最小格只在纸上的 12×24 画布生效。
+  // MIN_BOX 是按纸定的（一行 1.05cm、一格 1.38cm）：幻灯片是 16×9，一行就有 1.8cm，
+  // 再按「参数至少 3 行 / 4 列」去夹，参数会从 1 行涨到 3 行、横着再吃掉邻格，
+  // 把正文、手法、标签全挤出画布（表现就是 PPT 导出只剩图、标题、参数）。
+  // 幻灯片那套格子是用户在横版画布上亲手摆的，位置尺寸照他自己写的来，只兜底 1 格起。
+  const minColSpan = paperGrid ? base.colSpan : 1;
+  const minRowSpan = paperGrid ? base.rowSpan : 1;
+  const colSpan = Math.max(minColSpan, Math.min(layout.cols, Math.round(item.colSpan)));
+  const rowSpan = Math.max(minRowSpan, Math.min(layout.rows, Math.round(item.rowSpan)));
   const col = Math.max(0, Math.min(layout.cols - colSpan, Math.round(item.col)));
   const row = Math.max(0, Math.min(layout.rows - rowSpan, Math.round(item.row)));
   return { id: item.id, col, row, colSpan, rowSpan };
@@ -102,8 +110,12 @@ export function clampItem(item: LayoutItem, layout: PageLayout): LayoutItem {
  * 用户手改配置文件、或者 AI 返回的方案越界时，都靠这个兜底。
  */
 export function normalizeLayout(layout: PageLayout | undefined): PageLayout {
-  const cols = GRID_COLS;
-  const rows = GRID_ROWS;
+  // 0.8.8：这里的列行数不再写死 12×24。
+  // 纸上是 12×24（A4 竖版），但幻灯片是 16×9（16:9 横版）——如果这里硬夹回 12×24，
+  // 幻灯片那套横版版式会被当成 12 列画布来做越界夹取、互相重叠的块还会被丢掉，
+  // 结果就是「排版台上排好了，导出 PPT 只剩一张图」。
+  const cols = clampGridSize(layout?.cols, GRID_COLS);
+  const rows = clampGridSize(layout?.rows, GRID_ROWS);
   const items: LayoutItem[] = [];
   const seen = new Set<PhotoBlockId>();
   for (const raw of layout?.items ?? []) {
@@ -116,6 +128,13 @@ export function normalizeLayout(layout: PageLayout | undefined): PageLayout {
   }
   if (items.length === 0) return verticalLayout(['image']);
   return { cols, rows, items };
+}
+
+/** 画布边长限制：太小的格子分不出来，太大的会拖慢摆放 */
+function clampGridSize(value: number | undefined, fallback: number): number {
+  const n = Math.round(Number(value));
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return Math.max(4, Math.min(48, n));
 }
 
 /** 竖着堆：0.5.7 及以前的样子，也是老项目升级过来的默认值 */

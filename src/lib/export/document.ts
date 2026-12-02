@@ -37,7 +37,7 @@ import { buildProsePage } from './prose';
 import { buildCanvasBandsSection, buildSingleFlowSection } from './word-grid';
 import { buildChapterHeading, buildChapterOpener, planChapters, type ChapterPlan } from './chapter';
 import { buildCoverSection } from './cover';
-import { buildRunFont, buildRunStyle } from './fonts';
+import { buildRunFont, buildRunStyle, configureExportFonts } from './fonts';
 import type { EncodedImage } from './image-encode';
 import { exportContentCm, exportContentHeightCm } from './metrics';
 import { buildOverviewSection, planOverviewGrid } from './overview';
@@ -59,6 +59,8 @@ export function buildDocument(params: BuildDocumentParams): Document {
   const { project, photos, images, thumbs, coverImage, exportDate, chapters } = params;
   // 0.6.3：相框已经把机型/参数烧进图片时，不再重复印相机信息与参数表
   const settings = normalizeExportSettings(params.settings);
+  // 0.8.8：整本书的字体一次定下来 —— 封面/章节/总览/附录/页眉页脚也跟用户选的字体走
+  configureExportFonts(settings);
 
   // 0.5.4：封面单独成节 —— 这样封面不参与页码，正文第一页才从「第 1 页」开始，
   // 打印装订出来更正式；封面节也不印页眉。
@@ -448,7 +450,10 @@ function buildSection(params: {
           bottom: marginTwips,
           // 装订线：左侧多留白，正文不变形（不镜像，只加宽左边）
           left: marginTwips + gutterTwips,
-          gutter: gutterTwips,
+          // 0.8.8 修：装订线已经在 left 里加过一次了，这里不能再报 ——
+          // Word 会把 w:gutter 再加到左边距上，等于扣两次，
+          // 版心比表格窄 1cm，整张表往右顶出页面（右栏文字压在页边外、图偏右）。
+          gutter: 0,
           header: WORD_PAGE.headerDistanceTwips,
           footer: WORD_PAGE.footerDistanceTwips,
         },

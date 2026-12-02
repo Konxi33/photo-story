@@ -44,8 +44,9 @@ import {
   type Appearance,
 } from '@/lib/appearance';
 import { KvRepository } from '@/lib/db';
-import { applyMotion, motionEnabled, normalizeMotion, readStoredMotion } from '@/lib/motion-prefs';
-import { veilOut } from '@/lib/page-veil';
+import { applyMotion, motionEnabled, motionScale, normalizeMotion, readStoredMotion } from '@/lib/motion-prefs';
+import { veilIn, veilOut } from '@/lib/page-veil';
+import { resolveGlobalShortcut } from '@/lib/shortcuts';
 import { checkForUpdate, clearPendingUpdate, readPendingUpdate } from '@/lib/updater';
 import { cn, formatBytes, withTimeout } from '@/lib/utils';
 import type { AppSettings, StorageUsage, ThemeMode } from '@/types/domain';
@@ -138,6 +139,12 @@ function readLastIndicator(compact: boolean): IndicatorPos | null {
 
 const COLLAPSE_KEY = 'ps:sidebar-collapsed';
 
+/**
+ * 0.8.8：启动页的本地镜像。设置页保存时同步写一份，
+ * AppShell 挂载后第一件事就能读到，不用等 kv（IndexedDB）那 1~3 秒。
+ */
+const START_PAGE_KEY = 'ps:start-page';
+
 /** 顶栏那个太阳/月亮/显示器按钮上的说明文字 */
 const THEME_CYCLE_LABEL: Record<ThemeMode, string> = {
   system: '跟随系统',
@@ -173,7 +180,16 @@ export function AppShell({ children, actions, showTopBar = true }: AppShellProps
   const [appearance, setAppearance] = useState<Appearance>(DEFAULT_APPEARANCE);
   const appearanceReady = useRef(false);
   const [usage, setUsage] = useState<StorageUsage | null>(null);
-  const [direction, setDirection] = useState<'next' | 'prev'>('next');
+  /**
+   * 0.8.8：转场不再用 `key={pathname}` 卸载重挂整页，也不再靠 CSS 类。
+   *  - shellRef 指向内容容器，pathname 变化时用 WAAPI 播一次 240ms 的位移+淡入；
+   *  - suppressTransition 是「启动页跳转」这类程序化 replace 的静音开关：
+   *    用户没点任何导航，就不要再播一次可见转场（#7 的第二次导航）。
+   */
+  const shellRef = useRef<HTMLDivElement | null>(null);
+  const suppressTransition = useRef(0);
+  /** 首帧那次「页面出现」不算一次导航：别让刚打开软件就看到内容位移 8px。 */
+  const firstTransition = useRef(true);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   /**
    * 0.8.0 修：折叠状态也不能在 useState 初始化里读 localStorage。
@@ -310,6 +326,14 @@ export function AppShell({ children, actions, showTopBar = true }: AppShellProps
       if (!next) return;
       setSettings(next);
       if (next.motion) applyMotion(normalizeMotion(next.motion));
+      // 0.8.8：启动页也同步一份到 localStorage，冷启动时首次 paint 就能读到
+      if (next.startPage) {
+        try {
+          window.localStorage.setItem(START_PAGE_KEY, next.startPage);
+        } catch {
+          /* 忽略 */
+        }
+      }
       if (
         typeof next.sidebarCollapsed === 'boolean' &&
         window.localStorage.getItem(COLLAPSE_KEY) === null
@@ -336,30 +360,60 @@ export function AppShell({ children, actions, showTopBar = true }: AppShellProps
     return () => window.removeEventListener('ps:settings-saved', onSaved as EventListener);
   }, []);
 
-  // 0.6.1：启动页 —— 记下上次停在哪个页面，并按设置决定一开始落在哪
+  /**
+   * 0.6.1 / 0.8.8：启动页。
+   *
+   * 0.8.7 的问题：要等 kv 里的设置读回来（最长 2.5s）才 router.replace，
+   * 于是启动时先完整画出 /home，再整页跳到 /projects —— 第二次导航 + 第二次转场。
+   *
+   * 现在：
+   *   1) 首次 paint 之后立刻看 localStorage 里同步写下的 ps:start-page（设置页保存时写），
+   *      命中就直接跳；跳之前盖上帷幕，并给这次 replace 打上「不播转场」的标记。
+   *   2) 老用户本地没这条记录时，才去读 kv 兜底（同样盖帷幕、同样不播二次转场）。
+   * 这样用户看到的是一次「雾 → 目标页」，而不是「home → 目标页」。
+   */
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const LAST_KEY = 'ps:last-route';
-    let done = false;
+    const last = window.localStorage.getItem(LAST_KEY);
+
+    const pick = (mode: string | undefined | null): string | null => {
+      if (mode === 'projects') return ROUTES.projects;
+      if (mode === 'keep' && last && last !== ROUTES.home) return last;
+      return null;
+    };
+
+    const startOnce = (target: string | null): void => {
+      if (!target || target === pathname || window.location.pathname !== pathname) return;
+      veilIn();
+      suppressTransition.current += 1;
+      router.replace(target);
+    };
+
+    if (pathname !== ROUTES.home) return;
+
+    const localMode = window.localStorage.getItem(START_PAGE_KEY);
+    if (localMode !== null) {
+      startOnce(pick(localMode));
+      return;
+    }
+
+    let alive = true;
     void (async () => {
+      let mode: string | undefined;
       try {
         const saved =
           (await withTimeout(KvRepository.get<AppSettings>(STORAGE_KEY_APP_SETTINGS), 2500, null)) ?? null;
-        const mode = saved?.startPage ?? 'home';
-        const last = window.localStorage.getItem(LAST_KEY);
-        if (mode === 'projects' && pathname === ROUTES.home) {
-          done = true;
-          router.replace(ROUTES.projects);
-        } else if (mode === 'keep' && pathname === ROUTES.home && last && last !== ROUTES.home) {
-          done = true;
-          router.replace(last);
-        }
+        mode = saved?.startPage;
       } catch {
-        /* 读不到设置就按默认主菜单 */
+        /* 读不到设置就留在主菜单 */
       }
+      // 用户在这期间自己点走了，就不要再把他拽走
+      if (!alive || window.location.pathname !== ROUTES.home) return;
+      startOnce(pick(mode));
     })();
     return () => {
-      void done;
+      alive = false;
     };
     // 只在挂载时跑一次：用户自己点了侧栏之后不该再被拽走
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -453,57 +507,92 @@ export function AppShell({ children, actions, showTopBar = true }: AppShellProps
   // 0.4.1：全局快捷键
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
-      // 0.5.0：? 打开快捷键清单
-      const target = event.target as HTMLElement | null;
-      const tag = target?.tagName?.toLowerCase();
-      const editing =
-        tag === 'input' ||
-        tag === 'textarea' ||
-        target?.isContentEditable === true;
-      if (
-        !editing &&
-        event.key === '?' &&
-        !event.ctrlKey &&
-        !event.metaKey &&
-        !event.altKey
-      ) {
-        event.preventDefault();
+      // 0.5.0：? 打开快捷键清单；在输入框 / 文本域 / 下拉框 / 可编辑区里
+      // Ctrl+N / Ctrl+K / Ctrl+, 也一律让给输入（以前只有 ? 做了守卫）。
+      const action = resolveGlobalShortcut(event);
+      if (!action) return;
+      event.preventDefault();
+      if (action === 'help') {
         setShortcutsOpen(true);
         return;
       }
-
-      const mod = event.ctrlKey || event.metaKey;
-      if (!mod) return;
-      const key = event.key.toLowerCase();
-
-      if (key === 'k') {
-        event.preventDefault();
+      if (action === 'palette') {
         setPaletteOpen((open) => !open);
         return;
       }
-
-      if (key === 'n') {
-        event.preventDefault();
+      if (action === 'new-project') {
         router.push('/projects');
         return;
       }
-
-      if (key === ',') {
-        event.preventDefault();
-        router.push('/settings');
-      }
+      router.push('/settings');
     };
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [router]);
 
-  // 页面切换方向
+  /**
+   * 页面转场（0.8.8 第三版）。
+   *
+   * 换掉了两样东西：
+   *  1. `key={pathname}` —— 它让整棵页面树在每次路由时卸载重挂，所有 mount effect
+   *     重跑（包括再查一次 KvRepository.get）。现在 DOM 保留，路由只换 children。
+   *  2. CSS 里的 `perspective(1600px) … rotateY(-5.5deg)` 380ms —— 整页在 3D 层里
+   *     转，文字被重新栅格化，边缘发虚、滚动像在水里游（用户的「发糊」）。
+   *
+   * 现在只播 8px 位移 + opacity，240ms，用 WAAPI：播完在 finish 里把 will-change
+   * 摘掉，页面不会永久挂在合成层上。开关和时长仍归「动效 · 页面转场」管。
+   */
   useEffect(() => {
+    const el = shellRef.current;
+    if (!el) return;
+
     const index = FLAT.findIndex((i) => pathname.startsWith(i.href));
-    if (index === -1 || index === prevIndex.current) return;
-    setDirection(index > prevIndex.current ? 'next' : 'prev');
-    prevIndex.current = index;
+    const dir: 'next' | 'prev' = index !== -1 && index < prevIndex.current ? 'prev' : 'next';
+    if (index !== -1) prevIndex.current = index;
+
+    // 首帧不算导航：软件刚打开时页面本来就是「从无到有」，再位移 8px 只是多一次闪。
+    if (firstTransition.current) {
+      firstTransition.current = false;
+      return;
+    }
+
+    // 程序化跳转（启动页）：不播，直接落定
+    if (suppressTransition.current > 0) {
+      suppressTransition.current -= 1;
+      return;
+    }
+
+    if (typeof el.animate !== 'function') return;
+    const scale = motionScale();
+    if (!motionEnabled('page') || scale <= 0) return;
+
+    const offset = dir === 'next' ? 8 : -8;
+    el.style.willChange = 'transform, opacity';
+    const animation = el.animate(
+      [
+        { opacity: 0, transform: `translate3d(${offset}px, 0, 0)` },
+        { opacity: 1, transform: 'translate3d(0, 0, 0)' },
+      ],
+      {
+        duration: Math.round(240 * scale),
+        easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+        fill: 'backwards',
+      },
+    );
+    const clear = (): void => {
+      el.style.willChange = '';
+    };
+    animation.addEventListener('finish', clear);
+    animation.addEventListener('cancel', clear);
+    return () => {
+      animation.removeEventListener('finish', clear);
+      animation.removeEventListener('cancel', clear);
+      animation.cancel();
+      clear();
+    };
+    // prevIndex 是 ref，不需要进依赖
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pathname]);
 
   /* ------------------- 0.7.1：悬浮展开的「热区状态机」 ------------------- */
@@ -635,7 +724,13 @@ export function AppShell({ children, actions, showTopBar = true }: AppShellProps
     }
   }, [pathname]);
 
+  // 0.8.8：背景柔光不再用 filter: blur(N px)。
+  // 之前是两块 46vw / 54vw 的圆，各自挂 `filter: blur(14px)` 再无限 ps-drift，
+  // 等于整个应用底下常驻两张巨大的滤波图层在动 —— 软件合成下每帧都是几十毫秒。
+  // 现在改成静态 radial-gradient：渐变本身已经是很软的落光，
+  // 「模糊 px」这个设置改成控制渐变的收边半径（越大越散），视觉几乎一致。
   const blur = settings?.backgroundBlur ?? 14;
+  const blobStop = `${64 + Math.round(blur)}%`;
 
   // 0.7.0：顶栏左侧的「当前位置」——分组名当眉标，模块名当正文
   const activeNav =
@@ -647,21 +742,20 @@ export function AppShell({ children, actions, showTopBar = true }: AppShellProps
 
   return (
     <div className="relative min-h-dvh">
-      {/* 背景装饰：两层柔光缓慢漂移，顶部再加一条极细的暖光，避免大面积纯色 */}
+      {/* 背景装饰：两层静态暖光（radial-gradient，不再 blur / 不再漂移），
+          顶部再加一条极细的暖光，避免大面积纯色 */}
       <div className="pointer-events-none fixed inset-0 overflow-hidden" aria-hidden>
         <div
-          className={cn(
-            'absolute -top-40 -left-32 h-[46vw] w-[46vw] rounded-full opacity-90',
-            'ps-drift',
-          )}
-          style={{ background: 'var(--blob-1)', filter: `blur(${blur}px)` }}
+          className="absolute -top-40 -left-32 h-[46vw] w-[46vw] rounded-full opacity-90"
+          style={{
+            background: `radial-gradient(circle, var(--blob-1-color) 0%, var(--blob-edge) ${blobStop})`,
+          }}
         />
         <div
-          className={cn(
-            'absolute top-1/4 -right-40 h-[54vw] w-[54vw] rounded-full opacity-90',
-            'ps-drift-slow',
-          )}
-          style={{ background: 'var(--blob-2)', filter: `blur(${blur}px)` }}
+          className="absolute top-1/4 -right-40 h-[54vw] w-[54vw] rounded-full opacity-90"
+          style={{
+            background: `radial-gradient(circle, var(--blob-2-color) 0%, var(--blob-edge) ${blobStop})`,
+          }}
         />
         <div className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-copper/25 to-transparent" />
       </div>
@@ -779,7 +873,10 @@ export function AppShell({ children, actions, showTopBar = true }: AppShellProps
           「一直展开」一模一样（用户反馈「改了点保存不生效」的一半原因）。 */}
       <div
         className={cn(
-          'relative min-w-0 transition-[padding] duration-[360ms] ease-[var(--ease-out)]',
+          // 0.8.8：去掉 transition-[padding]。改侧栏形态时给 padding 做 360ms 过渡，
+          // 每帧都在触发布局（内容整片重排 + 文字重绘），是「切一下卡一下」的常客。
+          // 侧栏形态是低频动作，直接跳变完全看不出来。
+          'relative min-w-0',
           hoverSidebar
             ? 'md:pl-[var(--shell-gap)]'
             : compact
@@ -893,13 +990,11 @@ export function AppShell({ children, actions, showTopBar = true }: AppShellProps
           </>
         )}
 
-        <div
-          key={pathname}
-          className={cn(
-            'ps-page-shell',
-            direction === 'next' ? 'ps-page-next' : 'ps-page-prev',
-          )}
-        >
+        {/* 0.8.8：去掉 key={pathname}。以前每次路由都把整页卸载重挂 —— 所有 mount
+            effect 重跑一遍（含 KvRepository.get），骨架屏、图片、滚动位置全部重来，
+            再叠上 CSS 的 3D 转场，就是「一闪一闪、卡卡的」。
+            现在 DOM 留着，转场由上面的 effect 用 WAAPI 播（见「页面转场」注释）。 */}
+        <div ref={shellRef} className="ps-page-shell">
           {children}
         </div>
       </div>
@@ -1406,10 +1501,20 @@ function SidebarContent({
                     </span>
                   </div>
                   <div className="h-[3px] w-full overflow-hidden rounded-full bg-ink/8">
+                    {/* 0.8.8：宽度过渡改成 scaleX —— transition-[width] 每帧都在改布局，
+                        把侧栏里所有文字重新排一遍；transform 只走合成器。 */}
                     <div
-                      className="h-full rounded-full bg-gradient-to-r from-copper/70 to-copper transition-[width] duration-700 ease-[var(--ease-out)]"
+                      className="h-full w-full origin-left rounded-full bg-gradient-to-r from-copper/70 to-copper transition-transform duration-700 ease-[var(--ease-out)]"
                       style={{
-                        width: `${Math.min(100, usage.usage / usage.quota > 0.005 ? Math.max(2, (usage.usage / usage.quota) * 100) : 0)}%`,
+                        transform: `scaleX(${Math.min(
+                          1,
+                          Math.max(
+                            0,
+                            usage.usage / usage.quota > 0.005
+                              ? Math.max(0.02, usage.usage / usage.quota)
+                              : 0,
+                          ),
+                        )})`,
                       }}
                     />
                   </div>

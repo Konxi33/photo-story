@@ -36,6 +36,7 @@ import {
   DEFAULT_TIMEOUT_MS,
   STORAGE_KEY_APP_SETTINGS,
 } from '@/config/app';
+import { saveAppSettings } from '@/lib/app-settings';
 import { KvRepository } from '@/lib/db';
 import type {
   AiConfigPublic,
@@ -153,16 +154,14 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
       setKeyHint(fresh.keyHint);
       setApiKey('');
 
-      // 生成参数存浏览器本地（IndexedDB），批量生成时读取
-      const appSettings: AppSettings = {
+      // 生成参数存浏览器本地（IndexedDB），批量生成时读取。
+      // 只合并本对话框编辑的字段：整条替换会清掉导出目录、侧栏模式等其它设置。
+      const patch: Partial<AppSettings> = {
         concurrency: Math.min(50, Math.max(1, Math.round(concurrency) || 1)),
         timeoutMs: Math.min(120_000, Math.max(30_000, Math.round(timeoutSec) * 1000)),
         maxRetries: Math.min(3, Math.max(0, Math.round(maxRetries) || 0)),
-        aiImageMaxEdge: 1024,
-        previewMaxEdge: 640,
-        storageNoticeDismissed: false,
       };
-      await KvRepository.set(STORAGE_KEY_APP_SETTINGS, appSettings);
+      await saveAppSettings(patch);
 
       toast.success('设置已保存');
       onOpenChange(false);

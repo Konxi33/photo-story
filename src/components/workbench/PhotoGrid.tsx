@@ -43,6 +43,11 @@ interface PhotoGridProps {
   onSetCover?: (id: string) => void;
   onScore?: (id: string) => Promise<boolean>;
   onReorder?: (orderedIds: string[]) => void;
+  /**
+   * 0.8.8：照片列表还在读。这时不能画「还没有照片」的空态 ——
+   * 列表一到它就被照片墙顶掉，用户看到的是「空态闪一下 → 照片出现」。
+   */
+  photosPending?: boolean;
 }
 
 const FILTER_PREDICATES: Record<PhotoFilter, (p: Photo) => boolean> = {
@@ -67,6 +72,7 @@ export function PhotoGrid({
   onSetCover,
   onScore,
   onReorder,
+  photosPending = false,
 }: PhotoGridProps) {
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   // 打开预览时缩略图的位置，用来做「从缩略图长出来」的放大动画
@@ -80,6 +86,16 @@ export function PhotoGrid({
   );
 
   if (photos.length === 0) {
+    // 0.8.8：还在读的时候不画空态（否则空态闪一下就被照片墙顶掉）
+    if (photosPending) {
+      return (
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3" aria-busy="true">
+          {Array.from({ length: 6 }).map((_, i) => (
+            <div key={i} className="ps-skeleton aspect-4/3 rounded-[10px]" />
+          ))}
+        </div>
+      );
+    }
     return (
       <div className="ps-enter flex flex-col items-center justify-center rounded-[14px] border border-dashed border-line/80 bg-surface-2/40 px-6 py-20 text-center">
         <span className="mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-surface-2 text-ink-faint">

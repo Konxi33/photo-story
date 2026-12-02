@@ -69,9 +69,11 @@ import {
   TITLE_RANGES,
   TITLE_STYLES,
   clampTitleRange,
+  DEFAULT_TITLE_STYLE,
   getNarrativeStyle,
   getStoryLength,
   getTitleStyle,
+  normalizeTitleStyle,
   styleExamples,
 } from '@/config/styles';
 import { KvRepository } from '@/lib/db';
@@ -160,7 +162,7 @@ export default function SettingsPage() {
   const [maxRetries, setMaxRetries] = useState<number>(DEFAULT_MAX_RETRIES);
 
   // 风格
-  const [titleStyle, setTitleStyle] = useState<TitleStyle>('literary');
+  const [titleStyle, setTitleStyle] = useState<TitleStyle>(DEFAULT_TITLE_STYLE);
   // 0.8.2 补丁：标题字数范围（预设 + 自定义），上限在清洗层是硬约束
   const [titleRange, setTitleRange] = useState<TitleRange>(DEFAULT_TITLE_RANGE);
   const [narrativeStyle, setNarrativeStyle] = useState<NarrativeStyle>('essay');
@@ -324,7 +326,7 @@ export default function SettingsPage() {
         setMaxRetries(s.maxRetries);
         setAiEdge(s.aiImageMaxEdge ?? 1024);
         setPreviewEdge(s.previewMaxEdge ?? 640);
-        setTitleStyle(s.titleStyle ?? 'literary');
+        setTitleStyle(normalizeTitleStyle(s.titleStyle));
         setTitleRange(clampTitleRange(s.titleRange));
         setNarrativeStyle(s.narrativeStyle ?? 'essay');
         setStoryLength(s.storyLength ?? 'medium');
@@ -538,7 +540,11 @@ export default function SettingsPage() {
         throw new Error(data.message ?? 'HTTP ' + res.status);
       }
 
+      // 读-改-写：表单里没有的字段（sidebarCollapsed、gallerySortDir、
+      // lastExportSettings 等）必须保留，否则会被这里的整条写入清掉。
+      const saved = (await KvRepository.get<AppSettings>(STORAGE_KEY_APP_SETTINGS)) ?? {};
       const appSettings: AppSettings = {
+        ...saved,
         concurrency: Math.min(MAX_CONCURRENCY, Math.max(1, Math.round(concurrency) || 1)),
         timeoutMs: Math.min(120_000, Math.max(30_000, Math.round(timeoutSec) * 1000)),
         maxRetries: Math.min(3, Math.max(0, Math.round(maxRetries) || 0)),
@@ -573,6 +579,19 @@ export default function SettingsPage() {
         motion,
       };
       await KvRepository.set(STORAGE_KEY_APP_SETTINGS, appSettings);
+
+      /*
+       * 0.8.8：启动页同步留一份在 localStorage。
+       * 外壳要在**首次 paint 之后立刻**决定跳不跳，来不及等 kv（最长 2.5s）；
+       * 有这个同步键，冷启动就不会出现「先画出 /home，再整页跳到 /projects」。
+       */
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem('ps:start-page', startPage);
+        } catch {
+          /* 隐身模式 / 配额满：外壳会退回读 kv */
+        }
+      }
 
       // 动效偏好这时候才真正落盘（上面的实时预览刻意不写 localStorage/cookie）
       applyMotion(motion);

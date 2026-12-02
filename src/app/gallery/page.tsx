@@ -492,10 +492,19 @@ export default function GalleryPage() {
         </div>
 
         {items === null ? (
-          <div className="ps-wall ps-wall--fill">
+          // 0.8.8：骨架块的边长跟墙砖的 tileSize 走（以前写死 150，
+          // 而墙默认 200 —— 骨架换墙时整面尺寸全变，就是那一下「闪」）。
+          <div className="ps-wall ps-wall--fill" aria-busy="true">
             <div className="flex h-full flex-wrap content-start gap-3 overflow-hidden p-4">
               {Array.from({ length: 30 }).map((_, i) => (
-                <div key={i} className="ps-skeleton h-[150px] w-[150px] rounded-[11px]" />
+                <div
+                  key={i}
+                  className="ps-skeleton rounded-[11px]"
+                  style={{
+                    width: `${Math.round(tileSize * 0.86)}px`,
+                    height: `${Math.round(tileSize * (i % 3 === 0 ? 1 : 0.7))}px`,
+                  }}
+                />
               ))}
             </div>
           </div>

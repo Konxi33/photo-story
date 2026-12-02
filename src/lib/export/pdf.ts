@@ -1,4 +1,4 @@
-﻿// src/lib/export/pdf.ts
+// src/lib/export/pdf.ts
 'use client';
 
 // 导出 PDF：先生成排版好的 HTML，交由 Electron 的 Chromium 打印成矢量 PDF。
@@ -28,7 +28,8 @@ import { encodeImageForDocx } from './image-encode';
 import { tidyParam } from './params';
 import { GRID_HEADING_RESERVE_CM, buildGridPhotoPage } from './pdf-grid';
 import { exportContentCm, exportContentHeightCm, exportMarginCm } from './metrics';
-import { HEAD_FONT_CSS, bodyFontOption, normalizeExportSettings, paperTintOption } from './bookStyle';
+import { HEAD_FONT_CSS, bodyFontOption, headFontOption, normalizeExportSettings, paperTintOption } from './bookStyle';
+import { withEdition } from './edition';
 import { type PageEnv, designCss, renderChapterPage, renderFigurePage } from './pdf-design';
 import { makeFont, measureLines, singleLineWidthMm, PT_TO_MM } from './text-measure';
 import { looksLikeChapterNumber, pageStyle } from './typography';
@@ -178,8 +179,10 @@ function orderPhotos(
 export async function buildAlbumHtml(params: ExportPdfParams): Promise<string> {
   const { project, photos, onProgress } = params;
   // 0.6.3：相框已经把机型/参数烧进图片时不再重复印；字体与纸色统一从 bookStyle 取
-  const settings = normalizeExportSettings(params.settings);
+  // 0.8.8：这次导出用的版面 = 用户在「排版台 · PDF」里存的那一份
+  const settings = withEdition(normalizeExportSettings(params.settings), 'pdf');
   const bodyFont = bodyFontOption(settings.bodyFont);
+  const headFont = headFontOption(settings.headFont);
   const tint = paperTintOption(settings.paper);
   const edge =
     settings.imageQuality === 'ultra' ? 2000 : settings.imageQuality === 'high' ? 1500 : 1000;
@@ -266,7 +269,7 @@ export async function buildAlbumHtml(params: ExportPdfParams): Promise<string> {
     contentW: layout.contentW,
     contentH: layout.contentH,
     serifCss: bodyFont.css,
-    sansCss: HEAD_FONT_CSS,
+    sansCss: headFont.css,
   };
   /** 书籍内连续页码：只数正文页（封面不编号） */
   let folioSeq = 0;
@@ -510,7 +513,7 @@ export async function buildAlbumHtml(params: ExportPdfParams): Promise<string> {
   // 封面照片高度必须跟着版心走：写死 148mm 在 A5 上（版心 178mm）会和下面的标题块
   // 一起超过一页，封面被拆成「照片一页 + 标题一页」（A5 + 装订线的用例实测 3 页）。
   // 留 96mm 给标题块（27pt 书名 + 副题 + 日期 + 页边距，实测约 60mm，余量给长书名折行）。
-  const coverPhotoH = Math.max(60, Math.min(148, Math.round(layout.contentH - 96)));
+  const coverPhotoH = Math.max(28, Math.min(148, Math.round(layout.contentH - 96)));
   // 0.8.3：整张纸的尺寸。以前只把纸色刷在「版心」里，四周页边距是打印机的白纸，
   // 于是选了米白/夜色也只看到中间一块色 —— 用户说「我选米白色背景但背景还是白色」。
   // 现在 @page 的边距交给每页自己的 padding，页面盒子铺满整张纸，纸色才能铺满。
@@ -566,7 +569,7 @@ export async function buildAlbumHtml(params: ExportPdfParams): Promise<string> {
   .page.break { break-before: page; }
   .page.blank { break-before: page; }
   .cover { display:flex; flex-direction:column; justify-content:flex-start;
-    text-align:left; }
+    text-align:left; break-inside:avoid; }
   .cover-photo { width:100%; height:${coverPhotoH}mm; overflow:hidden; margin:0 0 14mm; }
   .cover-photo img { width:100%; height:100%; object-fit:cover; display:block; }
   .cover-block { display:block; }
@@ -719,7 +722,7 @@ export async function buildAlbumHtml(params: ExportPdfParams): Promise<string> {
   /* 0.6.3 排版统一：标题一律无衬线，正文用用户选的字体；
      次要信息统一 --ink-soft，分隔线统一 --line。 */
   h1, h2, h3, .chapter-name, .ov-title, .cover h1, .score-num, .ghead .gtitle {
-    font-family: ${HEAD_FONT_CSS}; font-weight: 600; letter-spacing: .01em;
+    font-family: ${headFont.css}; font-weight: 600; letter-spacing: .01em;
   }
   .sub, .meta, .idx, .cap, .exif, .alt, .chapter-no, .chapter-note, .tags, .category, .mood,
   .gscore-line, .tech span, .ov-cell figcaption, .gcap { color: var(--ink-soft); }

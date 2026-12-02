@@ -112,6 +112,12 @@ export function PhotoCard({
               ref={imgRef}
               src={previewUrl}
               alt={photo.analysis?.alt ?? photo.fileName}
+              width={photo.width || undefined}
+              height={photo.height || undefined}
+              // 0.8.8：墙视图（瀑布流）在图片到达前就按真实比例占好位。
+              // 以前 h-auto 且没有尺寸信息，每张图一加载就把下面的整列往下顶，
+              // 30 张就是 30 次重排 —— 就是「一闪一闪、卡卡的」。
+              style={isWall ? { aspectRatio: `${photo.width || 4} / ${photo.height || 3}` } : undefined}
               className={cn(
                 'w-full transition-[transform,opacity] duration-[900ms] ease-[var(--ease-out)] group-hover:scale-[1.045]',
                 loaded ? 'opacity-100' : 'opacity-0',
@@ -140,8 +146,10 @@ export function PhotoCard({
           </span>
         </button>
 
-        {/* 序号：常态低调，悬浮时略微提亮 */}
-        <span className="pointer-events-none absolute top-2 left-2 rounded-[4px] bg-black/40 px-1.5 py-0.5 font-mono text-[9.5px] leading-none text-white/85 backdrop-blur-[2px]">
+        {/* 序号：常态低调，悬浮时略微提亮。
+            0.8.8：backdrop-blur 换成纯色底 —— 每张卡片一个 backdrop-filter
+            就是一屏 30 个实时高斯模糊，滚动时全部重算，这是最贵的一行。 */}
+        <span className="pointer-events-none absolute top-2 left-2 rounded-[4px] bg-black/55 px-1.5 py-0.5 font-mono text-[9.5px] leading-none text-white/85">
           {String(index).padStart(2, '0')}
         </span>
 
@@ -157,16 +165,16 @@ export function PhotoCard({
               title={isCover ? '已是封面' : '设为封面'}
               aria-label={isCover ? '已是封面' : '设为封面'}
               className={cn(
-                'ps-pressable flex h-6 w-6 items-center justify-center rounded-[6px] backdrop-blur-sm transition-colors',
+                'ps-pressable flex h-6 w-6 items-center justify-center rounded-[6px] transition-colors',
                 isCover
                   ? 'bg-amber-400 text-white'
-                  : 'bg-black/40 text-white/85 hover:bg-black/60 hover:text-white',
+                  : 'bg-black/55 text-white/85 hover:bg-black/70 hover:text-white',
               )}
             >
               <Star className={cn('h-3 w-3', isCover && 'fill-current')} />
             </button>
           )}
-          <span className="flex h-6 w-6 items-center justify-center rounded-[6px] bg-black/40 backdrop-blur-sm">
+          <span className="flex h-6 w-6 items-center justify-center rounded-[6px] bg-black/55">
             <Checkbox
               checked={photo.selected}
               onCheckedChange={() => onToggleSelect(photo.id)}
@@ -203,7 +211,7 @@ export function PhotoCard({
         </span>
 
         {photo.status === 'processing' && (
-          <div className="absolute inset-0 flex items-center justify-center bg-black/20 backdrop-blur-[1px]">
+          <div className="absolute inset-0 flex items-center justify-center bg-black/25">
             <Loader2 className="h-5 w-5 animate-spin text-white" strokeWidth={2} />
           </div>
         )}

@@ -14,7 +14,7 @@ import {
   SortableContext,
   arrayMove,
   useSortable,
-  verticalListSortingStrategy,
+  rectSortingStrategy,
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import {
@@ -73,6 +73,7 @@ import {
 } from '@/lib/export/blocks';
 import {
   BODY_FONT_OPTIONS,
+  DEFAULT_HEAD_FONT,
   PAPER_TINY_OPTIONS,
   type BookBodyFont,
   type PaperTintId,
@@ -100,6 +101,9 @@ import type {
   Project,
 } from '@/types/domain';
 
+/** 0.8.8：PPT 版式 —— book 跟着排版台，其余三条是固定快捷版式 */
+type PptLayoutChoice = 'book' | 'split' | 'stacked' | 'full';
+
 type Format = 'docx' | 'pptx' | 'pdf';
 
 const FORMATS: { id: Format; label: string; desc: string; icon: typeof FileText }[] = [
@@ -126,6 +130,8 @@ export function ExportDialog({
   const [format, setFormat] = useState<Format>('docx');
 
   const [showAdvanced, setShowAdvanced] = useState(false);
+  // 0.8.8：清单默认收起 —— 一屏放得下的才是好面板，想改顺序再展开
+  const [showBlocks, setShowBlocks] = useState(false);
   const [includeCover, setIncludeCover] = useState(true);
   const [includeOverview, setIncludeOverview] = useState(true);
   const [pageBreakPerPhoto, setPageBreakPerPhoto] = useState(true);
@@ -151,9 +157,16 @@ export function ExportDialog({
 
   // 0.6.3：整本书的「字」与「纸」——字体、纸色、卷首语、后记
   const [bodyFont, setBodyFont] = useState<BookBodyFont>('song');
+  // 0.8.8：标题字体单独可调（封面书名/章节标题/照片标题）
+  const [headFont, setHeadFont] = useState<BookBodyFont>(DEFAULT_HEAD_FONT);
+  // 0.8.8：字体与纸面默认收起（摘要里显示当前选择），常用项一屏放得下
+  const [showLook, setShowLook] = useState(false);
+  const bodyFontLabel = BODY_FONT_OPTIONS.find((f) => f.id === bodyFont)?.label ?? '宋体';
+  const headFontLabel = BODY_FONT_OPTIONS.find((f) => f.id === headFont)?.label ?? '微软雅黑';
   const [paper, setPaper] = useState<PaperTintId>('white');
   // 0.8.7：PPT 版式与画幅（以前写死「图左文右、16:9」）
-  const [pptLayout, setPptLayout] = useState<'split' | 'stacked' | 'full'>('split');
+  // 0.8.8：默认 book —— 跟着「排版台 · PPT」摆的版面前排，三条固定版式留作快捷方式
+  const [pptLayout, setPptLayout] = useState<PptLayoutChoice>('book');
   const [pptAspect, setPptAspect] = useState<'wide' | 'standard'>('wide');
   // 0.6.4：版式预设与照片圆角
   const [pageStyleId, setPageStyleId] = useState<'album' | 'essay' | 'archive'>('album');
@@ -264,6 +277,7 @@ export function ExportDialog({
     setCaptionUnderImage(s.captionUnderImage !== false);
     setCaptionStyle(s.captionStyle ?? 'title');
     setBodyFont((s.bodyFont as BookBodyFont) ?? 'song');
+    setHeadFont((s.headFont as BookBodyFont) ?? DEFAULT_HEAD_FONT);
     setPaper((s.paper as PaperTintId) ?? 'white');
     setPptLayout(s.pptLayout ?? 'split');
     setPptAspect(s.pptAspect ?? 'wide');
@@ -356,6 +370,10 @@ export function ExportDialog({
         watermark,
         watermarkText,
         watermarkAuthor,
+        // 0.8.8：字与纸也要落库 —— 之前 bodyFont 只在对话框里当状态用，
+        // 选完导出一次就丢，下次打开又回宋体。
+        bodyFont,
+        headFont,
         paperSize,
         gutter: Number(gutter) as 0 | 0.5 | 1,
         captionUnderImage,
@@ -641,7 +659,7 @@ export function ExportDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[88vh] overflow-y-auto sm:max-w-lg">
+      <DialogContent className="flex max-h-[92vh] flex-col gap-3 overflow-hidden sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>导出</DialogTitle>
           <DialogDescription>选择格式与排版，导出后自动下载或保存到本机</DialogDescription>
@@ -668,16 +686,18 @@ export function ExportDialog({
           })}
         />
 
-        <p className="-mt-1 text-[11px] text-ink-faint">
+        <p className="-mt-1 text-[12px] text-ink-faint">
           {FORMATS.find((f) => f.id === format)?.desc}
         </p>
 
-        {/* 0.5.6：预设——常用的排版组合存下来，下次一步到位 */}
+        {/* 0.8.8：一列改两列 —— 左边是「印什么、怎么排」，右边是「存哪、怎么装、印前提醒」 */}
+        <div className="grid min-h-0 flex-1 content-start gap-x-6 gap-y-3 overflow-y-auto overscroll-contain pr-1 lg:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]">
+          <div className="grid content-start gap-2.5">
         {isWordLike && (
           <div className="flex items-center gap-2 rounded-xl border border-line/60 bg-surface-2/50 px-3 py-2">
             <Sparkles className="h-4 w-4 shrink-0 text-ink-faint" />
             <Select value={presetId} onValueChange={handlePickPreset}>
-              <SelectTrigger className="h-8 min-w-0 flex-1 border-0 bg-transparent px-1 text-[12.5px] shadow-none">
+              <SelectTrigger className="h-8 min-w-0 flex-1 border-0 bg-transparent px-1 text-[13px] shadow-none">
                 <SelectValue placeholder={presets.length > 0 ? '套用已保存的方案' : '还没有保存的方案'} />
               </SelectTrigger>
               <SelectContent>
@@ -692,7 +712,7 @@ export function ExportDialog({
               type="button"
               size="sm"
               variant="ghost"
-              className="h-8 shrink-0 px-2 text-[12px]"
+              className="h-8 shrink-0 px-2 text-[13px]"
               onClick={() => void handleSavePreset()}
             >
               存为方案
@@ -702,7 +722,7 @@ export function ExportDialog({
                 type="button"
                 size="sm"
                 variant="ghost"
-                className="h-8 shrink-0 px-2 text-[12px] text-ink-faint"
+                className="h-8 shrink-0 px-2 text-[13px] text-ink-faint"
                 onClick={() => void handleRemovePreset()}
               >
                 删除
@@ -715,11 +735,11 @@ export function ExportDialog({
         <div className="flex items-center gap-3 rounded-xl border border-line/60 bg-surface-2/50 px-3 py-2.5">
           <FolderOpen className="h-4 w-4 shrink-0 text-ink-faint" />
           <div className="min-w-0 flex-1">
-            <p className="text-[12.5px] font-medium">
+            <p className="text-[13px] font-medium">
               {outputDir ? '保存到固定文件夹' : '每次导出时询问位置'}
             </p>
             <p
-              className="truncate text-[11px] text-ink-faint"
+              className="truncate text-[12px] text-ink-faint"
               title={outputDir || undefined}
             >
               {outputDir || '在设置里可以固定一个导出位置，之后一键导出'}
@@ -730,7 +750,7 @@ export function ExportDialog({
               <Button
                 size="sm"
                 variant="ghost"
-                className="h-7 px-2 text-[12px]"
+                className="h-7 px-2 text-[13px]"
                 onClick={() => void revealFile(outputDir)}
               >
                 打开
@@ -739,7 +759,7 @@ export function ExportDialog({
             <Button
               size="sm"
               variant="outline"
-              className="h-7 px-2.5 text-[12px]"
+              className="h-7 px-2.5 text-[13px]"
               onClick={() => void pickOutputDir()}
             >
               {outputDir ? '更改' : '选择'}
@@ -748,7 +768,7 @@ export function ExportDialog({
               <Button
                 size="sm"
                 variant="ghost"
-                className="h-7 px-2 text-[12px] text-ink-faint"
+                className="h-7 px-2 text-[13px] text-ink-faint"
                 onClick={() => void clearOutputDir()}
               >
                 取消固定
@@ -777,7 +797,7 @@ export function ExportDialog({
               />
             </SettingRow>
             {padSignature ? (
-              <p className="-mt-1 text-[10.5px] leading-relaxed text-ink-faint">
+              <p className="-mt-1 text-[11.5px] leading-relaxed text-ink-faint">
                 会补 {padPagesForExport} 页空白，把整本凑成 4 的倍数。自己打印、不装订的话可以关掉。
               </p>
             ) : null}
@@ -785,11 +805,11 @@ export function ExportDialog({
             {/* 页面拼装：拖出来的顺序就是印出来的顺序 */}
             <div className="rounded-[12px] border border-line/60 bg-surface/40 p-3">
               <div className="flex items-center justify-between gap-2">
-                <span className="flex items-center gap-1.5 text-[12px] font-medium text-ink">
+                <span className="flex items-center gap-1.5 text-[13px] font-medium text-ink">
                   <LayoutTemplate className="h-3.5 w-3.5 text-ink-faint" />
                   一页印什么
                 </span>
-                <span className="text-[10.5px] text-ink-faint">
+                <span className="text-[11.5px] text-ink-faint">
                   {useStudio && studioGrid ? '位置来自排版台' : '拖动左侧手柄调顺序'}
                 </span>
               </div>
@@ -804,7 +824,7 @@ export function ExportDialog({
                   )}
                 >
                   <div className="flex items-start justify-between gap-2">
-                    <p className="text-[10.5px] leading-relaxed text-ink-soft">
+                    <p className="text-[11.5px] leading-relaxed text-ink-soft">
                       {useStudio
                         ? '现在按「排版台」画布上的位置印：每块在哪、多大，都以画布为准，下面的顺序不生效。'
                         : '这个项目已经在排版台摆过位置，但现在按下面这个顺序竖着排。'}
@@ -818,13 +838,28 @@ export function ExportDialog({
                   <Link
                     href={ROUTES.studio}
                     onClick={() => onOpenChange(false)}
-                    className="mt-1 inline-block text-[10.5px] text-ink-faint underline decoration-line underline-offset-2 hover:text-ink"
+                    className="mt-1 inline-block text-[11.5px] text-ink-faint underline decoration-line underline-offset-2 hover:text-ink"
                   >
                     去排版台改位置
                   </Link>
                 </div>
               ) : null}
 
+              <div className="mt-2 flex items-center justify-between gap-2">
+                <p className="text-[12px] text-ink-faint">
+                  {blocks.length} 块：{blocks.map((id) => BLOCK_MAP[id]?.label ?? id).join('、')}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setShowBlocks((v) => !v)}
+                  className="shrink-0 rounded-full border border-line/60 px-2.5 py-[3px] text-[11.5px] text-ink-soft transition-colors duration-150 hover:border-ink/25 hover:text-ink"
+                >
+                  {showBlocks ? '收起清单' : '调顺序 / 加减'}
+                </button>
+              </div>
+
+              {showBlocks ? (
+                <>
               <div className="mt-2 flex flex-wrap gap-1.5">
                 {TEMPLATES.map((template) => (
                   <button
@@ -833,7 +868,7 @@ export function ExportDialog({
                     title={template.hint}
                     onClick={() => handlePickTemplate(template.id)}
                     className={cn(
-                      'rounded-full border px-2.5 py-[5px] text-[11px] leading-none transition-colors duration-150',
+                      'rounded-full border px-2.5 py-[5px] text-[12px] leading-none transition-colors duration-150',
                       templateId === template.id
                         ? 'border-ink/70 bg-ink text-surface'
                         : 'border-line/70 text-ink-soft hover:border-ink/25 hover:text-ink',
@@ -845,8 +880,8 @@ export function ExportDialog({
               </div>
 
               <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
-                <SortableContext items={blocks} strategy={verticalListSortingStrategy}>
-                  <ul className="mt-2.5 grid gap-1">
+                <SortableContext items={blocks} strategy={rectSortingStrategy}>
+                  <ul className="mt-2.5 grid gap-1 sm:grid-cols-2 sm:gap-x-2">
                     {blocks.map((id, index) => (
                       <BlockRow
                         key={id}
@@ -863,14 +898,14 @@ export function ExportDialog({
 
               {unusedBlocks.length > 0 ? (
                 <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-line/40 pt-2">
-                  <span className="text-[10.5px] text-ink-faint">加一块：</span>
+                  <span className="text-[11.5px] text-ink-faint">加一块：</span>
                   {unusedBlocks.map((meta) => (
                     <button
                       key={meta.id}
                       type="button"
                       title={meta.hint}
                       onClick={() => toggleBlock(meta.id)}
-                      className="flex items-center gap-0.5 rounded-full border border-line/60 px-2 py-[3px] text-[10.5px] text-ink-soft transition-colors duration-150 hover:border-ink/25 hover:text-ink"
+                      className="flex items-center gap-0.5 rounded-full border border-line/60 px-2 py-[3px] text-[11.5px] text-ink-soft transition-colors duration-150 hover:border-ink/25 hover:text-ink"
                     >
                       <Plus className="h-2.5 w-2.5" />
                       {meta.label}
@@ -878,11 +913,13 @@ export function ExportDialog({
                   ))}
                 </div>
               ) : null}
+                </>
+              ) : null}
 
               {pageFit ? (
                 <p
                   className={cn(
-                    'mt-2 text-[10.5px] leading-relaxed',
+                    'mt-2 text-[11.5px] leading-relaxed',
                     pageFit.dropped.length > 0 || pageFit.warnings.length > 0
                       ? 'text-amber-600 dark:text-amber-400'
                       : 'text-ink-faint',
@@ -907,7 +944,7 @@ export function ExportDialog({
                 <Link
                   href={ROUTES.studio}
                   onClick={() => onOpenChange(false)}
-                  className="flex items-center gap-1 text-[10.5px] text-ink-soft underline decoration-dotted underline-offset-4 transition-colors hover:text-ink"
+                  className="flex items-center gap-1 text-[11.5px] text-ink-soft underline decoration-dotted underline-offset-4 transition-colors hover:text-ink"
                 >
                   <LayoutTemplate className="h-3 w-3" />
                   想要自己摆位置？去「排版台」把积木拖到纸上
@@ -915,6 +952,23 @@ export function ExportDialog({
               </div>
             </div>
 
+            {/* 0.8.8：字与纸默认收起 —— 大多数人只在第一次导出时调一次，别挡着常用项 */}
+            <button
+              type="button"
+              onClick={() => setShowLook((v) => !v)}
+              className="flex items-center gap-1.5 self-start rounded-lg px-1 py-1 text-[12.5px] text-ink-faint transition-colors hover:text-ink"
+              aria-expanded={showLook}
+            >
+              <ChevronDown
+                className={cn('h-3.5 w-3.5 transition-transform duration-200', showLook && 'rotate-180')}
+                strokeWidth={1.8}
+              />
+              {showLook
+                ? '收起字体与纸面'
+                : `字体与纸面（${headFontLabel} · ${bodyFontLabel} · ${paperSize.toUpperCase()}${paper === 'ivory' ? ' 米白' : paper === 'gray' ? ' 灰' : paper === 'night' ? ' 深色' : ' 白'}）`}
+            </button>
+
+            {showLook ? (
             <div className="grid grid-cols-2 gap-x-4 gap-y-2.5">
               <SettingRow label="纸张">
                 <Select value={paperSize} onValueChange={(v) => setPaperSize(v === 'a5' ? 'a5' : 'a4')}>
@@ -948,8 +1002,23 @@ export function ExportDialog({
                   </SelectContent>
                 </Select>
               </SettingRow>
-              <p className="-mt-1 mb-1 text-[11px] leading-relaxed text-ink-faint">
+              <p className="-mt-1 mb-1 text-[12px] leading-relaxed text-ink-faint">
                 {BODY_FONT_OPTIONS.find((f) => f.id === bodyFont)?.hint}
+              </p>
+              {/* 0.8.8：标题字体也能选 —— 以前写死微软雅黑，画册书名想用宋/中宋就没得选 */}
+              <SettingRow label="标题字体">
+                <Select value={headFont} onValueChange={(v) => setHeadFont(v as BookBodyFont)}>
+                  <SelectTrigger className="w-28"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {BODY_FONT_OPTIONS.map((f) => (
+                      <SelectItem key={f.id} value={f.id}>{f.label}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </SettingRow>
+              <p className="-mt-1 mb-1 text-[12px] leading-relaxed text-ink-faint">
+                {BODY_FONT_OPTIONS.find((f) => f.id === headFont)?.hint}
+                {' '}封面书名、章节标题、照片标题都用它。
               </p>
 
               <SettingRow label="纸面底色">
@@ -962,13 +1031,13 @@ export function ExportDialog({
                   </SelectContent>
                 </Select>
               </SettingRow>
-              <p className="-mt-1 mb-1 text-[11px] leading-relaxed text-ink-faint">
+              <p className="-mt-1 mb-1 text-[12px] leading-relaxed text-ink-faint">
                 {PAPER_TINY_OPTIONS.find((p) => p.id === paper)?.hint}
               </p>
 
               {/* 0.6.4：版式预设 —— 换的是「这一页怎么组织」，不是换个皮肤 */}
               <div className="col-span-2 grid gap-1.5">
-                <span className="text-[13px] font-medium text-ink">版式</span>
+                <span className="text-[14px] font-medium text-ink">版式</span>
                 {/* 0.7.1：三选改成三张纸面缩略图，一眼看出「图多大、字在哪」 */}
                 <div className="grid grid-cols-3 gap-1.5" role="group" aria-label="版式">
                   {PAGE_STYLES.map((s) => (
@@ -981,7 +1050,7 @@ export function ExportDialog({
                     />
                   ))}
                 </div>
-                <p className="text-[11px] leading-relaxed text-ink-faint">
+                <p className="text-[12px] leading-relaxed text-ink-faint">
                   {PAGE_STYLES.find((s) => s.id === pageStyleId)?.hint}
                 </p>
               </div>
@@ -999,7 +1068,7 @@ export function ExportDialog({
                   </SelectContent>
                 </Select>
               </SettingRow>
-              <p className="-mt-1 mb-1 text-[11px] leading-relaxed text-ink-faint">
+              <p className="-mt-1 mb-1 text-[12px] leading-relaxed text-ink-faint">
                 摄影画册惯例是直角；生活类册子可以给一点圆角
               </p>
 
@@ -1011,13 +1080,13 @@ export function ExportDialog({
                   aria-label="封面上印导出日期"
                 />
               </SettingRow>
-              <p className="-mt-1 mb-1 text-[11px] leading-relaxed text-ink-faint">
+              <p className="-mt-1 mb-1 text-[12px] leading-relaxed text-ink-faint">
                 关掉后封面只留书名与张数
               </p>
 
               <div className="mt-2 grid gap-2">
                 <div className="flex items-center gap-2">
-                  <span className="text-[13px] font-medium text-ink">卷首语</span>
+                  <span className="text-[14px] font-medium text-ink">卷首语</span>
                   <Input
                     value={prefaceTitle}
                     onChange={(e) => setPrefaceTitle(e.target.value)}
@@ -1030,14 +1099,14 @@ export function ExportDialog({
                   value={preface}
                   onChange={(e) => setPreface(e.target.value)}
                   placeholder="写一段“为什么拍这些照片”，导出时会单独占一页放在图版之前。留空就不印。"
-                  className="min-h-[76px] text-[13px]"
+                  className="min-h-[76px] text-[14px]"
                   aria-label="卷首语正文"
                 />
                 <Textarea
                   value={afterword}
                   onChange={(e) => setAfterword(e.target.value)}
                   placeholder="后记（可留空）。导出时排在最后一套图版之后。"
-                  className="min-h-[56px] text-[13px]"
+                  className="min-h-[56px] text-[14px]"
                   aria-label="后记"
                 />
               </div>
@@ -1065,7 +1134,7 @@ export function ExportDialog({
               <button
                 type="button"
                 onClick={() => setShowAdvanced((v) => !v)}
-                className="flex items-center gap-1.5 self-start rounded-lg px-1 py-1 text-[11.5px] text-ink-faint transition-colors hover:text-ink"
+                className="flex items-center gap-1.5 self-start rounded-lg px-1 py-1 text-[12.5px] text-ink-faint transition-colors hover:text-ink"
                 aria-expanded={showAdvanced}
               >
                 <ChevronDown
@@ -1130,6 +1199,7 @@ export function ExportDialog({
                 </>
               )}
             </div>
+            ) : null}
 
             {showAdvanced && (
             <SettingRow label="总览列数">
@@ -1153,10 +1223,11 @@ export function ExportDialog({
             <SettingRow label="版式">
               <Select
                 value={pptLayout}
-                onValueChange={(v) => setPptLayout(v as 'split' | 'stacked' | 'full')}
+                onValueChange={(v) => setPptLayout(v as PptLayoutChoice)}
               >
                 <SelectTrigger className="w-32"><SelectValue /></SelectTrigger>
                 <SelectContent>
+                  <SelectItem value="book">跟着排版台</SelectItem>
                   <SelectItem value="split">图左文右</SelectItem>
                   <SelectItem value="stacked">图上文下</SelectItem>
                   <SelectItem value="full">整页大图</SelectItem>
@@ -1182,15 +1253,21 @@ export function ExportDialog({
                 </SelectContent>
               </Select>
             </SettingRow>
-            <p className="text-[11px] text-ink-faint">
-              {pptLayout === 'split'
-                ? '一张照片一页：左侧大图，右侧标题、故事与拍摄手法。'
-                : pptLayout === 'stacked'
-                  ? '一张照片一页：上半大图，下方正文与手法分两栏 —— 竖构图照片不再被挤成窄条。'
-                  : '一张照片一页：整页大图，标题与参数压在图下 —— 放映时像画册跨页。'}
+            <p className="text-[12px] text-ink-faint">
+              {pptLayout === 'book'
+                ? '按「排版台 · PPT」里摆的版面前排每一页 —— 想改就去排版台，切换成 PPT 那格再摆。'
+                : pptLayout === 'split'
+                  ? '一张照片一页：左侧大图，右侧标题、故事与拍摄手法。'
+                  : pptLayout === 'stacked'
+                    ? '一张照片一页：上半大图，下方正文与手法分两栏 —— 竖构图照片不再被挤成窄条。'
+                    : '一张照片一页：整页大图，标题与参数压在图下 —— 放映时像画册跨页。'}
             </p>
           </div>
         )}
+          </div>
+
+          <div className="grid content-start gap-2.5">
+        {/* 0.5.6：预设——常用的排版组合存下来，下次一步到位 */}
 
         {/* 相框与水印 */}
         <div className="grid gap-2.5 rounded-xl border border-line/60 bg-surface-2/40 p-3">
@@ -1208,7 +1285,7 @@ export function ExportDialog({
                     : 'border-line/70 hover:border-ink/15 hover:bg-surface/70',
                 )}
               >
-                <span className="block text-[11px] font-medium text-ink">{preset.label}</span>
+                <span className="block text-[12px] font-medium text-ink">{preset.label}</span>
                 <span className="mt-0.5 block text-[9px] leading-tight text-ink-faint">
                   {preset.note}
                 </span>
@@ -1226,17 +1303,17 @@ export function ExportDialog({
                 value={watermarkText}
                 onChange={(e) => setWatermarkText(e.target.value)}
                 placeholder="机型，如 Xiaomi 14 Ultra"
-                className="h-8 text-[12px]"
+                className="h-8 text-[13px]"
               />
               <Input
                 value={watermarkAuthor}
                 onChange={(e) => setWatermarkAuthor(e.target.value)}
                 placeholder="署名（可选）"
-                className="h-8 text-[12px]"
+                className="h-8 text-[13px]"
               />
             </div>
           )}
-          <p className="text-[10.5px] leading-relaxed text-ink-faint">
+          <p className="text-[11.5px] leading-relaxed text-ink-faint">
             水印会带上焦段、光圈、快门、ISO 与调色风格；相框会直接画进照片，三种格式都生效。
           </p>
         </div>
@@ -1251,7 +1328,7 @@ export function ExportDialog({
               }
               className="h-1.5"
             />
-            <p className="text-[11.5px] text-ink-faint">
+            <p className="text-[12.5px] text-ink-faint">
               {(progress?.message ?? '准备中…') + (detail ? ' · ' + detail : '')}
             </p>
           </div>
@@ -1259,7 +1336,7 @@ export function ExportDialog({
 
         <p
           className={cn(
-            'text-[11.5px]',
+            'text-[12.5px]',
             selectedPhotos.length === 0 ? 'text-destructive' : 'text-ink-faint',
           )}
         >
@@ -1269,14 +1346,14 @@ export function ExportDialog({
         </p>
 
         {chapterCount > 0 && (
-          <p className="text-[11.5px] text-ink-faint">
+          <p className="text-[12.5px] text-ink-faint">
             会按「编排」里的 {chapterCount} 个章节顺序排版，并插入章节扉页。
           </p>
         )}
 
         {/* 0.6.1：印刷账 —— 一张纸两面的书，页数得取 4 的倍数才好装订成帖 */}
         {pageEstimate && isWordLike && (
-          <p className="text-[11.5px] text-ink-faint">
+          <p className="text-[12.5px] text-ink-faint">
             预计 {pageEstimate.total} 页
             {pageEstimate.appendix ? '（含封面、总览、章扉与技术附录）' : '（含封面与总览）'}
             {pageEstimate.pad4 > 0
@@ -1288,11 +1365,13 @@ export function ExportDialog({
 
         {/* 0.5.6：印前提醒——纸上比屏幕更暗，暗部多的照片先提亮 */}
         {darkPhotos.length > 0 && (
-          <p className="rounded-lg border border-amber-500/25 bg-amber-500/8 px-3 py-2 text-[11.5px] leading-relaxed text-ink-soft">
+          <p className="rounded-lg border border-amber-500/25 bg-amber-500/8 px-3 py-2 text-[12.5px] leading-relaxed text-ink-soft">
             有 {darkPhotos.length} 张照片偏暗（光线分低于 70）。纸面比屏幕更吃暗——
             印前把暗部整体提亮 2~3%、黑色别压到纯黑，印出来才不会糊成一片。
           </p>
         )}
+          </div>
+        </div>
 
         <DialogFooter className="border-t border-line/60 pt-4">
           <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={exporting}>
@@ -1317,7 +1396,7 @@ export function ExportDialog({
 function SettingRow({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="flex items-center justify-between gap-3">
-      <Label className="text-[13px] font-normal text-ink-mid">{label}</Label>
+      <Label className="text-[14px] font-normal text-ink-mid">{label}</Label>
       {children}
     </div>
   );
@@ -1358,9 +1437,9 @@ function BlockRow({
       >
         <GripVertical className="h-3.5 w-3.5" />
       </button>
-      <span className="w-4 text-center font-mono text-[10px] text-ink-faint/70">{index + 1}</span>
-      <span className="text-[12px] text-ink">{meta?.label ?? id}</span>
-      <span className="min-w-0 flex-1 truncate text-[10px] text-ink-faint">{dropped ? '装不下会省掉' : meta?.hint}</span>
+      <span className="w-4 text-center font-mono text-[11px] text-ink-faint/70">{index + 1}</span>
+      <span className="text-[13px] text-ink">{meta?.label ?? id}</span>
+      <span className="min-w-0 flex-1 truncate text-[11px] text-ink-faint">{dropped ? '装不下会省掉' : meta?.hint}</span>
       <button
         type="button"
         onClick={onRemove}

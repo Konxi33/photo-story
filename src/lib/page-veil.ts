@@ -31,11 +31,11 @@ import { motionEnabled } from '@/lib/motion-prefs';
 const VEIL_ID = 'ps-page-veil';
 
 /** 帷幕从盖上来算起，至少要露这么久。太长就成了「白屏停一下」，太短就是「闪」。 */
-const MIN_DWELL_MS = 150;
+const MIN_DWELL_MS = 200;
 /** 兜底：万一目标页一直没揭幕（报错、导航被取消），也必须自己退场。 */
 const SAFETY_MS = 2000;
 /** 盖满用的时间。导航通常在 30–80ms 内提交，这段时间里要已经盖住。 */
-const COVER_MS = 80;
+const COVER_MS = 60;
 
 let shownAt = 0;
 let safetyTimer: number | null = null;
@@ -111,13 +111,8 @@ export function veilIn(_projectName?: string): void {
     fill: 'forwards',
   });
   // 盖住之后不用再动：动得越多越像「一个页面」，而不像「一次过渡」。
-  // 只留一个几乎看不出来的 1→1.01，让这层雾不是完全静止的死白。
-  veil.animate([{ transform: 'scale(1)' }, { transform: 'scale(1.01)' }], {
-    duration: 900,
-    delay: COVER_MS,
-    easing: 'cubic-bezier(0.33, 1, 0.68, 1)',
-    fill: 'forwards',
-  });
+  // 0.8.8：删掉原来那 900ms 的 scale(1→1.01) —— 肉眼完全看不出来，
+  // 却让整层雾在合成器里持续重绘 900ms，正好压在路由提交的那几帧上。
 
   if (safetyTimer !== null) window.clearTimeout(safetyTimer);
   safetyTimer = window.setTimeout(() => {
@@ -156,11 +151,11 @@ export function veilOut(delay = 0, onReveal?: () => void): void {
     }
     const anim = veil.animate(
       [
-        { opacity: 1, transform: 'scale(1.01)' },
-        { opacity: 0, transform: 'scale(1.028)' },
+        { opacity: 1, transform: 'scale(1)' },
+        { opacity: 0, transform: 'scale(1.012)' },
       ],
       {
-        duration: 260,
+        duration: 180,
         easing: 'cubic-bezier(0.33, 1, 0.68, 1)',
         fill: 'forwards',
       },

@@ -20,6 +20,7 @@ import { formatCamera, formatExifLine } from '@/lib/image/exif';
 import type { ExportSettings, Photo, PhotoAnalysis, Technique } from '@/types/domain';
 
 import { type PhotoBlockId, planPhotoPage } from './blocks';
+import { bodyFontOption, headFontOption } from './bookStyle';
 import { buildRunStyle } from './fonts';
 import { fitIntoFrame, type EncodedImage } from './image-encode';
 import { exportContentCm, exportContentHeightCm, exportFrameCm } from './metrics';
@@ -126,11 +127,20 @@ export interface BlockContext {
   compact?: boolean;
 }
 
-/** 0.8.6：紧凑模式下的字号规格（Word 画布条带） */
+/** 0.8.6：紧凑模式下的字号规格（Word 画布条带）；0.8.8 起同时把字体选择带进来 */
 function fontOf(ctx: BlockContext, spec: WordFontSpec): WordFontSpec {
-  if (!ctx.compact) return spec;
-  const sizePt = Math.round(spec.sizePt * 0.8 * 2) / 2;
-  return { ...spec, sizePt, sizeHalfPt: Math.round(sizePt * 2) };
+  // 0.8.8：字体可选（用户说只有宋体）。标题（字号大且加粗）跟「标题字体」，
+  // 其余跟「正文字体」；西文配对应的拉丁字体，中英混排才不会一跳一跳。
+  const isHead = spec.bold && spec.sizePt >= 14;
+  const face = isHead ? headFontOption(ctx.settings.headFont) : bodyFontOption(ctx.settings.bodyFont);
+  const sizePt = ctx.compact ? Math.round(spec.sizePt * 0.8 * 2) / 2 : spec.sizePt;
+  return {
+    ...spec,
+    eastAsia: face.word,
+    latin: face.latin,
+    sizePt,
+    sizeHalfPt: Math.round(sizePt * 2),
+  };
 }
 
 /** 0.8.6：紧凑模式下的行距（twips） */
@@ -330,10 +340,13 @@ export function renderBlock(
     case 'image': {
       if (!ctx.image || !ctx.imageFrame) return [];
       const size = fitIntoFrame(ctx.image, ctx.imageFrame);
+      const imageWidthCm = (size.widthPx / 96) * 2.54;
+      const narrowImage = imageWidthCm < ctx.contentCm * 0.72;
       return [
         new Paragraph({
-          // 0.6.4：照片左对齐，跟章头、标题、正文共用同一条左边线（画册惯例）
-          alignment: AlignmentType.LEFT,
+          // 0.8.8：竖构图照片按高度吃满时只有半幅宽，左对齐会在右半边留一大片白，
+          // 看着像「图没放进去」。够宽就并左边线（画册惯例），明显偏窄就居中。
+          alignment: narrowImage ? AlignmentType.CENTER : AlignmentType.LEFT,
           keepNext: ctx.sticky && !isTail,
           pageBreakBefore: lead.pageBreakBefore || undefined,
           spacing: { before: WORD_BODY.gapAfterImagePt * 20, after: 0, line: 240 },

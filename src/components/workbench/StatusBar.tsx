@@ -13,6 +13,9 @@ interface StatusBarProps {
   processing: number;
   selected: number;
   progressValue: number;
+  /** 0.8.8：照片列表还没读完。这时不能说「还没有照片」——那是错话，
+   *  而且会和读完之后「有照片」的状态互相打脸（用户看到的就是一闪一闪）。 */
+  pending?: boolean;
 }
 
 export function StatusBar({
@@ -22,6 +25,7 @@ export function StatusBar({
   processing,
   selected,
   progressValue,
+  pending = false,
 }: StatusBarProps) {
   const percent = Math.round(clamp(progressValue, 0, 100));
   const running = processing > 0;
@@ -76,12 +80,14 @@ export function StatusBar({
             aria-valuemax={100}
             aria-label="批量生成进度"
           >
+            {/* 0.8.8：宽度过渡改成 scaleX —— transition-[width] 每帧都触发布局，
+                底部这条 3px 的进度一动，整条状态栏都要重排。 */}
             <span
               className={cn(
-                'block h-full rounded-full bg-ink/70 transition-[width] duration-500 ease-[var(--ease-out)]',
+                'block h-full w-full origin-left rounded-full bg-ink/70 transition-transform duration-500 ease-[var(--ease-out)]',
                 running && 'ps-pulse-soft',
               )}
-              style={{ width: `${percent}%` }}
+              style={{ transform: `scaleX(${clamp(percent, 0, 100) / 100})` }}
             />
           </span>
           <span className="w-7 text-right tabular-nums text-ink-faint" aria-live="polite">
@@ -90,7 +96,7 @@ export function StatusBar({
         </span>
 
         {!active && (
-          <span className="text-ink-faint">{total > 0 ? '全部就绪' : '还没有照片'}</span>
+          <span className="text-ink-faint">{pending ? '读取中…' : total > 0 ? '全部就绪' : '还没有照片'}</span>
         )}
       </div>
     </div>

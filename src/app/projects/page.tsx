@@ -95,6 +95,7 @@ export default function ProjectsPage() {
 
   const [renameTarget, setRenameTarget] = useState<ProjectSummary | null>(null);
   const [renameName, setRenameName] = useState('');
+  const [renaming, setRenaming] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<ProjectSummary | null>(null);
   const [importing, setImporting] = useState(false);
   const importInputRef = useRef<HTMLInputElement>(null);
@@ -134,6 +135,8 @@ export default function ProjectsPage() {
   }, [projects, router]);
 
   const handleCreate = async (): Promise<void> => {
+    // 回车与点击可能在同一帧连发，用创建中的状态挡掉重复提交
+    if (creating) return;
     const trimmed = name.trim();
     if (!trimmed) {
       toast.error('请输入项目名');
@@ -162,11 +165,13 @@ export default function ProjectsPage() {
   };
 
   const handleRename = async (): Promise<void> => {
+    if (renaming) return;
     const trimmed = renameName.trim();
     if (!renameTarget || !trimmed) {
       toast.error('请输入项目名');
       return;
     }
+    setRenaming(true);
     try {
       await ProjectRepository.rename(renameTarget.id, trimmed);
       setRenameTarget(null);
@@ -174,6 +179,8 @@ export default function ProjectsPage() {
       toast.success('已重命名');
     } catch (error) {
       toast.error('重命名失败', { description: (error as Error).message });
+    } finally {
+      setRenaming(false);
     }
   };
 
@@ -274,29 +281,24 @@ export default function ProjectsPage() {
         onChange={(e) => void handleImportFile(e.target.files?.[0] ?? null)}
       />
 
-      {/* Hero */}
+      {/* Hero
+          0.8.8：这里原来是 4 个 ps-enter（0/60/120/180ms）叠在 ps-page-next 里面 ——
+          一层透明位移 + 四个各自带位移的淡入 + 底下列表的 ps-stagger，
+          同一次导航播三套动画，眼睛看到的就是「抖」。路由转场现在只做 opacity，
+          这个 header 跟着页面一起淡进来就够，不再自己动。 */}
       <header className="pt-11 pb-8">
-        <p className="ps-enter ps-cap flex items-center gap-2" style={{ ['--ps-delay' as string]: '0ms' }}>
+        <p className="ps-cap flex items-center gap-2">
           <span className="inline-block h-1.5 w-1.5 rounded-full bg-copper" />
           Photo Story
         </p>
-        <h1
-          className="ps-enter ps-display mt-3.5 text-[30px] text-ink sm:text-[40px]"
-          style={{ ['--ps-delay' as string]: '60ms' }}
-        >
+        <h1 className="ps-display mt-3.5 text-[30px] text-ink sm:text-[40px]">
           把照片，写成一册
         </h1>
-        <p
-          className="ps-enter mt-3.5 max-w-[34rem] text-[13px] leading-[1.75] break-words text-ink-mid"
-          style={{ ['--ps-delay' as string]: '120ms' }}
-        >
+        <p className="mt-3.5 max-w-[34rem] text-[13px] leading-[1.75] break-words text-ink-mid">
           {APP_DESCRIPTION}。挑一组照片交给它，写标题、故事与拍摄手法，最后排成一册 Word。
         </p>
 
-        <div
-          className="ps-enter mt-7 flex flex-wrap items-center gap-2.5"
-          style={{ ['--ps-delay' as string]: '180ms' }}
-        >
+        <div className="mt-7 flex flex-wrap items-center gap-2.5">
           <Dialog open={open} onOpenChange={setOpen}>
             <DialogTrigger asChild>
               <Button size="lg" className="ps-sheen h-10 px-5">
@@ -368,13 +370,23 @@ export default function ProjectsPage() {
         </div>
 
         {projects === null ? (
-          <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+          // 0.8.8：骨架和真卡必须**同一套几何**：
+          // 第一本占两格 + aspect-16/9，其余 aspect-16/10，页脚同高。
+          // 以前骨架一律 aspect-16/10、页脚两行字，换成真卡时整块高度跳一下 = 闪一下。
+          <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3" aria-busy="true">
             {[0, 1, 2].map((i) => (
-              <div key={i} className="overflow-hidden rounded-[14px] border border-line/60">
-                <div className="ps-skeleton aspect-16/10" />
-                <div className="space-y-2 p-4">
-                  <div className="ps-skeleton h-3 w-1/2 rounded" />
-                  <div className="ps-skeleton h-2.5 w-1/3 rounded" />
+              <div
+                key={i}
+                className={cn(
+                  'overflow-hidden rounded-[14px] border border-line/60',
+                  i === 0 && 'sm:col-span-2',
+                )}
+              >
+                <div className={cn('ps-skeleton', i === 0 ? 'aspect-16/9' : 'aspect-16/10')} />
+                <div className="flex items-center gap-2 px-4 py-3">
+                  <div className="ps-skeleton h-5 w-14 rounded-md" />
+                  <div className="ps-skeleton h-3 w-20 rounded" />
+                  <div className="ps-skeleton ml-auto h-3 w-16 rounded" />
                 </div>
               </div>
             ))}
@@ -390,7 +402,6 @@ export default function ProjectsPage() {
               <ProjectCard
                 key={project.id}
                 project={project}
-                index={index}
                 // 0.7.5：第一本占两格、封面更宽 —— 书架不该是等大的九宫格，
                 // 最近在做的这一本应该一眼就能认出来。
                 featured={index === 0}
@@ -444,7 +455,7 @@ export default function ProjectsPage() {
             <Button variant="ghost" onClick={() => setRenameTarget(null)}>
               取消
             </Button>
-            <Button onClick={() => void handleRename()}>确定</Button>
+            <Button onClick={() => void handleRename()} disabled={renaming}>确定</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -507,7 +518,6 @@ export default function ProjectsPage() {
 
 function ProjectCard({
   project,
-  index,
   featured = false,
   onOpen,
   onRename,
@@ -516,7 +526,6 @@ function ProjectCard({
   onDelete,
 }: {
   project: ProjectSummary;
-  index: number;
   featured?: boolean;
   onOpen: () => void;
   onRename: () => void;
@@ -528,10 +537,9 @@ function ProjectCard({
   return (
     <article
       className={cn(
-        'ps-enter group relative overflow-hidden rounded-[14px] border border-line/60 bg-surface transition-[transform,box-shadow,border-color] duration-[380ms] ease-[var(--ease-out)] hover:-translate-y-1 hover:border-ink/15 hover:shadow-[var(--elev-hover)]',
+        'group relative overflow-hidden rounded-[14px] border border-line/60 bg-surface transition-[transform,box-shadow,border-color] duration-[380ms] ease-[var(--ease-out)] hover:-translate-y-1 hover:border-ink/15 hover:shadow-[var(--elev-hover)]',
         featured && 'sm:col-span-2',
       )}
-      style={{ ['--ps-delay' as string]: `${120 + index * 55}ms` }}
     >
       {/* 0.6.4 修：整张卡改成真正的链接。重生成进行中时 React 的 onClick 偶发丢失，
           以前靠 onClick 跳转就会「点项目进不去」；链接由浏览器兜底，点了就一定能进。 */}
@@ -568,18 +576,21 @@ function ProjectCard({
             aria-valuenow={project.successCount}
             aria-label="生成进度"
           >
+            {/* 0.8.8：去掉 transition-[width]。原来的 500ms 过渡会让这条 3px 的进度条
+                逐帧改宽度 → 每帧一次布局，卡片网格跟着重排。
+                现在宽度只在数据变化时写一次（静态宽度不产生逐帧布局），所以直接跳变。 */}
             <span
-              className="h-full bg-copper/90 transition-[width] duration-500"
+              className="h-full bg-copper/90"
               style={{ width: `${(project.successCount / project.photoCount) * 100}%` }}
             />
             <span
-              className="h-full bg-rose-400/80 transition-[width] duration-500"
+              className="h-full bg-rose-400/80"
               style={{ width: `${(project.failedCount / project.photoCount) * 100}%` }}
             />
           </div>
         )}
 
-        <span className="pointer-events-none absolute top-2.5 left-2.5 flex h-6 -translate-y-1 items-center gap-1 rounded-md bg-black/40 px-2 text-[10.5px] text-white opacity-0 backdrop-blur-sm transition-all duration-300 group-hover:translate-y-0 group-hover:opacity-100">
+        <span className="pointer-events-none absolute top-2.5 left-2.5 flex h-6 -translate-y-1 items-center gap-1 rounded-md bg-black/55 px-2 text-[10.5px] text-white opacity-0 transition-all duration-300 group-hover:translate-y-0 group-hover:opacity-100">
           打开
           <ArrowUpRight className="h-3 w-3" />
         </span>
@@ -623,7 +634,7 @@ function ProjectCard({
               variant="ghost"
               size="icon"
               aria-label={`${project.name} 的更多操作`}
-              className="h-7 w-7 rounded-md bg-black/35 text-white opacity-0 backdrop-blur-sm transition-all duration-300 group-hover:opacity-100 hover:bg-black/55"
+              className="h-7 w-7 rounded-md bg-black/55 text-white opacity-0 transition-all duration-300 group-hover:opacity-100 hover:bg-black/55"
             >
               <MoreHorizontal className="h-4 w-4" />
             </Button>

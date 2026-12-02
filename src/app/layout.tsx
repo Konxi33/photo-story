@@ -64,6 +64,48 @@ try{
     if(d.style.getPropertyValue('--motion-scale')!==String(sc)){d.style.setProperty('--motion-scale',String(sc));}
   }
 }catch(e){}
+// 0.8.8：启动页（设置里的「打开就进项目列表」/「回到上次的位置」）。
+// AppShell 是在挂载之后才知道 startPage 的，那时 /home 已经画出来 100–500ms 了 ——
+// 用户看到的是「先闪一下首页，再跳到项目列表」。整页里唯一能在**首帧之前**说话的地方
+// 就是这段内联脚本：命中启动页就先铺一层不透明的纸色遮罩，AppShell 挂载后按 id
+// 认领这层遮罩（ensureVeil 会复用已存在的节点），等目标路由画好再一次性揭开。
+// 挂在 <html> 上而不是 <body>：body 的孩子由 React 水合比对，多塞一个节点会直接水合失败。
+// 注意「/」是服务端 307 到 /home 的，脚本跑到这里时 pathname 已经是 /home ——
+// 所以 /home 也要算。AppShell 在 /home 上同样会按 startPage 跳走，两边条件一致。
+var p0=location.pathname;
+if(p0==='/'||p0==='/index.html'||p0==='/home'||p0==='/home/'){
+  try{
+    var spn=localStorage.getItem('ps:start-page');
+    if(spn==='projects'||spn==='keep'){
+      // 'keep' 没有可用上一条路由时，AppShell 会留在首页 —— 那就一帧都别遮，
+      // 否则遮罩会一直等到 4 秒兜底才退，反而更糟。
+      var wanted=true;
+      if(spn!=='projects'){
+        var last=localStorage.getItem('ps:last-route');
+        wanted=!!last&&last!=='/'&&last!=='/home';
+      }
+      if(wanted){
+        var boot=document.createElement('div');
+        boot.id='ps-page-veil';
+        boot.setAttribute('aria-hidden','true');
+        boot.setAttribute('data-boot','1');
+        // 颜色跟首帧已经是深色还是浅色走：服务端按 cookie 把 data-theme 画在 <html> 上了，
+        // 所以这里读属性比读 localStorage 更准（用户没存过 ps:appearance 时 dark 是 undefined）。
+        var isDark=d.dataset.theme==='dark'||dark===true;
+        boot.style.cssText='position:fixed;inset:0;z-index:80;pointer-events:none;opacity:1;'
+          +'background:'+(isDark?'#0b0b0f':'#f5f3ee')+';';
+        d.appendChild(boot);
+        // 兜底：万一应用没挂起来、或导航被取消，4 秒后自己退场，不能留一块白屏。
+        setTimeout(function(){
+          if(!boot.parentNode)return;
+          boot.style.transition='opacity 180ms ease-out';
+          boot.style.opacity='0';
+          setTimeout(function(){if(boot.parentNode)boot.parentNode.removeChild(boot);},240);
+        },4000);
+      }
+    }
+  }catch(e){}
+}
 }catch(e){}})();`;
 
 type UiState = {

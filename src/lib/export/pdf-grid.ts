@@ -25,7 +25,7 @@ import { formatCamera, formatExifLine } from '@/lib/image/exif';
 import type { ExportSettings, Photo, PhotoAnalysis, Technique } from '@/types/domain';
 
 import { planCanvasPage } from './canvas';
-import { HEAD_FONT_CSS, bodyFontOption } from './bookStyle';
+import { bodyFontOption, headFontOption } from './bookStyle';
 import { blockNeedCm, type ItemPlan } from './layout';
 import { tidyParam } from './params';
 import {
@@ -592,7 +592,7 @@ export function buildGridPhotoPage(params: GridPageParams): string {
     dataUrl,
     analysis: photo.status === 'success' ? photo.analysis : undefined,
     serif: bodyFontOption(settings.bodyFont).css,
-    sans: HEAD_FONT_CSS,
+    sans: headFontOption(settings.headFont).css,
   };
 
   const cellsHtml = plan.cells

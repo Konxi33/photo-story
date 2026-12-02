@@ -25,13 +25,13 @@ import { ROUTES } from '@/config/app';
 import { analyzePhotoLocally } from '@/lib/ai/client';
 import { AssetRepository, PhotoRepository, ProjectRepository } from '@/lib/db';
 import { cn, withTimeout } from '@/lib/utils';
-import type { Photo, PhotoAnalysis, ProjectSummary } from '@/types/domain';
+import type { Photo, PhotoAnalysis, ProjectSummary, TitleStyle } from '@/types/domain';
 
 interface Angle {
   id: string;
   label: string;
   note: string;
-  titleStyle: 'literary' | 'concise' | 'poetic' | 'cinematic' | 'plain' | 'symbol';
+  titleStyle: TitleStyle;
   narrativeStyle: 'essay' | 'documentary' | 'prose-poem' | 'diary' | 'terse';
 }
 
@@ -40,21 +40,21 @@ const ANGLES: Angle[] = [
     id: 'essay',
     label: '文学随笔',
     note: '从一个细节起笔，克制，结尾落回画面',
-    titleStyle: 'literary',
+    titleStyle: 'scene',
     narrativeStyle: 'essay',
   },
   {
     id: 'terse',
     label: '四字硬句',
     note: '标题极短，句子短促，靠并置产生意思',
-    titleStyle: 'concise',
+    titleStyle: 'moment',
     narrativeStyle: 'terse',
   },
   {
     id: 'cinema',
     label: '电影纪实',
     note: '像镜头的名字，只写看到的，不写心里话',
-    titleStyle: 'cinematic',
+    titleStyle: 'state',
     narrativeStyle: 'documentary',
   },
   {

@@ -19,6 +19,13 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
+const {
+  windowStateFile,
+  readWindowState,
+  writeWindowState,
+  fitBoundsToWorkArea,
+} = require('./window-state.cjs');
+
 const HOST = '127.0.0.1';
 // 0.7.1：端口不再写死。老版本固定 3939，一旦 3939 被别的程序（例如开发时的
 // `npm run dev`，或上次异常退出留下的孤儿 server.js）占着，用户就会看到
@@ -136,21 +143,59 @@ function stopServer() {
   }
 }
 
+/** 窗口状态文件放在 userData 下，随用户配置一起保留 */
+function windowStatePath() {
+  return windowStateFile(app.getPath('userData'));
+}
+
+/** 读取上次关闭时的窗口位置/尺寸/最大化状态；无效则返回 null */
+function loadWindowState() {
+  return readWindowState(windowStatePath());
+}
+
+/** 关闭前把窗口状态写盘；最大化时用 normalBounds，才能记住还原后的尺寸 */
+function saveWindowState(win) {
+  if (!win || win.isDestroyed()) return;
+  try {
+    const maximized = win.isMaximized();
+    const bounds = maximized ? win.getNormalBounds() : win.getBounds();
+    writeWindowState(windowStatePath(), { ...bounds, maximized });
+  } catch {
+    // 写失败不影响关闭流程
+  }
+}
+
 function createWindow() {
   // 0.5.2：窗口尺寸按屏幕可用区域收敛。
   // 之前固定 1280×860，在 125%/150% 缩放的笔记本上（可用高度常常只有 800 左右）
   // 窗口比桌面还高，右侧和底部会被桌面直接切掉，用户必须手动拉一下窗口才会重排。
-  const wa = screen.getPrimaryDisplay().workAreaSize;
+  const primaryWa = screen.getPrimaryDisplay().workAreaSize;
   const margin = 32;
-  const width = Math.max(960, Math.min(1280, wa.width - margin));
-  const height = Math.max(640, Math.min(860, wa.height - margin));
+  const fallbackWidth = Math.max(960, Math.min(1280, primaryWa.width - margin));
+  const fallbackHeight = Math.max(640, Math.min(860, primaryWa.height - margin));
 
-  mainWindow = new BrowserWindow({
+  // 0.8.x：恢复上次关闭时的窗口位置 / 尺寸 / 最大化状态
+  const saved = loadWindowState();
+  const savedWa = saved
+    ? screen.getDisplayMatching({
+        x: saved.x,
+        y: saved.y,
+        width: saved.width,
+        height: saved.height,
+      }).workAreaSize
+    : primaryWa;
+  const width = saved
+    ? Math.max(Math.min(960, savedWa.width), Math.min(saved.width, savedWa.width))
+    : fallbackWidth;
+  const height = saved
+    ? Math.max(Math.min(640, savedWa.height), Math.min(saved.height, savedWa.height))
+    : fallbackHeight;
+
+  const windowOptions = {
     width,
     height,
     minWidth: Math.min(1024, width),
     minHeight: Math.min(700, height),
-    center: true,
     useContentSize: false,
     show: false,
     autoHideMenuBar: true,
@@ -169,7 +214,15 @@ function createWindow() {
       nodeIntegration: false,
       sandbox: true,
     },
-  });
+  };
+  if (saved) {
+    windowOptions.x = saved.x;
+    windowOptions.y = saved.y;
+  } else {
+    windowOptions.center = true;
+  }
+
+  mainWindow = new BrowserWindow(windowOptions);
 
   /** 窗口是否完整落在某个显示器的可用区域内 */
   const fitsScreen = () => {
@@ -187,17 +240,8 @@ function createWindow() {
   /** 放不下就缩到可用区域内并居中（用户手动缩放过的正常尺寸不会被改） */
   const ensureInsideScreen = () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
-    if (fitsScreen()) return;
-    const b = mainWindow.getBounds();
-    const { workArea } = screen.getDisplayMatching(b);
-    const w = Math.min(b.width, workArea.width);
-    const h = Math.min(b.height, workArea.height);
-    mainWindow.setBounds({
-      x: Math.floor(workArea.x + (workArea.width - w) / 2),
-      y: Math.floor(workArea.y + (workArea.height - h) / 2),
-      width: w,
-      height: h,
-    });
+    const { workArea } = screen.getDisplayMatching(mainWindow.getBounds());
+    mainWindow.setBounds(fitBoundsToWorkArea(mainWindow.getBounds(), workArea));
   };
 
   // 0.5.3：透明 + 亚克力窗口在部分机器上首帧只画了左上角一块，
@@ -222,6 +266,7 @@ function createWindow() {
     // 隐藏白色菜单栏，但保留菜单（快捷键仍然有效）
     mainWindow?.setMenuBarVisibility(false);
     ensureInsideScreen();
+    if (saved?.maximized) mainWindow?.maximize();
     mainWindow?.show();
     setTimeout(nudgeRepaint, 80);
   });
@@ -304,6 +349,9 @@ function createWindow() {
     }
     return { action: 'allow' };
   });
+
+  // 关闭前记住窗口位置/尺寸/最大化状态，下次启动恢复
+  mainWindow.on('close', () => saveWindowState(mainWindow));
 
   mainWindow.on('closed', () => {
     mainWindow = null;
@@ -409,7 +457,7 @@ let updateCheckCache = null; // { at: number, payload: object }
  * 否则已经装了同版本旧包的人永远得到「已是最新」。
  * 每次重新打包都要改这里，并且 Release 正文里写同值的 <!-- build:20261128b -->。
  */
-const BUILD_STAMP = '20261201a';
+const BUILD_STAMP = '20261202a';
 
 const {
   parseVersionParts,

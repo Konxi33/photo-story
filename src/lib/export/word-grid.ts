@@ -45,7 +45,7 @@ import { layoutOrder } from './layout';
 import { buildRunStyle } from './fonts';
 import { renderFlatBlock } from './flat-blocks';
 import { spacerParagraph } from './paragraphs';
-import { bodyFontOption, HEAD_FONT_WORD } from './bookStyle';
+import { bodyFontOption, headFontOption } from './bookStyle';
 import { figureNumber, pageStyle, tidyReading, type TypeSpec } from './typography';
 
 // 说明：网格页不需要显式分页（见 buildGridPhotoSection 里的注释），
@@ -612,10 +612,18 @@ export function buildCanvasBandsSection(params: CanvasBandsParams): (Paragraph |
     id: PhotoBlockId;
     col: number;
     span: number;
+    row: number;
+    rowSpan: number;
   }
   const cells: Cell[] = items.map((item) => {
     const col = Math.max(0, Math.min(cols - 1, item.col ?? 0));
-    return { id: item.id, col, span: Math.max(1, Math.min(cols - col, item.colSpan ?? 1)) };
+    return {
+      id: item.id,
+      col,
+      span: Math.max(1, Math.min(cols - col, item.colSpan ?? 1)),
+      row: Math.max(0, item.row ?? 0),
+      rowSpan: Math.max(1, item.rowSpan ?? 1),
+    };
   });
   // 通栏 = 几乎占满整幅（12 列里 11 列也算）。8/12 的「正文」不是通栏，
   // 它是左栏里的一块，要和右边的评分/标签并排。
@@ -642,6 +650,12 @@ export function buildCanvasBandsSection(params: CanvasBandsParams): (Paragraph |
     blocks.push({ region: { left, right, leftSpan } });
     run = [];
   };
+
+  // 0.8.8：同一张照片的窄块并成「一个版」——左栏正文/参数/手法，
+  // 右栏评分/标签/氛围/无障碍，两列各自连续往下走。
+  // 之前按画布行切成好几段，左右两边高度不等，段与段之间就留出空洞
+  // （右栏标签后面空一大片）。一个版只有一次「取高」，多余留白在页底。
+  let groupBottom = -1; // 保留变量名，实际不再按行切段（见下）
   for (const cell of cells) {
     if (cell.span >= WIDE_MIN) {
       flush();
@@ -651,6 +665,36 @@ export function buildCanvasBandsSection(params: CanvasBandsParams): (Paragraph |
     }
   }
   flush();
+  void groupBottom;
+
+  // 只有一边有块的段（比如画布右侧只有标签+氛围）并入相邻的对面段，
+  // 免得出现「左栏空白、右栏一小撮」的孤段。
+  for (let i = 0; i < blocks.length; i += 1) {
+    const block = blocks[i];
+    if (!('region' in block)) continue;
+    const onlyLeft = block.region.left.length > 0 && block.region.right.length === 0;
+    const onlyRight = block.region.right.length > 0 && block.region.left.length === 0;
+    if (!onlyLeft && !onlyRight) continue;
+    const prev = blocks[i - 1];
+    const next = blocks[i + 1];
+    const canPrev =
+      prev && 'region' in prev && onlyLeft ? prev.region.right.length > 0 : prev && 'region' in prev && onlyRight ? prev.region.left.length > 0 : false;
+    const canNext =
+      next && 'region' in next && onlyLeft ? next.region.right.length > 0 : next && 'region' in next && onlyRight ? next.region.left.length > 0 : false;
+    if (canPrev && prev && 'region' in prev) {
+      prev.region.left = [...prev.region.left, ...block.region.left];
+      prev.region.right = [...prev.region.right, ...block.region.right];
+      blocks.splice(i, 1);
+      i -= 1;
+      continue;
+    }
+    if (canNext && next && 'region' in next) {
+      next.region.left = [...block.region.left, ...next.region.left];
+      next.region.right = [...block.region.right, ...next.region.right];
+      blocks.splice(i, 1);
+      i -= 1;
+    }
+  }
 
   const regionLeftCm = (region: Region): number => unitCm * region.leftSpan;
   const regionRightCm = (region: Region): number => contentCm - regionLeftCm(region);
@@ -825,6 +869,14 @@ export function buildCanvasBandsSection(params: CanvasBandsParams): (Paragraph |
   // 分页必须放在表格外面：Word 不认表格单元格里的 pageBreakBefore。
   if (params.pageBreakBefore) out.push(new Paragraph({ pageBreakBefore: true, children: [] }));
 
+  // 0.8.8：内容不满一页时，把整块「版」往下推一点，让它在页心里坐得稳。
+  // 全部顶死在页首、底下空一大片，读起来像「排到一半没内容了」；
+  // 画册里这种单张版都是把图版放在光学中心。最多推 2.2cm，绝不多占。
+  const slackCm = contentHeightCm - headingCm - textHeightCm - imageHeightCm;
+  if (slackCm > 2.4) {
+    out.push(spacerParagraph(Math.min(slackCm * 0.4, 2.2)));
+  }
+
   const cellMargin = { top: 0, bottom: 0, left: 0, right: 0 };
   for (const block of kept) {
     if ('wide' in block) {
@@ -925,7 +977,7 @@ export function buildSingleFlowSection(params: SingleFlowParams): (Paragraph | T
   // 屏幕上是什么样，纸上就是什么样。
   const style = pageStyle(settings.pageStyle);
   const bodyFont = bodyFontOption(settings.bodyFont).word;
-  const headFont = HEAD_FONT_WORD;
+  const headFont = headFontOption(settings.headFont).word;
   const inkColor = (spec: TypeSpec): string =>
     spec.color === 'soft'
       ? toDocxColor(WORD_COLORS.midGray)

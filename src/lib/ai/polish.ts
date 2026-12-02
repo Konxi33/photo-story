@@ -145,8 +145,13 @@ function unifyPunctuation(text: string): string {
  * 「无题/编号」交的是「无题 No.04」。这时不能再跑到具标签检查里去把它们换成一句描述，
  * 否则刚拿到的单词标题会被改回「刚拧干的抹布」那种散文句。
  */
+/**
+ * 0.9.0：命名法收成五种后，允许「一个词就交」的是 `scene`（地名、渡口、1978，汉口）
+ * 和 `symbol`（无题 No.04）。旧的「单词」命名法并进 `scene` 了，所以这一条跟着过去。
+ * 注意它只保护**单个词**：带「的」的道具标签（「蓝牌的车」）照样要治。
+ */
 function allowsBareNoun(style?: TitleStyle): boolean {
-  return style === 'concise' || style === 'symbol';
+  return style === 'scene' || style === 'symbol';
 }
 
 export function polishTitle(
@@ -225,9 +230,10 @@ export function polishTitle(
 
   // 0.7.6：道具标签式标题（「蓝牌的车」「副驾驶的玩偶」）就地换掉 ——
   // 这类标题只把画面里一件东西念了名字，既没时辰也没动作，换到任何照片上都成立。
-  // 0.8.1：「单词」「无题/编号」这两种命名法本来就要一个词（「盐」「守夜人」），
+  // 0.8.1：「无题/编号」这种命名法本来就要一个词（「盐」「守夜人」「无题 No.04」），
   // 不能再按道具标签去改，否则刚做出来的单词标题会被换成一句描述。
-  if (!allowsBareNoun(hints.titleStyle) && isPropLabelTitle(title)) {
+  // 0.9.0：豁免只给**单个词**，带「的」的 X 的 Y 结构在 `scene` 下也一样要治。
+  if (!(allowsBareNoun(hints.titleStyle) && !title.includes('的')) && isPropLabelTitle(title)) {
     const derived = hints.story ? deriveSceneTitle(hints.story) : null;
     if (derived && derived !== title) {
       notes.push({ field: 'title', from: title, to: derived, reason: '道具标签式标题，改从正文取局面' });

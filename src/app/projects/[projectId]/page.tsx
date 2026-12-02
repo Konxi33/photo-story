@@ -38,7 +38,12 @@ import {
   ROUTES,
   STORAGE_KEY_APP_SETTINGS,
 } from '@/config/app';
-import { DEFAULT_TITLE_RANGE, clampTitleRange } from '@/config/styles';
+import {
+  DEFAULT_TITLE_RANGE,
+  DEFAULT_TITLE_STYLE,
+  clampTitleRange,
+  normalizeTitleStyle,
+} from '@/config/styles';
 import { analyzePhotoLocally, runBatchAnalysis } from '@/lib/ai';
 import { loadAnalyzeStyle } from '@/lib/ai/analyze-style';
 import { deriveSceneTitle, isPropLabelTitle } from '@/lib/ai/polish';
@@ -61,6 +66,9 @@ import type {
 } from '@/types/domain';
 
 type LoadStatus = 'loading' | 'ready' | 'missing';
+
+/** 0.8.8：缩略图预览的并行批量。8 张一批是「第一次出图够快」和「别一次性压满 IO」的折中。 */
+const PREVIEW_BATCH = 8;
 
 interface GenSettings {
   concurrency: number;
@@ -85,35 +93,6 @@ export default function WorkbenchPage() {
   const [hasKey, setHasKey] = useState(false);
   const [previews, setPreviews] = useState<Record<string, string>>({});
 
-  /**
-   * 0.8.1：从书架点进来时，列表页先盖了一层帷幕（见 lib/page-veil）。
-   * 工作台挂载、首帧画完之后把帷幕抹掉，配合根节点上的 ps-workbench-enter
-   * 就是「镜头推进去、落定」。
-   *
-   * 0.8.5：改成等数据真的就位（status === 'ready'）再揭幕。
-   * 0.8.1 是挂载就揭，底下其实还是空壳，揭完 60ms 内容才长出来 ——
-   * 盖一下、揭一下、再跳一下，看起来就成了「一闪屏就到下一个界面」。
-   */
-  const veilLifted = useRef(false);
-  /**
-   * 0.8.5：工作台的「落定」动画不再在挂载时自己播，而是等帷幕揭开的**同一刻**再播
-   * （veilOut 的 onReveal）。这样「雾散」和「镜头从 1.03 收到 1」是同一段运动；
-   * 之前两边各播各的，帷幕还没散页面就已经settle完了，眼睛看到的就是
-   * 「白屏 → 换成新界面」，也就是用户说的「一闪屏就到下一个界面」。
-   * 默认 false = 不加动画类，页面本身就是可见的（动画没来也不会白屏）。
-   */
-  const [settling, setSettling] = useState(false);
-  useEffect(() => {
-    if (veilLifted.current || status !== 'ready') return;
-    veilLifted.current = true;
-    // 两帧：一帧让照片墙完成布局，一帧让首帧样式生效，然后再揭
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        veilOut(0, () => setSettling(true));
-      });
-    });
-  }, [status]);
-
   const [settingsOpen, setSettingsOpen] = useState(false);
   // 0.7.7：「写法」面板——标题风格/叙事笔法/故事长度，项目里直接改
   const [styleOpen, setStyleOpen] = useState(false);
@@ -130,16 +109,68 @@ export default function WorkbenchPage() {
   const [regenerating, setRegenerating] = useState(false);
   const [regenProgress, setRegenProgress] = useState({ done: 0, total: 0 });
   const [photosPending, setPhotosPending] = useState(false);
+  /** 0.8.8：第一批缩略图还没落地。帷幕要等它 —— 否则揭开的是空格子。 */
+  const [previewsPending, setPreviewsPending] = useState(false);
   const [deleteMode, setDeleteMode] = useState<'selected' | 'all' | null>(null);
   const [preflightOpen, setPreflightOpen] = useState(false);
   const [keyword, setKeyword] = useState('');
   const stopRef = useRef(false);
+  /** 0.8.8：页面是否还挂在树上。批量生成跑起来要几十秒，用户很可能已经走了。 */
+  const mountedRef = useRef(true);
 
+  /**
+   * 0.8.1：从书架点进来时，列表页先盖了一层帷幕（见 lib/page-veil）。
+   * 工作台挂载、首帧画完之后把帷幕抹掉，配合根节点上的 ps-workbench-enter
+   * 就是「镜头推进去、落定」。
+   *
+   * 0.8.5：改成等数据真的就位再揭幕。
+   * 0.8.1 是挂载就揭，底下其实还是空壳，揭完 60ms 内容才长出来 ——
+   * 盖一下、揭一下、再跳一下，看起来就成了「一闪屏就到下一个界面」。
+   *
+   * 0.8.8：条件从「status === 'ready'」收紧成
+   *   status==='ready' && 照片列表已到 && 第一批缩略图已落地（或本来就没有照片）
+   * 因为 status 在 ProjectRepository.get 一返回就是 ready —— 那只是项目这一条记录，
+   * 早于照片列表（20 条）和预览 objectURL。于是：雾散 → 空格子 → 缩略图逐张淡入
+   * → 统计条（photos.length>0 才渲染）和进度条突然出现把内容下推。
+   * 这一串就是用户说的「一闪一闪」。
+   *
+   * 兜底：veilOut 内部还有 SAFETY_MS（不删），真有哪一步卡住，雾也会自己退场。
+   */
+  const veilLifted = useRef(false);
+  /**
+   * 0.8.5：工作台的「落定」动画不再在挂载时自己播，而是等帷幕揭开的**同一刻**再播
+   * （veilOut 的 onReveal）。默认 false = 不加动画类，
+   * 页面本身就是可见的（动画没来也不会白屏）。
+   */
+  const [settling, setSettling] = useState(false);
+  useEffect(() => {
+    if (veilLifted.current) return;
+    // 0.8.8：status 只是「项目这一条记录读到了」；照片和缩略图各有自己的旗子。
+    // previews 那条还要再等等：照片刚 setPhotos 的那一帧，预览 effect 还没来得及
+    // 把 previewsPending 立起来，光看旗子会在这一帧就把帷幕揭开 —— 又回到空格子。
+    // 所以直接要求「已经有第一批缩略图」；真一张都解析不出来，2s 的 SAFETY_MS 兜底。
+    // 「项目不存在」要立刻揭：那块提示本身就是终点，没有内容会再来，
+    // 让它多蒙 2 秒只会像卡死。
+    if (status === 'missing') {
+      veilLifted.current = true;
+      veilOut(0);
+      return;
+    }
+    const previewsReady = photos.length === 0 || Object.keys(previews).length > 0;
+    if (status !== 'ready' || photosPending || previewsPending || !previewsReady) return;
+    veilLifted.current = true;
+    // 两帧：一帧让照片墙完成布局，一帧让首帧样式生效，然后再揭
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        veilOut(0, () => setSettling(true));
+      });
+    });
+  }, [status, photosPending, previewsPending, photos.length, previews]);
   const [genSettings, setGenSettings] = useState<GenSettings>({
     concurrency: DEFAULT_CONCURRENCY,
     timeoutMs: DEFAULT_TIMEOUT_MS,
     maxRetries: DEFAULT_MAX_RETRIES,
-    titleStyle: 'literary',
+    titleStyle: DEFAULT_TITLE_STYLE,
     titleRange: DEFAULT_TITLE_RANGE,
     narrativeStyle: 'essay',
     storyLength: 'medium',
@@ -148,6 +179,21 @@ export default function WorkbenchPage() {
   // 视图偏好：网格 / 照片墙 + 列数，存本地
   const [view, setView] = useState<PhotoView>('grid');
   const [columns, setColumns] = useState<number>(3);
+
+  /**
+   * 0.8.8：离开工作台时掐掉还在跑的批量生成。
+   * 以前用户点了「批量生成」又马上返回书架，那个循环会继续跑到底：
+   * 每张照片都往一个已经不存在的页面 setState，还占着 IndexedDB 和模型额度；
+   * 返回再进来时又叠上第二次读照片，于是「卡卡的」。
+   * stopRef 是 runBatchAnalysis 的 shouldStop 钩子，置 true 后它会在当前这批之后停下。
+   */
+  useEffect(
+    () => () => {
+      mountedRef.current = false;
+      stopRef.current = true;
+    },
+    [],
+  );
 
   useEffect(() => {
     void (async () => {
@@ -183,7 +229,7 @@ export default function WorkbenchPage() {
           concurrency: saved.concurrency,
           timeoutMs: saved.timeoutMs,
           maxRetries: saved.maxRetries,
-          titleStyle: saved.titleStyle ?? 'literary',
+          titleStyle: normalizeTitleStyle(saved.titleStyle),
           titleRange: clampTitleRange(saved.titleRange),
           narrativeStyle: saved.narrativeStyle ?? 'essay',
           storyLength: saved.storyLength ?? 'medium',
@@ -276,16 +322,17 @@ export default function WorkbenchPage() {
             }),
           ]);
           if (cancelled) return;
-          if (loadedPhotos) {
-            setPhotos(loadedPhotos);
-            setPhotosPending(false);
-          }
+          if (loadedPhotos) setPhotos(loadedPhotos);
           // 超时就先空着，界面给「重新读取」按钮，绝不让用户对着骨架屏干等
         } catch (error) {
           if (cancelled) return;
           toast.error('读取照片失败', { description: (error as Error).message });
         } finally {
           if (timer) clearTimeout(timer);
+          // 0.8.8 修：原来 `setPhotosPending(false)` 只在成功分支里调，
+          // 8 秒超时/读失败这两条路走完 pending 永远停在 true ——
+          // 「照片还在读」的横幅和骨架就一直挂着，页面看着像卡死。
+          if (!cancelled) setPhotosPending(false);
         }
       };
       await loadPhotos();
@@ -314,6 +361,13 @@ export default function WorkbenchPage() {
 
   const urlsRef = useRef<Map<string, string>>(new Map());
 
+  /**
+   * 0.8.8：缩略图预览改成**每批 8 张并行**，且每批一到就 setPreviews。
+   *
+   * 以前是一个 for 循环里 `await` 单张，20 张照片 = 20 次串行的 IndexedDB 往返，
+   * 最后才一次性 setPreviews。于是帷幕揭开时格子全是空的，然后缩略图一张一张淡入
+   * —— 用户看到的「一闪一闪」有一半是这个。现在第一批（≤8 张）就位就能揭幕。
+   */
   useEffect(() => {
     let cancelled = false;
 
@@ -327,25 +381,44 @@ export default function WorkbenchPage() {
         }
       }
 
-      const next: Record<string, string> = {};
+      // 已经在手上的（上一轮解析过的）先并进去，避免重新读一遍
+      const known: Record<string, string> = {};
       for (const photo of photos) {
         const cached = urlsRef.current.get(photo.id);
-        if (cached) {
-          next[photo.id] = cached;
-          continue;
-        }
-        try {
-          const asset = await AssetRepository.get(photo.id, 'preview');
-          if (!asset || cancelled) continue;
-          const url = URL.createObjectURL(asset.blob);
-          urlsRef.current.set(photo.id, url);
-          next[photo.id] = url;
-        } catch {
-          // 单张缩略图失败不影响其他卡片
-        }
+        if (cached) known[photo.id] = cached;
+      }
+      if (!cancelled && Object.keys(known).length > 0) {
+        setPreviews((prev) => ({ ...prev, ...known }));
       }
 
-      if (!cancelled) setPreviews(next);
+      const missing = photos.filter((photo) => !urlsRef.current.has(photo.id));
+      // 没有待解析的就不要再挂「预览还在读」的旗子，否则帷幕只能等 2s 兜底
+      if (!cancelled) setPreviewsPending(missing.length > 0);
+
+      for (let i = 0; i < missing.length; i += PREVIEW_BATCH) {
+        const batch = missing.slice(i, i + PREVIEW_BATCH);
+        const urls = await Promise.all(
+          batch.map(async (photo): Promise<[string, string] | null> => {
+            try {
+              const asset = await AssetRepository.get(photo.id, 'preview');
+              if (!asset || cancelled) return null;
+              const url = URL.createObjectURL(asset.blob);
+              urlsRef.current.set(photo.id, url);
+              return [photo.id, url];
+            } catch {
+              // 单张缩略图失败不影响其他卡片
+              return null;
+            }
+          }),
+        );
+        if (cancelled) return;
+        const done: Record<string, string> = {};
+        for (const hit of urls) if (hit) done[hit[0]] = hit[1];
+        // 每批落地就补一次：格子是一批一批亮起来的，不是最后一口气全亮
+        if (Object.keys(done).length > 0) setPreviews((prev) => ({ ...prev, ...done }));
+        // 第一批到了就允许揭幕（哪怕一张都没解析出来，也不能一直盖着）
+        setPreviewsPending(false);
+      }
     })();
 
     return () => {
@@ -585,17 +658,20 @@ export default function WorkbenchPage() {
           pageHint: project ? pageHint(project.exportSettings) : undefined,
         },
         onPhotoStart: (id) => {
+          if (!mountedRef.current) return;
           setPhotos((prev) =>
             prev.map((p) => (p.id === id ? { ...p, status: 'processing', error: undefined } : p)),
           );
         },
         onPhotoSuccess: (id, _result, persisted) => {
+          if (!mountedRef.current) return;
           setPhotos((prev) =>
             prev.map((p) => (p.id === id ? (persisted ?? { ...p, status: 'success' }) : p)),
           );
           setBatchStatus((prev) => ({ ...prev, done: prev.done + 1 }));
         },
         onPhotoError: (id, error, persisted) => {
+          if (!mountedRef.current) return;
           setPhotos((prev) =>
             prev.map((p) => (p.id === id ? (persisted ?? { ...p, status: 'failed', error }) : p)),
           );
@@ -604,6 +680,7 @@ export default function WorkbenchPage() {
         shouldStop: () => stopRef.current,
       });
 
+      if (!mountedRef.current) return;
       setBatchStatus({
         status: 'finished',
         done: summary.succeeded + summary.failed,
@@ -621,6 +698,7 @@ export default function WorkbenchPage() {
         });
       }
     } catch (error) {
+      if (!mountedRef.current) return;
       setBatchStatus({ status: 'idle', done: 0, total: 0 });
       toast.error('批量生成失败', { description: (error as Error).message });
     }
@@ -831,11 +909,13 @@ export default function WorkbenchPage() {
           pageHint: project ? pageHint(project.exportSettings) : undefined,
         },
         onPhotoStart: (id) => {
+          if (!mountedRef.current) return;
           setPhotos((prev) =>
             prev.map((p) => (p.id === id ? { ...p, status: 'processing', error: undefined } : p)),
           );
         },
         onPhotoSuccess: (id, _result, persisted) => {
+          if (!mountedRef.current) return;
           setPhotos((prev) =>
             prev.map((p) => (p.id === id ? (persisted ?? { ...p, status: 'success' }) : p)),
           );
@@ -845,6 +925,7 @@ export default function WorkbenchPage() {
         // 于是那几张在屏幕上永远停在「处理中」，而库里早就是 failed —— 重开软件
         // 才「突然」变成 17 完成 3 失败，用户自然觉得软件在骗他。
         onPhotoError: (id, error, persisted) => {
+          if (!mountedRef.current) return;
           setPhotos((prev) =>
             prev.map((p) => (p.id === id ? (persisted ?? { ...p, status: 'failed', error }) : p)),
           );
@@ -855,16 +936,20 @@ export default function WorkbenchPage() {
 
       // 以数据库为准重新拉一遍：批量过程里界面状态是「乐观更新」，
       // 收尾时对齐真实的库，避免出现「显示 20 全成功、重开变 17/3」。
-      setPhotos(await PhotoRepository.listByProject(projectId).catch(() => photos));
+      const fresh = await PhotoRepository.listByProject(projectId).catch(() => photos);
+      if (!mountedRef.current) return;
+      setPhotos(fresh);
 
       toast.success('重生成完成', {
         description: '成功 ' + summary.succeeded + ' 张 · 失败 ' + summary.failed + ' 张',
       });
     } catch (error) {
-      toast.error('重生成失败', { description: (error as Error).message });
+      if (mountedRef.current) toast.error('重生成失败', { description: (error as Error).message });
     } finally {
-      setRegenerating(false);
-      setRegenProgress({ done: 0, total: 0 });
+      if (mountedRef.current) {
+        setRegenerating(false);
+        setRegenProgress({ done: 0, total: 0 });
+      }
     }
   };
 
@@ -1012,7 +1097,7 @@ export default function WorkbenchPage() {
     : null;
 
   const exportPhotos = photos.filter(
-    (p) => p.selected && (p.status === 'success' || project.exportSettings.includeSkipped),
+    (p) => p.selected && (p.status === 'success' || project.exportSettings?.includeSkipped),
   );
 
   return (
@@ -1054,8 +1139,10 @@ export default function WorkbenchPage() {
             {doneRatio < 100 && (
               <div className="ml-auto flex min-w-[148px] flex-1 items-center gap-2">
                 <div className="h-1 flex-1 overflow-hidden rounded-full bg-line/50">
+                  {/* 0.8.8：transition-[width] 每帧触发一次布局；12 张照片并发时
+                      这条进度条会连着重排整条体征栏。宽度照旧写，过渡去掉。 */}
                   <div
-                    className="h-full rounded-full bg-ink/55 transition-[width] duration-500 ease-out"
+                    className="h-full rounded-full bg-ink/55"
                     style={{ width: `${doneRatio}%` }}
                   />
                 </div>
@@ -1146,6 +1233,7 @@ export default function WorkbenchPage() {
           photos={filteredPhotos}
           filter={filter}
           previews={previews}
+          photosPending={photosPending}
           coverPhotoId={project.coverPhotoId}
           view={view}
           columns={columns}
@@ -1166,6 +1254,7 @@ export default function WorkbenchPage() {
         processing={stats.processing}
         selected={stats.selected}
         progressValue={batchStatus.total > 0 ? (batchStatus.done / batchStatus.total) * 100 : 0}
+        pending={photosPending}
       />
 
       <SettingsDialog

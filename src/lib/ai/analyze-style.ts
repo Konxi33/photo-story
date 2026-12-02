@@ -10,7 +10,7 @@
 // 这里只做一件事：把设置读出来，规整成 AnalyzeStyleOptions，读不到就返回 undefined（用默认）。
 
 import { STORAGE_KEY_APP_SETTINGS } from '@/config/app';
-import { clampTitleRange } from '@/config/styles';
+import { clampTitleRange, normalizeTitleStyle } from '@/config/styles';
 import { KvRepository } from '@/lib/db';
 import type { AnalyzeStyleOptions, AppSettings } from '@/types/domain';
 
@@ -21,7 +21,8 @@ export async function loadAnalyzeStyle(existingTitles?: string[]): Promise<Analy
     const saved = await KvRepository.get<AppSettings>(STORAGE_KEY_APP_SETTINGS);
     if (!saved) return titles.length > 0 ? { existingTitles: titles } : undefined;
     return {
-      titleStyle: saved.titleStyle ?? 'literary',
+      // 老项目里存的是 'literary' / 'plain' 这类旧 id，读出来先归一到五种写法上
+      titleStyle: normalizeTitleStyle(saved.titleStyle),
       titleRange: clampTitleRange(saved.titleRange),
       narrativeStyle: saved.narrativeStyle ?? 'essay',
       storyLength: saved.storyLength ?? 'medium',

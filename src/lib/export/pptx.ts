@@ -1,4 +1,4 @@
-﻿// src/lib/export/pptx.ts
+// src/lib/export/pptx.ts
 'use client';
 
 // 导出 PPT：封面一页 + 每张照片一页。
@@ -15,7 +15,10 @@ import { formatDate } from '@/lib/utils';
 import type { ExportSettings, Photo, Project } from '@/types/domain';
 
 import { paperTintOption } from './bookStyle';
+import { resolveEdition } from './edition';
 import { applyFrame } from './frame';
+import { planSlide } from './slide-plan';
+import { formatCamera, formatExifLine } from '@/lib/image/exif';
 import { encodeImageForDocx, type EncodedImage } from './image-encode';
 import { saveDocument } from './output';
 import {
@@ -103,7 +106,7 @@ export interface ExportPptxParams {
   outputDir?: string;
 }
 
-type PptLayoutId = 'split' | 'stacked' | 'full';
+type PptLayoutId = 'book' | 'split' | 'stacked' | 'full';
 
 /** 画幅：16:9 是 13.333×7.5 英寸，4:3 是 10×7.5 英寸 */
 function slideSize(settings: ExportSettings | undefined): { w: number; h: number; layout: string } {
@@ -112,9 +115,16 @@ function slideSize(settings: ExportSettings | undefined): { w: number; h: number
     : { w: 13.333, h: 7.5, layout: 'LAYOUT_WIDE' };
 }
 
+/**
+ * 0.8.8：默认跟着排版台排（book）。
+ *
+ * 0.8.7 给了三种固定版式，但用户要的是「我在排版台上摆成什么样，导出的 PPT 就是
+ * 什么样」。所以 book 成为默认；split/stacked/full 留作「不想用排版台时」的快捷版式。
+ */
 function pptLayoutOf(settings: ExportSettings | undefined): PptLayoutId {
-  const value = settings?.pptLayout;
-  return value === 'stacked' || value === 'full' ? value : 'split';
+  const value = settings?.pptLayout as string | undefined;
+  if (value === 'split' || value === 'stacked' || value === 'full') return value;
+  return 'book';
 }
 
 const MARGIN = 0.55;
@@ -420,6 +430,31 @@ export async function exportToPptx(
           .join('\n')
       : '';
     const tagLine = a && a.tags.length > 0 ? a.tags.slice(0, 5).map((t) => '#' + t).join(' ') : '';
+    const adviceText = (a?.improve ?? a?.scoreAdvice ?? []).map((s) => s.trim()).filter(Boolean).slice(0, 2).join('\n');
+    const moodText = a?.mood?.trim() ?? '';
+    const altText = a?.alt?.trim() ?? '';
+    const categoryText = a?.tags?.[0]?.trim() || a?.mood?.trim() || '';
+    const exifLine = photo.exif
+      ? [formatCamera(photo.exif), formatExifLine(photo.exif)].filter(Boolean).join('  ·  ')
+      : a?.params
+        ? [a.params.focalLength, a.params.aperture].filter((v) => v && v.trim()).join('  ·  ')
+        : '';
+
+    // 0.8.8：book 版式 —— 位置完全由排版台的画布算出来（见 slide-plan.ts）
+    const edition = resolveEdition(settings, 'ppt');
+    const plan =
+      layoutId === 'book'
+        ? planSlide({
+            photo,
+            index: done + 1,
+            layout: edition.layout,
+            settings: settings ?? ({} as ExportSettings),
+            slide: { w: SLIDE_W, h: SLIDE_H, margin: MARGIN },
+            edition: edition.edition,
+            scale: edition.scale,
+            photoRatio: edition.photoRatio,
+          })
+        : null;
 
     let encoded: EncodedImage | null = null;
     try {
@@ -439,6 +474,8 @@ export async function exportToPptx(
           framed,
           edge,
           framed === asset.blob ? photo.id : photo.id + ':frame',
+          // 只有「满版」版式要按框裁；跟着排版台排的版面是按原比例放进去、在格子里居中，
+          // 裁掉构图反而把用户在排版台上定好的取景毁掉。
           layoutId === 'full' ? fullImgW / fullImgH : undefined,
         );
       }
@@ -449,7 +486,95 @@ export async function exportToPptx(
     const slide = pptx.addSlide();
     slide.background = { color: paper };
 
-    if (layoutId === 'split') {
+    if (layoutId === 'book' && plan) {
+      // ── 跟着排版台排（0.8.8）────────────────────────────────────────
+      // 每块的位置/大小都是画布格子换算来的，跟 PDF 同源（slide-plan.ts），
+      // 所以「排版台上怎么摆，PPT 就怎么排」。文字用真实行数收字号，绝不出框。
+      const contentOf = (id: string): { text: string; label?: string } => {
+        switch (id) {
+          case 'title':
+            return { text: titleText };
+          case 'story':
+            return { text: storyText };
+          case 'params':
+            return { text: paramLine, label: '参数' };
+          case 'exif':
+            return { text: exifLine, label: '机身' };
+          case 'score':
+            return { text: scoreLine, label: '评分' };
+          case 'advice':
+            return { text: adviceText, label: '改进' };
+          case 'technique':
+            return { text: techLines, label: '拍摄手法' };
+          case 'tags':
+            return { text: tagLine, label: '标签' };
+          case 'mood':
+            return { text: moodText, label: '氛围' };
+          case 'alt':
+            return { text: altText, label: '无障碍' };
+          case 'category':
+            return { text: categoryText, label: '类别' };
+          case 'index':
+            return { text: 'No.' + String(done + 1).padStart(2, '0') };
+          default:
+            return { text: '' };
+        }
+      };
+
+      for (const box of plan.boxes) {
+        if (box.id === 'image') {
+          if (encoded) {
+            slide.addImage({
+              data: 'image/jpeg;base64,' + bytesToBase64(encoded.data),
+              x: box.x,
+              y: box.y,
+              w: box.w,
+              h: box.h,
+            });
+          }
+          continue;
+        }
+
+        const { text, label } = contentOf(box.id);
+        if (!text) continue;
+        const isTitle = box.id === 'title';
+        const boxW = Math.max(0.5, box.w - 0.06);
+        // 矮格（一行高）把标签与内容压在同一行，省掉标签行
+        const inline = box.h < 0.42 || box.inline === true || !label;
+        const labelH = inline ? 0 : 0.17;
+        const room = Math.max(0.16, box.h - labelH - 0.02);
+        const baseSize = isTitle ? Math.min(box.fontPt, 30) : Math.min(box.fontPt, 11);
+        const fitted = fitBlock(text, baseSize, boxW, room, 6.5, isTitle ? 1.14 : 1.24);
+        if (!fitted.text) continue;
+
+        if (!inline && label) {
+          slide.addText(label, {
+            x: box.x,
+            y: box.y,
+            w: boxW,
+            h: labelH,
+            fontSize: 7.4,
+            color: ink.soft,
+            fontFace: '宋体',
+            charSpacing: 0.6,
+            valign: 'top',
+          });
+        }
+
+        slide.addText(inline && label ? label + '　' + fitted.text : fitted.text, {
+          x: box.x,
+          y: box.y + labelH,
+          w: boxW,
+          h: room,
+          fontSize: fitted.size,
+          bold: isTitle,
+          color: isTitle ? ink.strong : box.id === 'story' ? ink.body : ink.soft,
+          fontFace: '宋体',
+          valign: 'top',
+          lineSpacingMultiple: isTitle ? 1.14 : 1.24,
+        });
+      }
+    } else if (layoutId === 'split') {
       // ── 图左文右（讲解稿）──────────────────────────────────────────
       // 右侧一栏从上往下：标题 → 参数 → 分隔线 → 正文；评分与标签贴页底。
       // 每块的高度都先用 text-measure 真量过，再决定字号/是否收省略号，绝不压到下一块上。

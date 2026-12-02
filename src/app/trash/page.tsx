@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { RotateCcw, Trash2, Undo2 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -37,6 +37,9 @@ export default function TrashPage() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  // 缩略图 blob URL 用 ref 记着，在普通循环里 revoke（setState updater 里 revoke
+  // 在卸载时根本不会执行，StrictMode 下还会执行两次）。
+  const urlsRef = useRef<string[]>([]);
 
   const load = useCallback(async (): Promise<void> => {
     setLoading(true);
@@ -57,10 +60,11 @@ export default function TrashPage() {
         }
         next.push({ photo, projectName: names.get(photo.projectId) ?? '已删除的项目', url });
       }
-      setRows((prev) => {
-        prev.forEach((row) => row.url && URL.revokeObjectURL(row.url));
-        return next;
-      });
+      for (const url of urlsRef.current) URL.revokeObjectURL(url);
+      urlsRef.current = next
+        .map((row) => row.url)
+        .filter((url): url is string => typeof url === 'string');
+      setRows(next);
     } catch (error) {
       toast.error('读取回收站失败', { description: (error as Error).message });
     } finally {
@@ -71,10 +75,8 @@ export default function TrashPage() {
   useEffect(() => {
     void load();
     return () => {
-      setRows((prev) => {
-        prev.forEach((row) => row.url && URL.revokeObjectURL(row.url));
-        return [];
-      });
+      for (const url of urlsRef.current) URL.revokeObjectURL(url);
+      urlsRef.current = [];
     };
   }, [load]);
 

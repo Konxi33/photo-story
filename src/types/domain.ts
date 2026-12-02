@@ -12,19 +12,20 @@ export type ImageQuality = 'standard' | 'high' | 'ultra';
 export type LayoutMode = 'compact' | 'loose';
 export type AssetVariant = 'original' | 'preview' | 'ai' | 'doc';
 
-/** 标题命名法（0.8.1 换成国际摄影赛事与画册里真实存在的六种命名法） */
+/**
+ * 标题命名法（0.9.0 从十种收成五种）。
+ *
+ * 用户的原话是「可以选择的标题生成手法太多了，我感觉都很死，直接浓缩精简一些」——
+ * 十种里有一半（单词 / 引语 / 专名 / 尺度）落到模型手里都会滑成「四到十个字的描述短语」，
+ * 选哪种都一样。现在只留五种**句法形状互不重叠**的写法：地名加时刻、处境、关系、临界点、无题编号。
+ * 旧 id 的迁移映射在 src/config/styles.ts 的 normalizeTitleStyle 里。
+ */
 export type TitleStyle =
-  | 'literary' // 引语（借半句诗、谚语、招牌字、外语短语）
-  | 'concise' // 单词（一个实体或身份，像画册目录）
-  | 'poetic' // 并置（两样东西并排，关系不点破）
-  | 'cinematic' // 专名（人名/地名/方言词，或「系列—副题」）
-  | 'plain' // 地名与时刻（地点 + 时间刻度，像档案记录）
-  | 'symbol' // 无题 / 编号（无题 No.07、习作 12）
-  // 0.8.6：从国际影赛获奖标题里提炼的四种「作品名」写法
-  | 'moment' // 动作的临界点（脚刚离地、车刚停住）
-  | 'state' // 处境（一个人/一群人的存在状态，不是画面清单）
-  | 'relation' // 关系/对立（两件事之间的张力，标题点破关系）
-  | 'scale'; // 尺度翻转（把微观叫成宇宙，把城市叫成一块石头）
+  | 'scene' // 地点与时刻（「青石桥，清晨五点」「1978，汉口」）—— 默认
+  | 'state' // 处境（「绝望」「日间沉睡者」「最后一班」）
+  | 'relation' // 关系与对立，两物并置（「乳汁与肌肉」「看与被看」）
+  | 'moment' // 动作的临界点，短动宾（「离开栖息处」「最后一盏熄灭」）
+  | 'symbol'; // 无题·编号（「无题 No.07」）
 
 /** 叙事风格 */
 export type NarrativeStyle =
@@ -268,7 +269,12 @@ export interface ExportSettings {
    */
   useCanvas?: boolean;
   /** 0.6.3：正文字体（宋体/楷体/仿宋/黑体），PDF 与 Word 共用同一个定义 */
-  bodyFont?: 'song' | 'hei' | 'kai' | 'fang';
+  bodyFont?: 'song' | 'hei' | 'kai' | 'fang' | 'deng' | 'zhongsong' | 'simhei' | 'yuanyuan';
+  /**
+   * 0.8.8：标题字体（书名/章名/照片标题）。不填跟微软雅黑（画册最常见的层级对比：
+   * 标题无衬线、正文衬线）。选「和正文一样」就是把 headFont 设成同一个值。
+   */
+  headFont?: 'song' | 'hei' | 'kai' | 'fang' | 'deng' | 'zhongsong' | 'simhei' | 'yuanyuan';
   /** 0.6.3：纸面底色（纯白/米白/浅灰/墨黑） */
   paper?: 'white' | 'ivory' | 'gray' | 'night';
   /** 0.6.3：卷首语标题（默认「写在前面」） */
@@ -299,9 +305,17 @@ export interface ExportSettings {
    *   stacked —— 图占上半、文字带在下（竖构图照片不被裁）
    *   full    —— 整页大图，标题与一行说明压在左下（放映用，像画册跨页）
    */
-  pptLayout?: 'split' | 'stacked' | 'full';
+  /** 0.8.8：'book' = 跟着排版台 · PPT 摆的版面前排；其余三条是固定快捷版式 */
+  pptLayout?: 'book' | 'split' | 'stacked' | 'full';
   /** 0.8.7：PPT 画幅。wide = 16:9（默认），standard = 4:3（老投影仪/打印讲义） */
   pptAspect?: 'wide' | 'standard';
+  /**
+   * 0.8.8：每种导出格式各存一份「书的版面」（版式气质 + 积木画布 + 封面 + 总览页）。
+   * PDF / Word 是 A4 竖版 12×24 网格；PPT 是 16:9 横版 16×9 网格，所以必须分开存 ——
+   * 这正是「给 Word 和 PPT 各做一个排版台」的意思。
+   * 不填时由 `resolveEdition(settings, format)` 从老设置推一份，老项目升级后版面不变。
+   */
+  editions?: Partial<Record<'pdf' | 'word' | 'ppt', import('@/lib/export/edition').BookEdition>>;
 }
 
 /** 相框样式 */

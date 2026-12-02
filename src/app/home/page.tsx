@@ -87,50 +87,68 @@ export default function HomePage() {
     void (async () => {
       try {
         const projects: ProjectSummary[] = await withTimeout(ProjectRepository.list(), 5000, []);
+        if (cancelled) return;
         const picked = projects.slice(0, MAX_CARDS);
-        const built: Card[] = [];
 
-        for (const project of picked) {
-          const photos: Photo[] = await withTimeout(
-            PhotoRepository.listByProject(project.id),
-            4000,
-            [],
-          );
-          const scored = photos
-            .map((p) => p.analysis?.score?.overall)
-            .filter((v): v is number => typeof v === 'number');
-          const average =
-            scored.length > 0
-              ? Math.round((scored.reduce((a, b) => a + b, 0) / scored.length) * 10) / 10
-              : null;
+        const base = (project: ProjectSummary): Omit<Card, 'scored' | 'selected' | 'average' | 'coverUrl'> => ({
+          id: project.id,
+          name: project.name,
+          photoCount: project.photoCount,
+          updatedAt: project.updatedAt ?? project.createdAt ?? 0,
+        });
 
-          let coverUrl: string | null = null;
-          const cover = project.coverPhotoId ?? photos[0]?.id;
-          if (cover) {
+        // 0.8.8 第一段：项目列表一到就把卡片画出来，封面先空着。
+        // 以前是 8 个项目**串行**等照片列表 + 封面（一个 await 接一个），
+        // 最后一个封面解析完才 setCards —— 4 个骨架一直挂到那时，
+        // 然后「骨架 → 整块内容」一次换掉。用户看到的就是一顿一顿地闪。
+        setCards(picked.map((p) => ({ ...base(p), scored: 0, selected: 0, average: null, coverUrl: null })));
+
+        // 第二段：并行补齐每个项目的评分统计与封面，哪张好了就补哪张。
+        // 每个项目自己 try 住：一张封面读失败不能把整个书架打回空态。
+        await Promise.all(
+          picked.map(async (project) => {
             try {
-              const asset = await AssetRepository.get(cover, 'preview');
-              if (asset) {
-                coverUrl = URL.createObjectURL(asset.blob);
-                urls.push(coverUrl);
+              const photos: Photo[] = await withTimeout(
+                PhotoRepository.listByProject(project.id),
+                4000,
+                [],
+              );
+              if (cancelled) return;
+              const scored = photos
+                .map((p) => p.analysis?.score?.overall)
+                .filter((v): v is number => typeof v === 'number');
+              const average =
+                scored.length > 0
+                  ? Math.round((scored.reduce((a, b) => a + b, 0) / scored.length) * 10) / 10
+                  : null;
+              const patch = {
+                scored: scored.length,
+                selected: photos.filter((p) => p.selected).length,
+                average,
+              };
+
+              let coverUrl: string | null = null;
+              const cover = project.coverPhotoId ?? photos[0]?.id;
+              if (cover) {
+                try {
+                  const asset = await AssetRepository.get(cover, 'preview');
+                  if (asset) {
+                    coverUrl = URL.createObjectURL(asset.blob);
+                    urls.push(coverUrl);
+                  }
+                } catch {
+                  coverUrl = null;
+                }
               }
+              if (cancelled) return;
+              setCards((prev) =>
+                prev ? prev.map((c) => (c.id === project.id ? { ...c, ...patch, coverUrl } : c)) : prev,
+              );
             } catch {
-              coverUrl = null;
+              /* 单个项目读失败就保留它的第一段卡片，不打断其他项目 */
             }
-          }
-
-          built.push({
-            id: project.id,
-            name: project.name,
-            photoCount: project.photoCount,
-            scored: scored.length,
-            selected: photos.filter((p) => p.selected).length,
-            average,
-            coverUrl,
-            updatedAt: project.updatedAt ?? project.createdAt ?? 0,
-          });
-        }
-
-        if (!cancelled) setCards(built);
+          }),
+        );
       } catch {
         if (!cancelled) setCards([]);
       }
@@ -171,7 +189,9 @@ export default function HomePage() {
 
         <div className="relative mx-auto w-full max-w-[1180px] px-6 pt-9 pb-16 md:px-10">
           {/* ── 页眉：字标 + 导航 ───────────────────────────────── */}
-          <header className="ps-enter flex items-center gap-3" style={{ '--ps-delay': '0ms' } as CSSProperties}>
+          {/* 0.8.8：页眉不再挂 ps-enter —— 它和页面级转场（opacity+8px）是两套，
+              同一块内容被推两次，最先看到的页眉重复入场最容易读成卡顿。 */}
+          <header className="flex items-center gap-3">
             <span className="flex h-8 w-8 items-center justify-center rounded-[10px] bg-ink text-[11px] font-semibold text-paper">
               照
             </span>
@@ -245,9 +265,19 @@ export default function HomePage() {
             </div>
 
             {cards === null ? (
-              <ul className="grid grid-cols-2 gap-3 md:grid-cols-4">
+              // 0.8.8：骨架直接复用真卡的结构（16/10 封面 + 两行页脚），
+              // 以前是一条 h-[150px] 的灰块，真卡比它高一截 —— 换的一瞬间整排往下跳。
+              <ul className="grid grid-cols-2 gap-3 md:grid-cols-4" aria-busy="true">
                 {Array.from({ length: 4 }).map((_, i) => (
-                  <li key={i} className="ps-skeleton h-[150px] rounded-[14px]" />
+                  <li key={i} className="ps-card block overflow-hidden">
+                    <span className="relative block aspect-[16/10] overflow-hidden bg-surface-3">
+                      <span className="ps-skeleton absolute inset-0 block" />
+                    </span>
+                    <span className="block px-3.5 pt-2.5 pb-3">
+                      <span className="ps-skeleton block h-3.5 w-2/3 rounded" />
+                      <span className="ps-skeleton mt-1.5 block h-2.5 w-1/2 rounded" />
+                    </span>
+                  </li>
                 ))}
               </ul>
             ) : cards.length === 0 ? (
@@ -331,7 +361,19 @@ export default function HomePage() {
 
 function ResumeCard({ card, loading }: { card: Card | null; loading: boolean }) {
   if (loading) {
-    return <div className="ps-skeleton h-[188px] rounded-[18px]" />;
+    // 0.8.8：骨架和真卡同一个盒子（ps-card + min-h-[188px] + p-5），避免换的时候高度跳。
+    return (
+      <div
+        aria-busy="true"
+        className="ps-card flex min-h-[188px] flex-col justify-between bg-[var(--color-surface)] p-5"
+      >
+        <div className="ps-skeleton h-3 w-24 rounded" />
+        <div>
+          <div className="ps-skeleton h-6 w-2/3 rounded" />
+          <div className="ps-skeleton mt-2 h-3 w-1/3 rounded" />
+        </div>
+      </div>
+    );
   }
   if (!card) {
     return (

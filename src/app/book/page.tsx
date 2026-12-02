@@ -62,6 +62,7 @@ import {
   writeBook,
   type BookChapter,
 } from '@/lib/book/store';
+import { createDebouncedSaver, type DebouncedSaver } from '@/lib/debounced-save';
 import { AssetRepository, PhotoRepository, ProjectRepository } from '@/lib/db';
 import { cn, withTimeout } from '@/lib/utils';
 import type { Photo, ProjectSummary } from '@/types/domain';
@@ -76,8 +77,33 @@ export default function BookPage() {
   const [saving, setSaving] = useState(false);
   const [activeId, setActiveId] = useState<string | null>(null);
   const urlsRef = useRef<Record<string, string>>({});
-  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const loadedFor = useRef<string>('');
+  // 防抖保存：待写内容放在控制器里，卸载/切换项目/关窗前同步冲刷（flush），
+  // 避免改完章节备注 450ms 内点返回丢改动。
+  const saverRef = useRef<DebouncedSaver<{ projectId: string; chapters: BookChapter[] }> | null>(
+    null,
+  );
+
+  if (!saverRef.current) {
+    saverRef.current = createDebouncedSaver({
+      delayMs: 450,
+      save: async (job) => {
+        await writeBook({
+          projectId: job.projectId,
+          chapters: job.chapters,
+          updatedAt: Date.now(),
+        });
+      },
+      onPendingChange: setSaving,
+      onError: () => {
+        toast.error('保存失败', { description: '本地存储写入异常，改动可能丢失' });
+      },
+    });
+  }
+
+  const flushPending = useCallback((): void => {
+    saverRef.current?.flush();
+  }, []);
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
 
@@ -135,32 +161,26 @@ export default function BookPage() {
 
     return () => {
       cancelled = true;
+      // 切换项目时把上一个项目尚未落盘的章节写掉
+      flushPending();
     };
-  }, [projectId]);
+  }, [projectId, flushPending]);
 
   useEffect(() => {
+    const onBeforeUnload = (): void => flushPending();
+    window.addEventListener('beforeunload', onBeforeUnload);
     return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      flushPending();
       for (const url of Object.values(urlsRef.current)) URL.revokeObjectURL(url);
     };
-  }, []);
+  }, [flushPending]);
 
   // 自动保存（防抖），只在这个项目的数据真的加载完之后才写
   const persist = useCallback(
     (next: BookChapter[]) => {
       if (!projectId || loadedFor.current !== projectId) return;
-      if (saveTimer.current) clearTimeout(saveTimer.current);
-      setSaving(true);
-      saveTimer.current = setTimeout(() => {
-        void (async () => {
-          try {
-            await writeBook({ projectId, chapters: next, updatedAt: Date.now() });
-          } catch {
-            toast.error('保存失败', { description: '本地存储写入异常，改动可能丢失' });
-          } finally {
-            setSaving(false);
-          }
-        })();
-      }, 450);
+      saverRef.current?.schedule({ projectId, chapters: next });
     },
     [projectId],
   );

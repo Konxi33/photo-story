@@ -56,7 +56,7 @@ const PRESETS: { id: string; label: string; hint: string; value: WritingSettings
     label: '像图注',
     hint: '短、克制、只写画面里有的',
     value: {
-      titleStyle: 'plain',
+      titleStyle: 'scene',
       titleRange: { min: 2, max: 8 },
       narrativeStyle: 'terse',
       storyLength: 'short',
@@ -67,7 +67,7 @@ const PRESETS: { id: string; label: string; hint: string; value: WritingSettings
     label: '像随笔',
     hint: '有画面也有语气，中等长度',
     value: {
-      titleStyle: 'literary',
+      titleStyle: 'state',
       titleRange: { min: 2, max: 10 },
       narrativeStyle: 'essay',
       storyLength: 'medium',
@@ -78,7 +78,7 @@ const PRESETS: { id: string; label: string; hint: string; value: WritingSettings
     label: '像纪实',
     hint: '冷静、按时间线铺开',
     value: {
-      titleStyle: 'cinematic',
+      titleStyle: 'moment',
       titleRange: { min: 2, max: 8 },
       narrativeStyle: 'documentary',
       storyLength: 'long',

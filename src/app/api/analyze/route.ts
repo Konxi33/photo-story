@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { PHOTO_ERROR_LABELS, PHOTO_ERROR_RETRYABLE } from '@/config/app';
 import { PROMPT_VERSION } from '@/config/prompts';
 import { SCORE_PROMPT_VERSION } from '@/config/scorePrompt';
+import { normalizeTitleStyle } from '@/config/styles';
 import { AiServiceError, analyzeImage, readAiConfig } from '@/lib/ai/server';
 import { parsePhotoAnalysis, parsePhotoScore } from '@/lib/ai/schema';
 import type { AnalyzeErrorResponse, AnalyzeResponse, PhotoErrorCode } from '@/types/domain';
@@ -24,9 +25,26 @@ const AnalyzeRequestSchema = z
     judge: z.enum(['editor', 'curator', 'tech']).optional(),
     style: z
       .object({
+        // 0.9.0：十种命名法收成五种（必须与 src/config/styles.ts 的 TITLE_STYLES 一致）。
+        // 旧客户端/旧项目还会发 'literary'、'plain' 这类 id，所以这里**认**它们、
+        // 在入口处就用 normalizeTitleStyle 归并成新写法 —— 既不会 400，也不会让旧 id
+        // 一路漏到提示词里变成「不认识的命名法」。
         titleStyle: z
-          .enum(['literary', 'concise', 'poetic', 'cinematic', 'plain', 'symbol', 'moment', 'state', 'relation', 'scale'])
-          .optional(),
+          .enum([
+            'scene',
+            'state',
+            'relation',
+            'moment',
+            'symbol',
+            'literary',
+            'plain',
+            'poetic',
+            'cinematic',
+            'concise',
+            'scale',
+          ])
+          .optional()
+          .transform((value) => (value === undefined ? undefined : normalizeTitleStyle(value))),
         narrativeStyle: z
           .enum(['essay', 'documentary', 'prose-poem', 'diary', 'terse'])
           .optional(),

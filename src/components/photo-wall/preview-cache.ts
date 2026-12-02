@@ -25,16 +25,25 @@ const MAX_LIVE = 640;
 
 /** photoId -> objectURL，插入顺序即 LRU 顺序（队首最旧） */
 const live = new Map<string, string>();
-const inflight = new Map<string, Promise<string | null>>();
-const queue: (() => void)[] = [];
+
+interface InflightEntry {
+  promise: Promise<string | null>;
+  settle: (url: string | null) => void;
+  generation: number;
+}
+
+const inflight = new Map<string, InflightEntry>();
+const queue: { run: () => void; cancel: () => void }[] = [];
 let running = 0;
+/** 每次 clear 自增；旧批次的任务回来时不再写缓存 */
+let generation = 0;
 
 function drain(): void {
   while (running < MAX_CONCURRENT) {
     const job = queue.shift();
     if (!job) return;
     running += 1;
-    job();
+    job.run();
   }
 }
 
@@ -68,39 +77,59 @@ export function loadPreview(photoId: string): Promise<string | null> {
   if (hit) return Promise.resolve(hit);
 
   const pending = inflight.get(photoId);
-  if (pending) return pending;
+  if (pending) return pending.promise;
 
-  const task = new Promise<string | null>((resolve) => {
-    queue.push(() => {
+  let settle!: (url: string | null) => void;
+  const promise = new Promise<string | null>((resolve) => {
+    settle = resolve;
+  });
+  const gen = generation;
+  const entry: InflightEntry = { promise, settle, generation: gen };
+  inflight.set(photoId, entry);
+
+  queue.push({
+    cancel: () => settle(null),
+    run: () => {
       void (async () => {
         let url: string | null = null;
         try {
-          const asset = await AssetRepository.get(photoId, 'preview');
-          if (asset) url = URL.createObjectURL(asset.blob);
+          // clear 之后旧批次直接丢弃，别再写回缓存
+          if (gen === generation) {
+            const asset = await AssetRepository.get(photoId, 'preview');
+            if (asset) url = URL.createObjectURL(asset.blob);
+          }
         } catch {
           url = null;
         }
-        if (url) {
+        if (gen === generation && url) {
           live.set(photoId, url);
           evict();
+        } else if (url) {
+          URL.revokeObjectURL(url);
         }
-        inflight.delete(photoId);
+        // 只有还属于这一条任务时才删去重记录，避免误删 clear 后新建的任务
+        if (inflight.get(photoId) === entry) inflight.delete(photoId);
         release();
-        resolve(url);
+        settle(url);
       })();
-    });
-    drain();
+    },
   });
+  drain();
 
-  inflight.set(photoId, task);
-  return task;
+  return promise;
 }
 
 /** 离开照片库时清空，别把几十 MB 的 URL 留在内存里 */
 export function clearPreviewCache(): void {
+  generation += 1;
   for (const url of live.values()) URL.revokeObjectURL(url);
   live.clear();
-  queue.length = 0;
+
+  // 队列里没跑的任务和正在跑的任务都要 settle，否则 await loadPreview 永远挂着
+  const dropped = queue.splice(0, queue.length);
+  for (const job of dropped) job.cancel();
+  for (const entry of inflight.values()) entry.settle(null);
+  inflight.clear();
 }
 
 /** 调试用：当前缓存规模 */

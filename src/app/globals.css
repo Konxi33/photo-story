@@ -459,17 +459,18 @@
 
 /* ============================== 动效原语 ============================== */
 
-/* --ps-delay 让任意元素加入统一的错峰入场队列 */
+/* --ps-delay 让任意元素加入统一的错峰入场队列
+   0.8.8：去掉 from 里的 filter: blur(3px)。每帧对整块内容做一次高斯模糊，
+   在软件合成/集成显卡上就是 20ms 一帧；而且和下面的 ps-stagger、父层的转场叠在一起，
+   同一块内容被「模糊→清晰」三次 —— 用户说的「发糊再清晰」有一半来自它。 */
 @keyframes ps-enter {
   from {
     opacity: 0;
     transform: translateY(10px) scale(0.994);
-    filter: blur(3px);
   }
   to {
     opacity: 1;
     transform: translateY(0) scale(1);
-    filter: blur(0);
   }
 }
 
@@ -526,21 +527,20 @@
    注意：这里**不能**写 translate(-50%,-50%)。Tailwind v4 的 translate-x/y-[-50%]
    生成的是独立 CSS `translate` 属性，而关键帧动的是 `transform`，两者会叠加 →
    弹窗被再上移半个高度、顶部跑到屏幕外（0.5.4 修的严重 bug）。 */
+/* 0.8.8：弹窗不再做 filter: blur 的「毛玻璃对焦」—— 它会让整个浮层每帧重绘一次，
+   在列表/工作台后面还有一层内容时特别明显。scale + opacity 已经足够表达「弹出来」。 */
 @keyframes ps-dialog-in {
   0% {
     opacity: 0;
     transform: scale(0.955) translateY(10px);
-    filter: blur(4px);
   }
   62% {
     opacity: 1;
     transform: scale(1.008) translateY(0);
-    filter: blur(0);
   }
   100% {
     opacity: 1;
     transform: scale(1) translateY(0);
-    filter: blur(0);
   }
 }
 
@@ -548,12 +548,10 @@
   0% {
     opacity: 1;
     transform: scale(1);
-    filter: blur(0);
   }
   100% {
     opacity: 0;
     transform: scale(0.975) translateY(4px);
-    filter: blur(2px);
   }
 }
 
@@ -601,17 +599,14 @@
   0% {
     opacity: 0;
     transform: scale(0.96) translateY(-10px);
-    filter: blur(4px);
   }
   62% {
     opacity: 1;
     transform: scale(1.006) translateY(0);
-    filter: blur(0);
   }
   100% {
     opacity: 1;
     transform: scale(1) translateY(0);
-    filter: blur(0);
   }
 }
 
@@ -861,57 +856,15 @@ html[data-motion='drift'] .ps-drift-slow {
   animation: ps-slide-right 420ms var(--ease-out) backwards;
 }
 
-/* 一级菜单切换：按方向做**真的三维推拉**（0.8.0 重做）
-   老版本用的是 `filter: blur(8px) → 0`，那是每帧重新做一次全页高斯模糊，
-   一张 1400×900 的页面在软件合成下要 20ms+，转场必然掉帧（用户说的「不丝滑」）。
-   现在改成只在合成器里发生的 3D 变换：
-     · perspective + rotateY 让旧页「退到侧面」，新页从另一侧转回正面
-     · translateZ 制造前后景深，替代原来的「模糊＝远」的直觉
-   全部是 transform + opacity，不碰 layout / paint / filter。 */
-@keyframes ps-page-next {
-  0% {
-    opacity: 0;
-    transform: perspective(1600px) translate3d(26px, 0, -46px) rotateY(-5.5deg) scale(0.995);
-  }
-  60% {
-    opacity: 1;
-    transform: perspective(1600px) translate3d(3px, 0, -6px) rotateY(-0.8deg) scale(1);
-  }
-  100% {
-    opacity: 1;
-    transform: perspective(1600px) translate3d(0, 0, 0) rotateY(0deg) scale(1);
-  }
-}
-
-@keyframes ps-page-prev {
-  0% {
-    opacity: 0;
-    transform: perspective(1600px) translate3d(-26px, 0, -46px) rotateY(5.5deg) scale(0.995);
-  }
-  60% {
-    opacity: 1;
-    transform: perspective(1600px) translate3d(-3px, 0, -6px) rotateY(0.8deg) scale(1);
-  }
-  100% {
-    opacity: 1;
-    transform: perspective(1600px) translate3d(0, 0, 0) rotateY(0deg) scale(1);
-  }
-}
-
-/* 转场动画的 fill-mode 必须是 backwards，不能是 both：
-   both 会把 100% 关键帧的 `transform` 永久留在元素上，而**任何非 none 的
-   transform 都会让该元素成为 position:fixed 后代的包含块**。照片库按日期分组
-   时页面高 5800px，于是预览浮层按 5800px 去居中 → 跑到屏幕外（0.5.5 的 bug）。 */
-@utility ps-page-next {
-  animation: ps-page-next 380ms var(--ease-out) backwards;
-  transform-origin: 50% 42%;
-  will-change: transform, opacity;
-}
-@utility ps-page-prev {
-  animation: ps-page-prev 380ms var(--ease-out) backwards;
-  transform-origin: 50% 42%;
-  will-change: transform, opacity;
-}
+/* 一级菜单切换（0.8.8 第三版）
+   0.8.0 是 `filter: blur(8px) → 0`（每帧全页高斯模糊，20ms+/帧，不可用）；
+   0.8.2 换成 perspective(1600px) + translate3d + rotateY(-5.5deg) 380ms。
+   后者确实只用合成器属性，但它作用在**整页**上：文字在 3D 层里被重新栅格化，
+   边缘发虚、滚动时像在水里游（用户原话「发糊、游泳感」）。
+   现在这一版：只做 8px 位移 + opacity，240ms，而且**不写死在 CSS 类上**——
+   由 app-shell 用 WAAPI 播，播完把 will-change 摘掉（常驻 will-change 会让
+   整页永远留在自己的合成层里，滚动的每一帧都在重绘一张 1400×900 的位图）。
+   时长与开关仍受「动效 · 页面转场」控制（motionEnabled / motionScale）。 */
 
 /* 转场容器：裁掉横向溢出，避免切换时出现滚动条。
    0.5.2：去掉 contain: paint —— 它把整页内容锁进一个隔离图层，
@@ -931,21 +884,18 @@ html[data-motion='drift'] .ps-drift-slow {
    0.8.5：这段动画不再在挂载时自己播，而是等帷幕揭开的同一刻才挂上这个类
    （[projectId]/page.tsx 里 veilOut 的 onReveal 回调）。原来是「幕还没散，
    页面已经 settle 完了」，于是只剩一层白幕突然消失 = 一闪屏。
-   另外把 from 的 opacity 从 0 提到 0.72：揭幕时页面已经是看得见的，只是还没落定，
-   这样才读得出「推近」，而不是「白屏之后凭空出现一屏」。 */
+   0.8.8：只留 opacity。原来的 scale(1.03) 是把整页当一张位图缩放 ——
+   一进来就先发虚再变清楚，正是用户说的那种「闪一下」。 */
 @keyframes ps-workbench-settle {
   from {
-    opacity: 0.72;
-    transform: scale(1.03);
+    opacity: 0.78;
   }
   to {
     opacity: 1;
-    transform: none;
   }
 }
 .ps-workbench-enter {
-  animation: ps-workbench-settle 340ms var(--ease-out) backwards;
-  transform-origin: 50% 35%;
+  animation: ps-workbench-settle 220ms var(--ease-out) backwards;
 }
 html[data-motion='minimal'] .ps-workbench-enter {
   animation-duration: 200ms;
@@ -984,33 +934,26 @@ html[data-motion-page='off'] .ps-workbench-enter {
   }
 }
 
-/* 内容错峰：一屏里的一组块依次长出来（最多 8 个，再多就一起出） */
+/* 内容错峰：一屏里的一组块依次长出来。
+   0.8.8：收成 4 档、总延迟 ≤200ms。以前到第 8 个要等 330ms 才开始动，
+   叠在页面转场（240ms）上就变成「点进去半天东西才一个个蹦出来」。 */
 .ps-stagger > * {
-  animation: ps-rise-in 440ms var(--ease-out) backwards;
+  animation: ps-rise-in 380ms var(--ease-out) backwards;
 }
 .ps-stagger > *:nth-child(1) {
-  animation-delay: 30ms;
+  animation-delay: 0ms;
 }
 .ps-stagger > *:nth-child(2) {
-  animation-delay: 80ms;
+  animation-delay: 45ms;
 }
 .ps-stagger > *:nth-child(3) {
-  animation-delay: 130ms;
+  animation-delay: 90ms;
 }
 .ps-stagger > *:nth-child(4) {
+  animation-delay: 135ms;
+}
+.ps-stagger > *:nth-child(n + 5) {
   animation-delay: 180ms;
-}
-.ps-stagger > *:nth-child(5) {
-  animation-delay: 225ms;
-}
-.ps-stagger > *:nth-child(6) {
-  animation-delay: 265ms;
-}
-.ps-stagger > *:nth-child(7) {
-  animation-delay: 300ms;
-}
-.ps-stagger > *:nth-child(n + 8) {
-  animation-delay: 330ms;
 }
 
 /* 卡片：抬起一指的高度 + 一层更暖的影（用在项目卡、工具卡、评分卡上） */
@@ -1290,6 +1233,11 @@ html[data-motion='off'] .ps-pulse-soft {
   --app-bg: rgba(250, 248, 244, 0.82);
   --blob-1: radial-gradient(circle, #f7f0e2 0%, rgba(250, 248, 244, 0) 70%);
   --blob-2: radial-gradient(circle, #eef1f4 0%, rgba(250, 248, 244, 0) 70%);
+  /* 0.8.8：光斑只留颜色，渐变在 app-shell 里按「背景柔化」的 px 现拼。
+     以前是固定渐变 + filter: blur(14px) + 无限漂移，等于常驻两张巨型滤波层。 */
+  --blob-1-color: #f7f0e2;
+  --blob-2-color: #eef1f4;
+  --blob-edge: rgba(250, 248, 244, 0);
 }
 
 html,
@@ -1301,6 +1249,9 @@ body {
   --app-bg: rgba(14, 14, 17, 0.86);
   --blob-1: radial-gradient(circle, rgba(84, 92, 140, 0.14) 0%, rgba(14, 14, 17, 0) 68%);
   --blob-2: radial-gradient(circle, rgba(44, 88, 86, 0.12) 0%, rgba(14, 14, 17, 0) 68%);
+  --blob-1-color: rgba(84, 92, 140, 0.14);
+  --blob-2-color: rgba(44, 88, 86, 0.12);
+  --blob-edge: rgba(14, 14, 17, 0);
 }
 
 /* ============================================================================
@@ -1626,16 +1577,16 @@ p {
 }
 
 /* ------------------------------ 入场动效 ------------------------------ */
+/* 0.8.8：删掉 filter: blur(6px) → 0。模糊不是合成器友好的属性：
+   每一帧都要把这一块重新做一遍高斯模糊，卡片一多就是这个页面在抖。 */
 @keyframes ps-reveal-up {
   from {
     opacity: 0;
     transform: translateY(14px) scale(0.994);
-    filter: blur(6px);
   }
   to {
     opacity: 1;
     transform: none;
-    filter: blur(0);
   }
 }
 
@@ -2601,7 +2552,10 @@ html[data-motion='off'] *::after {
   transition-delay: 0ms !important;
 }
 
-/* —— 页面切换 —— */
+/* —— 页面切换 ——
+   0.8.8：页面转场改成由 app-shell 用 WAAPI 播（见上面「一级菜单切换」），
+   所以这里不再有 .ps-page-next / .ps-page-prev 的 CSS 兜底；
+   开关与时长的降级由 JS 侧的 motionEnabled('page') / motionScale() 负责。 */
 @keyframes ps-page-fade {
   from {
     opacity: 0;
@@ -2611,14 +2565,6 @@ html[data-motion='off'] *::after {
   }
 }
 
-html[data-motion='minimal'] .ps-page-next,
-html[data-motion='minimal'] .ps-page-prev {
-  animation: ps-page-fade var(--dur-2) var(--ease-out) backwards;
-  will-change: opacity;
-}
-
-html[data-motion-page='off'] .ps-page-next,
-html[data-motion-page='off'] .ps-page-prev,
 html[data-motion-page='off'] .ps-stage-line {
   animation: none !important;
 }
@@ -2630,6 +2576,12 @@ html[data-motion-page='off'] .ps-stage-line {
     transform var(--dur-2) var(--ease-out),
     box-shadow var(--dur-2) var(--ease-out);
   transform-style: preserve-3d;
+}
+
+/* 0.8.8：will-change 只挂在悬停/聚焦期间。常驻 will-change: transform
+   会让每张卡片永久占一个合成层 —— 一屏 30 张卡就是 30 张常驻位图。 */
+.ps-tilt:hover,
+.ps-tilt:focus-visible {
   will-change: transform;
 }
 
@@ -2711,11 +2663,6 @@ html[data-motion='minimal'] .ps-drift-slow {
 
 /* —— 系统级「减少动态效果」：JS 没跑也要降级 —— */
 @media (prefers-reduced-motion: reduce) {
-  html:not([data-motion='off']) .ps-page-next,
-  html:not([data-motion='off']) .ps-page-prev {
-    animation: ps-page-fade 160ms var(--ease-out) backwards;
-  }
-
   html:not([data-motion='off']) .ps-reveal,
   html:not([data-motion='off']) .ps-stagger > *,
   html:not([data-motion='off']) .ps-stage-line {

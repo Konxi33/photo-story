@@ -13,6 +13,12 @@
  *     ——不用正文里没有的词硬凑，凑不出来就退到编号，编号永远成立。
  *
  * 这一层的输出是确定性的：同一张照片、同一批已用标题，算出来的结果永远一样，单测能钉住。
+ *
+ * 0.9.0：命名法从十种收成五种（见 src/config/styles.ts），这里的重写顺序跟着改。
+ * 另加一条判定 looksLikeDashTemplate —— 用户那一本画册里有 12 条标题长成「广州塔—立交桥」
+ * 「山路—No.1」「楼—水」「汉阳—夜」：一个地名、一个破折号、一个名词，没有动词也没有处境。
+ * 这不是某个句式的偶然重复，而是一条**模板**（旧版 builders.proper 里就是 `place—thing`，
+ * 0.8.1 的示例「香豌豆—友谊」又在提示词里示范了一遍），所以单独当错误处理。
  */
 import type { TitleStyle } from '@/types/domain';
 
@@ -45,6 +51,19 @@ const THING_WORDS = [
   '桶', '盆', '伞', '帽子', '鞋', '手套', '闸', '秤', '梯子', '水泥', '玻璃', '铁门',
   '电表', '门牌', '天线', '树', '叶子', '猫', '狗', '鸟', '云', '雾', '雪', '风',
 ];
+
+/**
+ * 0.9.0：处境类的锚点词。`single` 构件从这几种里挑**最不泛**的一个当名词短语。
+ * 顺序就是优先级：处境 > 身份 > 时段，越靠前越像「命名一个局面」，越靠后越像报了个名。
+ */
+const STATE_WORDS = [
+  '绝望', '沉默', '等待', '缺席', '守夜', '清晨', '黄昏', '深夜', '凌晨', '傍晚',
+  '最后一班', '最后一天', '夜间', '白天', '途中', '路上', '归途', '远行', '离别',
+  '沉睡', '失眠', '独坐', '独自', '无人', '空着', '收工', '散场', '排班', '等',
+];
+
+/** 身份词（`state` 构件用：处境要落在一个人身上，不能是抽象名词） */
+const PERSON_WORDS = ['老人', '老头', '老太太', '孩子', '小孩', '师傅', '老板娘', '司机', '女人', '男人', '男孩', '女孩'];
 
 const CLAUSE_LEAD = /^(它|他|她|我|你|我们|他们|她们)(?=$|[^的])/;
 const CLAUSE_VERB = /(在|是|有|把|被|着|了|过|都|还|也|又|才|就|正|刚|要|会|能|让|给)/;
@@ -167,8 +186,67 @@ export function countTitleShapes(titles: string[]): Partial<Record<TitleShape, n
   return counts;
 }
 
+/** 破折号模板的拆分符：全角破折号、半角连字符、中文长横，前后可有空格 */
+const DASH_SPLIT = /\s*(?:——|—|–|-{1,2})\s*/;
+
+/** 动作词：两边都是动作时，破折号报的是一个过程（「进站—发车」），不是索引 */
+const ACTION_WORD = /(进站|出站|发车|离站|到站|熄火|熄灯|开门|关门|起跑|落地|上岸|散场|收摊|离开|出发)/;
+
+/**
+ * 0.9.0：判「破折号模板」—— `X—Y` / `X-Y` / `X—No.N`。
+ *
+ * 用户那本画册里 12 条标题是同一个模子：「广州塔—立交桥」「山路—No.1」「楼—水」「汉阳—夜」。
+ * 症状是「地名/主体 + 破折号 + 名词」，两边都只是**报了名字**：
+ * 没有动词、没有处境、也没有两件事之间的张力（那是「乳汁与肌肉」干的活）。
+ * 单看一条还像展览名，十几条排开就是目录索引。
+ *
+ * 判定条件（四条全中才算）：
+ *  1. 恰好一个破折号把它切成两段（空段不算）；
+ *  2. 第一段像个地名/主体（出现在 PLACE_WORDS，或本身就是个短专名，≤6 字）；
+ *  3. 两段都不带谓词骨架（有动词的是「进站—发车」这类动宾，不是模板）；
+ *  4. 两段不同时是年份（《1987—2001》是一种正经作品名，不是索引）。
+ * 结尾的编号（「—No.1」「—No.07」）一律算模板：拿编号当副题，等于给自己发了一张免死金牌。
+ * 注意：不要求两侧都 ≥2 字 —— 用户的原例「楼—水」「桥—灯」两侧都只有 1 个字，
+ * 这一类恰恰是最像目录索引的。
+ */
+export function looksLikeDashTemplate(title: string): boolean {
+  const t = title.trim();
+  if (!t) return false;
+  // 例外：无题/编号这种写法本来就是「无题 No.07」，其中的空格不是破折号
+  const segs = t.split(DASH_SPLIT).map((s) => s.trim()).filter(Boolean);
+  if (segs.length !== 2) return false;
+  const [left, right] = segs as [string, string];
+  if (!left || !right) return false;
+  if (titleChars(left) + titleChars(right) < 2) return false;
+  // 「山路—No.1」：右边是编号，直接判
+  if (/^(?:No\.?\s*\d+|第\d+)$/i.test(right) || /^No\.?\s*\d/i.test(right)) return true;
+  // 两边都不许带谓词骨架：带了的说明是真的在写动作/关系（「进站—发车」）
+  if (looksLikeClause(left) || looksLikeClause(right)) return false;
+  if (CLAUSE_VERB.test(left) || CLAUSE_VERB.test(right)) return false;
+  // 两段都是年份区间（《1987—2001》）：这时破折号是「到」，不是模板
+  if (/^\d{4}$/.test(left) && /^\d{4}$/.test(right)) return false;
+  // 两段都是动作（「进站—发车」）：那是在报一个过程，不是在报名字
+  if (ACTION_WORD.test(left) && ACTION_WORD.test(right)) return false;
+  const leftIsAnchor =
+    titleChars(left) <= 6 && (PLACE_WORDS.some((w) => left.includes(w)) || /^\d{4}$/.test(left) || titleChars(left) <= 4);
+  // 左边是地名/主体、右边是名词：这就是「地名—物名」的索引式写法
+  return leftIsAnchor && !/[与和]/.test(right);
+}
+
+/**
+ * 0.9.0：一批标题里破折号模板的占比（0–1）。
+ * 单条违规可以重写，但「整本有三分之一是 X—Y」说明提示词没治住 —— 这个数给提示词与界面看。
+ */
+export function dashTemplateShare(titles: string[]): number {
+  const filled = titles.map((x) => x.trim()).filter(Boolean);
+  if (!filled.length) return 0;
+  const hits = filled.filter((x) => looksLikeDashTemplate(x)).length;
+  return hits / filled.length;
+}
+
 /** 构建器：每种都保证「短、不解释、可核对」；凑不出来返回 null */
 const builders = {
+  /** 场景：地名 + 时刻（「青石桥，清晨五点」） */
   place(story: string): string | null {
     const { place, time } = storyTokens(story);
     // 单字地名太泛（「街，夜里」还不如不写），要么两段都在 2 字以上、要么只有一段够长
@@ -179,20 +257,27 @@ const builders = {
     if (t) return t;
     return null;
   },
-  single(story: string): string | null {
-    const { things } = storyTokens(story);
-    return things[0] ?? null;
-  },
-  parallel(story: string): string | null {
-    const { things } = storyTokens(story);
-    if (things.length >= 2) return `${things[0]}与${things[1]}`;
+  /** 处境：正文里最不泛的一个处境/身份词 */
+  state(story: string): string | null {
+    for (const word of STATE_WORDS) if (story.includes(word) && titleChars(word) >= 2) return word;
+    for (const word of PERSON_WORDS) if (story.includes(word)) return word;
     return null;
   },
-  proper(story: string): string | null {
+  /** 关系：两件事并置（「椅子与雨」「旧墙与新灯」） */
+  relation(story: string): string | null {
+    const { things } = storyTokens(story);
+    if (things.length >= 2 && things[0] !== things[1]) return `${things[0]}与${things[1]}`;
+    const { place } = storyTokens(story);
+    if (place && things[0] && titleChars(place) >= 2) return `${place}与${things[0]}`;
+    return null;
+  },
+  /** 临界点：短动宾（「离开栖息处」）。本地只有动作词，没有宾语就先收在那件东西上 */
+  moment(story: string): string | null {
+    const verb = /(熄火|熄灯|关灯|离开|出发|进站|进港|散场|收摊|开门|关门|上岸|起跑|落地|离地)/.exec(story);
+    if (!verb) return null;
     const { things, place } = storyTokens(story);
-    const person = /(老人|老头|老太太|孩子|小孩|师傅|老板娘|司机|女人|男人|男孩|女孩)/.exec(story);
-    if (person && things[0]) return `${person[1]}的${things[0]}`;
-    if (place && things[0]) return `${place}—${things[0]}`;
+    if (things[0] && titleChars(things[0]) >= 1) return `${verb[1]}的${things[0]}`;
+    if (place && titleChars(place) >= 2) return `${verb[1]}${place}`;
     return null;
   },
   numbered(index: number): string {
@@ -200,33 +285,27 @@ const builders = {
   },
 };
 
-/** 按命名法排出「优先换成的句式」；编号永远垫底（它一定成立） */
+/**
+ * 按命名法排出「优先换成的句式」；编号永远垫底（它一定成立）。
+ * 0.9.0：五种写法各一条路径。旧版那条 `place—thing` 的「专名」路径删掉了 ——
+ * 它正是用户那 12 条「广州塔—立交桥」的来源；本地拼不出真正的关系与处境，
+ * 拼地名+时刻、并置、处境词都比套破折号更像作品名。
+ */
 function rebuildOrder(style: TitleStyle | undefined): (keyof typeof builders)[] {
   switch (style) {
-    case 'concise':
-      return ['single', 'numbered'];
+    case 'state':
+      return ['state', 'place', 'numbered'];
+    case 'relation':
+      return ['relation', 'place', 'numbered'];
+    case 'moment':
+      return ['moment', 'place', 'state', 'numbered'];
     case 'symbol':
       return ['numbered'];
-    case 'plain':
-      return ['place', 'numbered'];
-    case 'cinematic':
-      return ['proper', 'place', 'numbered'];
-    case 'poetic':
-      return ['parallel', 'place', 'numbered'];
-    case 'literary':
-      return ['place', 'numbered'];
-    // 0.8.6：四种「作品名」写法。本地重造只能拼出具体的物/地/时刻，
-    // 拼不出真正的关系与处境 —— 所以这里只是兜底，主路径仍然是让模型按提示词写。
-    case 'moment':
-      return ['single', 'place', 'numbered'];
-    case 'state':
-      return ['single', 'place', 'numbered'];
-    case 'relation':
-      return ['parallel', 'place', 'numbered'];
-    case 'scale':
-      return ['parallel', 'single', 'numbered'];
+    case 'scene':
+      return ['place', 'state', 'numbered'];
     default:
-      return ['place', 'single', 'numbered'];
+      // 没传命名法（老调用方）按默认的地名+时刻处理
+      return ['place', 'state', 'numbered'];
   }
 }
 
@@ -266,6 +345,8 @@ function salvageName(title: string, range: Range): string | null {
     .map((s) => s.replace(/^[的了着过]+/, '').trim())
     // 回收的必须是一个「名字」：带着 在/了/把/被/让/给/往/从 这些功能词的还是句子碎片，不要
     .filter((s) => s && !/[了着过在把被得让人给朝向往从对为用是有就]/.test(s))
+    // 0.9.0：破折号模板的原件也不能当回收结果（「广州塔—立交桥」回收出「立交桥」，一样是报了个名）
+    .filter((s) => s && !looksLikeDashTemplate(s))
     .filter((s) => s && !looksBland(s) && !looksLikeClause(s) && !looksLikeSerial(s) && !looksLikeTagSoup(s) && inRange(s, range));
   if (!ok.length) return null;
   // 挑最长的那个：信息最多，也最像一个名字
@@ -305,6 +386,16 @@ export function refineTitle(
     const next = rebuild(title, ctx, pathOf(existing, [shape]));
     if (next && next !== title) {
       return { title: next, note: '标题是车牌/型号/参数，换成「' + next + '」' };
+    }
+  }
+
+  // 0.9.0：破折号模板（「广州塔—立交桥」「山路—No.1」「楼—水」「汉阳—夜」）——
+  // 用户那本画册里有 12 条。单看一条像展览名，十几条排开就是目录索引，且一句话也没说。
+  // symbol（无题·编号）本来就允许编号，不用这条判。
+  if (ctx.style !== 'symbol' && looksLikeDashTemplate(title)) {
+    const next = rebuild(title, ctx, pathOf(existing, [shape]), false);
+    if (next && next !== title) {
+      return { title: next, note: '标题是「地名—名词」的破折号模板，换成「' + next + '」' };
     }
   }
 
@@ -349,7 +440,7 @@ export function refineTitle(
 
 /** 已用标题里每种句式的数量，重写时避开用得最多的 */
 function pathOf(existingTitles: string[], avoid: TitleShape[]): Record<TitleShape, number> {
-  const counts: Record<TitleShape, number> = {
+  const shapeCounts: Record<TitleShape, number> = {
     numbered: 0,
     place: 0,
     parallel: 0,
@@ -357,15 +448,18 @@ function pathOf(existingTitles: string[], avoid: TitleShape[]): Record<TitleShap
     proper: 0,
     clause: 0,
   };
-  for (const item of existingTitles) counts[shapeOf(item)] += 1;
-  for (const shape of avoid) counts[shape] += SHAPE_REPEAT_LIMIT;
-  return counts;
+  for (const item of existingTitles) shapeCounts[shapeOf(item)] += 1;
+  for (const shape of avoid) shapeCounts[shape] += SHAPE_REPEAT_LIMIT;
+  return shapeCounts;
 }
 
 function rebuild(
   title: string,
   ctx: { story?: string; style?: TitleStyle; range: Range; index?: number },
   shapeCounts: Record<TitleShape, number>,
+  /** 0.9.0：破折号模板不许走「回收」这条捷径 —— 回收只会把「广州塔—立交桥」变成「立交桥」，
+   *  还是一个报了名的名词，用户要的是「这个局面叫什么」，只能按命名法正着造一个。 */
+  allowSalvage = true,
 ): string | null {
   const story = ctx.story ?? '';
   const order = rebuildOrder(ctx.style);
@@ -380,13 +474,13 @@ function rebuild(
     if (!built) return null;
     if (built.trim() === title.trim()) return null;
     if (!inRange(built, ctx.range)) return null;
-    if (looksBland(built) || looksLikeClause(built) || looksLikeSerial(built) || looksLikeTagSoup(built)) return null;
+    if (looksBland(built) || looksLikeClause(built) || looksLikeSerial(built) || looksLikeTagSoup(built) || looksLikeDashTemplate(built)) return null;
     return built;
   };
 
   // 1) 先从模型自己写的那句里回收「像名字的」长片段（「光只到了半条街」→「半条街」）。
   //    只收 3 字以上的：两字的片段太泛（「很久」「发白」），那种不如按命名法正着造一个。
-  const salvaged = ctx.style === 'symbol' ? null : salvageName(title, ctx.range);
+  const salvaged = ctx.style === 'symbol' || !allowSalvage ? null : salvageName(title, ctx.range);
   if (salvaged && titleChars(salvaged) >= 3 && salvaged !== title) return salvaged;
 
   // 2) 按用户选的命名法正着造一个（编号除外，它永远垫底）
