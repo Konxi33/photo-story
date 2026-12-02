@@ -1,6 +1,6 @@
 // electron/main.cjs
-// Electron 涓昏繘绋嬶細鍚姩 Next.js standalone server 鈫?绛夊緟灏辩华 鈫?鎵撳紑绐楀彛銆?
-// 鍛藉悕涓?.cjs 鏄洜涓?package.json 閲屾槸 "type": "module"銆?
+// Electron 主进程：启动 Next.js standalone server → 等待就绪 → 打开窗口。
+// 命名为 .cjs 是因为 package.json 里是 "type": "module"。
 
 const {
   app,
@@ -27,21 +27,21 @@ const {
 } = require('./window-state.cjs');
 
 const HOST = '127.0.0.1';
-// 0.7.1锛氱鍙ｄ笉鍐嶅啓姝汇€傝€佺増鏈浐瀹?3939锛屼竴鏃?3939 琚埆鐨勭▼搴忥紙渚嬪寮€鍙戞椂鐨?
-// `npm run dev`锛屾垨涓婃寮傚父閫€鍑虹暀涓嬬殑瀛ゅ効 server.js锛夊崰鐫€锛岀敤鎴峰氨浼氱湅鍒?
-// 銆屽惎鍔ㄥけ璐ワ細Next.js 鏈嶅姟杩涚▼鎰忓閫€鍑猴紝鍙兘鍘熷洜锛?939 绔彛琚崰鐢ㄣ€嶃€?
-// 鐜板湪浠?3939 寮€濮嬪線鍚庢壘涓€涓湡姝ｇ┖闂茬殑绔彛锛岀敤鍝釜灏卞紑鍝釜銆?
+// 0.7.1：端口不再写死。老版本固定 3939，一旦 3939 被别的程序（例如开发时的
+// `npm run dev`，或上次异常退出留下的孤儿 server.js）占着，用户就会看到
+// 「启动失败：Next.js 服务进程意外退出，可能原因：3939 端口被占用」。
+// 现在从 3939 开始往后找一个真正空闲的端口，用哪个就开哪个。
 const PREFERRED_PORT = Number(process.env.PHOTO_STORY_PORT) || 3939;
 const PORT_SCAN_RANGE = 40;
 let PORT = PREFERRED_PORT;
 let APP_URL = 'http://' + HOST + ':' + PORT;
 
-/** 鍦?[start, start+range) 閲屾壘涓€涓兘 listen 鐨勭┖闂茬鍙?*/
+/** 在 [start, start+range) 里找一个能 listen 的空闲端口 */
 function findFreePort(start, range) {
   return new Promise((resolve) => {
     const tryPort = (port, attempt) => {
       if (attempt >= range) {
-        resolve(0); // 鍏ㄨ鍗犱簡锛氫氦缁欑郴缁熷垎閰?
+        resolve(0); // 全被占了：交给系统分配
         return;
       }
       const srv = nodeNet.createServer();
@@ -79,7 +79,7 @@ function startServer() {
       NODE_ENV: 'production',
       PORT: String(PORT),
       HOSTNAME: HOST,
-      // 閰嶇疆鐩綍鍥哄畾鍒扮敤鎴锋暟鎹洰褰曪紝閬垮厤 portable 鐗堟瘡娆¤В鍘嬪埌涓存椂鐩綍瀵艰嚧 Key 涓㈠け
+      // 配置目录固定到用户数据目录，避免 portable 版每次解压到临时目录导致 Key 丢失
       PHOTO_STORY_DATA_DIR: path.join(app.getPath('userData'), 'data'),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -104,7 +104,7 @@ async function waitForServer(timeoutMs) {
 
   while (Date.now() < deadline) {
     if (serverProcess === null) {
-      throw new Error('Next.js 鏈嶅姟杩涚▼鎰忓閫€鍑猴紝璇锋煡鐪嬫棩蹇?);
+      throw new Error('Next.js 服务进程意外退出，请查看日志');
     }
     try {
       const res = await fetch(APP_URL + '/api/settings', {
@@ -112,12 +112,12 @@ async function waitForServer(timeoutMs) {
       });
       if (res.ok || res.status === 400) return;
     } catch {
-      // 杩樻病璧锋潵锛岀户缁瓑
+      // 还没起来，继续等
     }
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
 
-  throw new Error('Next.js 鏈嶅姟鍚姩瓒呮椂锛?0 绉掞級');
+  throw new Error('Next.js 服务启动超时（40 秒）');
 }
 
 function stopServer() {
@@ -128,7 +128,7 @@ function stopServer() {
   try {
     child.kill();
   } catch {
-    // 蹇界暐
+    // 忽略
   }
 
   if (process.platform === 'win32' && child.pid) {
@@ -138,22 +138,22 @@ function stopServer() {
         stdio: 'ignore',
       });
     } catch {
-      // 蹇界暐
+      // 忽略
     }
   }
 }
 
-/** 绐楀彛鐘舵€佹枃浠舵斁鍦?userData 涓嬶紝闅忕敤鎴烽厤缃竴璧蜂繚鐣?*/
+/** 窗口状态文件放在 userData 下，随用户配置一起保留 */
 function windowStatePath() {
   return windowStateFile(app.getPath('userData'));
 }
 
-/** 璇诲彇涓婃鍏抽棴鏃剁殑绐楀彛浣嶇疆/灏哄/鏈€澶у寲鐘舵€侊紱鏃犳晥鍒欒繑鍥?null */
+/** 读取上次关闭时的窗口位置/尺寸/最大化状态；无效则返回 null */
 function loadWindowState() {
   return readWindowState(windowStatePath());
 }
 
-/** 鍏抽棴鍓嶆妸绐楀彛鐘舵€佸啓鐩橈紱鏈€澶у寲鏃剁敤 normalBounds锛屾墠鑳借浣忚繕鍘熷悗鐨勫昂瀵?*/
+/** 关闭前把窗口状态写盘；最大化时用 normalBounds，才能记住还原后的尺寸 */
 function saveWindowState(win) {
   if (!win || win.isDestroyed()) return;
   try {
@@ -161,20 +161,20 @@ function saveWindowState(win) {
     const bounds = maximized ? win.getNormalBounds() : win.getBounds();
     writeWindowState(windowStatePath(), { ...bounds, maximized });
   } catch {
-    // 鍐欏け璐ヤ笉褰卞搷鍏抽棴娴佺▼
+    // 写失败不影响关闭流程
   }
 }
 
 function createWindow() {
-  // 0.5.2锛氱獥鍙ｅ昂瀵告寜灞忓箷鍙敤鍖哄煙鏀舵暃銆?
-  // 涔嬪墠鍥哄畾 1280脳860锛屽湪 125%/150% 缂╂斁鐨勭瑪璁版湰涓婏紙鍙敤楂樺害甯稿父鍙湁 800 宸﹀彸锛?
-  // 绐楀彛姣旀闈㈣繕楂橈紝鍙充晶鍜屽簳閮ㄤ細琚闈㈢洿鎺ュ垏鎺夛紝鐢ㄦ埛蹇呴』鎵嬪姩鎷変竴涓嬬獥鍙ｆ墠浼氶噸鎺掋€?
+  // 0.5.2：窗口尺寸按屏幕可用区域收敛。
+  // 之前固定 1280×860，在 125%/150% 缩放的笔记本上（可用高度常常只有 800 左右）
+  // 窗口比桌面还高，右侧和底部会被桌面直接切掉，用户必须手动拉一下窗口才会重排。
   const primaryWa = screen.getPrimaryDisplay().workAreaSize;
   const margin = 32;
   const fallbackWidth = Math.max(960, Math.min(1280, primaryWa.width - margin));
   const fallbackHeight = Math.max(640, Math.min(860, primaryWa.height - margin));
 
-  // 0.8.x锛氭仮澶嶄笂娆″叧闂椂鐨勭獥鍙ｄ綅缃?/ 灏哄 / 鏈€澶у寲鐘舵€?
+  // 0.8.x：恢复上次关闭时的窗口位置 / 尺寸 / 最大化状态
   const saved = loadWindowState();
   const savedWa = saved
     ? screen.getDisplayMatching({
@@ -199,15 +199,15 @@ function createWindow() {
     useContentSize: false,
     show: false,
     autoHideMenuBar: true,
-    // 0.4.0锛歐indows 11 浜氬厠鍔涜儗鏅€斺€旀闈㈤€忚繃绐楀彛鏄剧ず锛屽啀鐢?DWM 鍋氭ā绯婏紝
-    // 閰嶅悎 CSS 鐨勫崐閫忔槑搴曡壊锛屾墠鑳界湡鐨勩€岀湅鍒版闈€嶈€屼笉鏄彧閫忔槑鍒扮獥鍙ｈ儗鏅€?
+    // 0.4.0：Windows 11 亚克力背景——桌面透过窗口显示，再由 DWM 做模糊，
+    // 配合 CSS 的半透明底色，才能真的「看到桌面」而不是只透明到窗口背景。
     backgroundColor: '#00000000',
     backgroundMaterial: 'acrylic',
-    // 0.7.1锛氬師鏉ュ浐瀹?'active'锛岀獥鍙ｅけ鐒︼紙鐢ㄦ埛鍘荤偣鍒殑绐楀彛锛夋椂 DWM 浠嶅湪姣忓抚
-    // 閲嶇畻浜氬厠鍔涙ā绯婏紝琛ㄧ幇涓恒€岀偣鍒殑绐楀彛鍗″緱鐐逛笉鍒般€嶃€傛敼鎴?followWindow 鍚庯紝
-    // 绐楀彛涓嶆椿璺冩椂鑷姩鍋滄帀浜氬厠鍔涘悎鎴愶紝閲嶆柊鑱氱劍鍐嶆仮澶嶃€?
+    // 0.7.1：原来固定 'active'，窗口失焦（用户去点别的窗口）时 DWM 仍在每帧
+    // 重算亚克力模糊，表现为「点别的窗口卡得点不到」。改成 followWindow 后，
+    // 窗口不活跃时自动停掉亚克力合成，重新聚焦再恢复。
     visualEffectState: 'followWindow',
-    title: '鐓х墖鏁呬簨',
+    title: '照片故事',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -224,7 +224,7 @@ function createWindow() {
 
   mainWindow = new BrowserWindow(windowOptions);
 
-  /** 绐楀彛鏄惁瀹屾暣钀藉湪鏌愪釜鏄剧ず鍣ㄧ殑鍙敤鍖哄煙鍐?*/
+  /** 窗口是否完整落在某个显示器的可用区域内 */
   const fitsScreen = () => {
     if (!mainWindow) return true;
     const b = mainWindow.getBounds();
@@ -237,17 +237,17 @@ function createWindow() {
     );
   };
 
-  /** 鏀句笉涓嬪氨缂╁埌鍙敤鍖哄煙鍐呭苟灞呬腑锛堢敤鎴锋墜鍔ㄧ缉鏀捐繃鐨勬甯稿昂瀵镐笉浼氳鏀癸級 */
+  /** 放不下就缩到可用区域内并居中（用户手动缩放过的正常尺寸不会被改） */
   const ensureInsideScreen = () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     const { workArea } = screen.getDisplayMatching(mainWindow.getBounds());
     mainWindow.setBounds(fitBoundsToWorkArea(mainWindow.getBounds(), workArea));
   };
 
-  // 0.5.3锛氶€忔槑 + 浜氬厠鍔涚獥鍙ｅ湪閮ㄥ垎鏈哄櫒涓婇甯у彧鐢讳簡宸︿笂瑙掍竴鍧楋紝
-  // 鍙充晶鍜屽簳閮ㄧ┖鐧?琚锛岀敤鎴锋嫋鍔ㄤ竴涓嬬獥鍙ｆ墠鎭㈠銆?
-  // 杩欓噷鍋氫竴娆°€屼笉鍙鐨勪竴娆℃€ч噸鎺掋€嶏細鎶婄獥鍙ｅ昂瀵?+1px 鍐嶈繕鍘燂紝绛変环浜庣敤鎴锋墜鍔ㄦ媺涓€涓嬶紝
-  // 浣嗗彂鐢熷湪 show 涔嬪悗 80ms锛岃倝鐪肩湅涓嶅埌銆?
+  // 0.5.3：透明 + 亚克力窗口在部分机器上首帧只画了左上角一块，
+  // 右侧和底部空白/被裁，用户拖动一下窗口才恢复。
+  // 这里做一次「不可见的一次性重排」：把窗口尺寸 +1px 再还原，等价于用户手动拉一下，
+  // 但发生在 show 之后 80ms，肉眼看不到。
   let nudged = false;
   const nudgeRepaint = () => {
     if (nudged) return;
@@ -263,7 +263,7 @@ function createWindow() {
   };
 
   mainWindow.once('ready-to-show', () => {
-    // 闅愯棌鐧借壊鑿滃崟鏍忥紝浣嗕繚鐣欒彍鍗曪紙蹇嵎閿粛鐒舵湁鏁堬級
+    // 隐藏白色菜单栏，但保留菜单（快捷键仍然有效）
     mainWindow?.setMenuBarVisibility(false);
     ensureInsideScreen();
     if (saved?.maximized) mainWindow?.maximize();
@@ -271,13 +271,13 @@ function createWindow() {
     setTimeout(nudgeRepaint, 80);
   });
   mainWindow.webContents.on('did-finish-load', () => {
-    // 椤甸潰鍐呭鍔犺浇瀹屽啀鏍稿涓€娆★紙姝ゆ椂甯冨眬灏哄鎵嶇ǔ瀹氾級
+    // 页面内容加载完再核对一次（此时布局尺寸才稳定）
     ensureInsideScreen();
     setTimeout(nudgeRepaint, 120);
   });
   mainWindow.setMenuBarVisibility(false);
 
-  // 0.6.4 璇婃柇锛氭覆鏌撹繘绋嬪崱姝?宕╂簝鏃跺啓鏃ュ織锛岀敤鏉ュ畾浣嶃€岄噸鐢熸垚鍚庣偣涓嶈繘椤圭洰銆?
+  // 0.6.4 诊断：渲染进程卡死/崩溃时写日志，用来定位「重生成后点不进项目」
   const runtimeLog = path.join(app.getPath('userData'), 'logs');
   const writeRuntimeLog = (event, detail) => {
     try {
@@ -288,7 +288,7 @@ function createWindow() {
         'utf8',
       );
     } catch {
-      /* 鏃ュ織澶辫触涓嶅奖鍝嶄富娴佺▼ */
+      /* 日志失败不影响主流程 */
     }
   };
   writeRuntimeLog('boot', { version: app.getVersion() });
@@ -304,7 +304,7 @@ function createWindow() {
     writeRuntimeLog('child-process-gone', { type: d.type, reason: d.reason }),
   );
 
-  // 姣?5 绉掓帰涓€娆℃覆鏌撹繘绋嬭兘涓嶈兘鎵ц JS锛氬崱姝绘椂鏃ュ織閲屼細杩炵画鍑虹幇 eval-timeout
+  // 每 5 秒探一次渲染进程能不能执行 JS：卡死时日志里会连续出现 eval-timeout
   let lastVerdict = 'ok';
   setInterval(() => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -335,7 +335,7 @@ function createWindow() {
 
   mainWindow.loadURL(APP_URL);
 
-  // 鎹㈡樉绀哄櫒 / 鏀圭缉鏀炬瘮渚嬪悗锛岀獥鍙ｅ彲鑳藉張璺戝埌灞忓箷澶?
+  // 换显示器 / 改缩放比例后，窗口可能又跑到屏幕外
   screen.on('display-metrics-changed', ensureInsideScreen);
   screen.on('display-removed', ensureInsideScreen);
   mainWindow.on('maximize', () => {
@@ -350,7 +350,7 @@ function createWindow() {
     return { action: 'allow' };
   });
 
-  // 鍏抽棴鍓嶈浣忕獥鍙ｄ綅缃?灏哄/鏈€澶у寲鐘舵€侊紝涓嬫鍚姩鎭㈠
+  // 关闭前记住窗口位置/尺寸/最大化状态，下次启动恢复
   mainWindow.on('close', () => saveWindowState(mainWindow));
 
   mainWindow.on('closed', () => {
@@ -359,40 +359,40 @@ function createWindow() {
 }
 
 function buildMenu() {
-  // 0.3.4锛氳彍鍗曟爮涓嶅啀鏄剧ず锛堝畠鍥哄畾鐧藉簳锛屼笌娣辫壊涓婚鍐茬獊锛夛紝
-  // 浣嗚彍鍗曟湰韬淇濈暀鈥斺€擶indows 涓?Ctrl+C / Ctrl+V / Ctrl+Z 鐨勫姞閫熼敭鏉ヨ嚜鑿滃崟瑙掕壊銆?
-  // 鍙鎿嶄綔锛堝埛鏂般€佺缉鏀俱€佸紑鍙戣€呭伐鍏凤級宸叉敹杩涖€岃缃?鈫?搴旂敤銆嶃€?
+  // 0.3.4：菜单栏不再显示（它固定白底，与深色主题冲突），
+  // 但菜单本身要保留——Windows 上 Ctrl+C / Ctrl+V / Ctrl+Z 的加速键来自菜单角色。
+  // 可见操作（刷新、缩放、开发者工具）已收进「设置 → 应用」。
   const template = [
     {
-      label: '搴旂敤',
+      label: '应用',
       submenu: [
-        { role: 'reload', label: '鍒锋柊' },
-        { role: 'toggleDevTools', label: '寮€鍙戣€呭伐鍏? },
+        { role: 'reload', label: '刷新' },
+        { role: 'toggleDevTools', label: '开发者工具' },
         { type: 'separator' },
-        { role: 'quit', label: '閫€鍑? },
+        { role: 'quit', label: '退出' },
       ],
     },
     {
-      label: '缂栬緫',
+      label: '编辑',
       submenu: [
-        { role: 'undo', label: '鎾ら攢' },
-        { role: 'redo', label: '閲嶅仛' },
+        { role: 'undo', label: '撤销' },
+        { role: 'redo', label: '重做' },
         { type: 'separator' },
-        { role: 'cut', label: '鍓垏' },
-        { role: 'copy', label: '澶嶅埗' },
-        { role: 'paste', label: '绮樿创' },
-        // 0.3.5锛氫笉鍐嶆寕 selectAll 瑙掕壊銆侰trl+A 鐢辨覆鏌撹繘绋嬫寜銆屾槸鍚︽墦寮€椤圭洰銆嶅喅瀹氭斁琛岋紝
-        // 鍚﹀垯鑿滃崟鍔犻€熼敭浼氬厛浜庨〉闈㈢敓鏁堬紝鏁撮〉鏂囧瓧琚€変腑銆?
+        { role: 'cut', label: '剪切' },
+        { role: 'copy', label: '复制' },
+        { role: 'paste', label: '粘贴' },
+        // 0.3.5：不再挂 selectAll 角色。Ctrl+A 由渲染进程按「是否打开项目」决定放行，
+        // 否则菜单加速键会先于页面生效，整页文字被选中。
       ],
     },
     {
-      label: '瑙嗗浘',
+      label: '视图',
       submenu: [
-        { role: 'resetZoom', label: '瀹為檯澶у皬' },
-        { role: 'zoomIn', label: '鏀惧ぇ' },
-        { role: 'zoomOut', label: '缂╁皬' },
+        { role: 'resetZoom', label: '实际大小' },
+        { role: 'zoomIn', label: '放大' },
+        { role: 'zoomOut', label: '缩小' },
         { type: 'separator' },
-        { role: 'togglefullscreen', label: '鍏ㄥ睆' },
+        { role: 'togglefullscreen', label: '全屏' },
       ],
     },
   ];
@@ -400,11 +400,11 @@ function buildMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
-/* ------------------------------ 妗岄潰鑳藉姏 IPC ----------------------------- */
+/* ------------------------------ 桌面能力 IPC ----------------------------- */
 
 /**
- * 0.3.6锛氱‘淇濆紑濮嬭彍鍗曢噷鏈夈€屽嵏杞界収鐗囨晠浜嬨€嶃€?
- * NSIS 鐨?customInstall 鍦ㄤ笉鍚屾墦鍖呭弬鏁颁笅涓嶄竴瀹氭墽琛岋紝杩欓噷鐢?Electron 鑷繁鐨?API 鍏滃簳銆?
+ * 0.3.6：确保开始菜单里有「卸载照片故事」。
+ * NSIS 的 customInstall 在不同打包参数下不一定执行，这里用 Electron 自己的 API 兜底。
  */
 function ensureUninstallShortcut() {
   if (!app.isPackaged) return;
@@ -422,40 +422,40 @@ function ensureUninstallShortcut() {
       'Start Menu',
       'Programs',
     );
-    const link = path.join(programs, '鍗歌浇鐓х墖鏁呬簨.lnk');
+    const link = path.join(programs, '卸载照片故事.lnk');
     if (fs.existsSync(link)) return;
 
     shell.writeShortcutLink(link, 'create', {
       target: path.join(dir, uninstaller),
-      description: '鍗歌浇鐓х墖鏁呬簨锛堜繚鐣欑収鐗囨暟鎹級',
+      description: '卸载照片故事（保留照片数据）',
       cwd: dir,
     });
   } catch {
-    // 娌℃潈闄愭垨璺緞寮傚父鏃堕潤榛樿烦杩?
+    // 没权限或路径异常时静默跳过
   }
 }
 
-/* ---------------------------- 搴旂敤鍐呮洿鏂帮紙0.5.7锛?---------------------------- */
+/* ---------------------------- 应用内更新（0.5.7） ---------------------------- */
 /*
- * 娉ㄦ剰锛氳繖閲屼竴寰嬭蛋 Electron 鐨?net.fetch / net.request锛圕hromium 缃戠粶鏍堬級锛?
- * 涓嶈兘鐢?Node 鐨?fetch / https 鈥斺€?杩欏彴鏈哄櫒鐨?TLS 琚腑闂磋澶囨帴绠★紝Node 鐩磋繛
- * api.github.com 浼氱洿鎺?鈥渇etch failed鈥濄€侰hromium 鏍堣兘姝ｅ父璧扮郴缁熶唬鐞嗕笌璇佷功銆?
+ * 注意：这里一律走 Electron 的 net.fetch / net.request（Chromium 网络栈），
+ * 不能用 Node 的 fetch / https —— 这台机器的 TLS 被中间设备接管，Node 直连
+ * api.github.com 会直接 “fetch failed”。Chromium 栈能正常走系统代理与证书。
  */
 /*
- * 0.5.7锛氫笉瑕佺敤 /releases/latest 鈥斺€?GitHub 鐨勩€宭atest銆嶆槸銆屾渶杩戝垱寤恒€嶈€屼笉鏄€岀増鏈彿鏈€澶с€嶏紝
- * 琛ュ缓鏃х増鏈紙濡?v0.3.0锛変細鎶婃寚閽堟敼鍥炲幓锛屽疄娴嬭繑鍥?latest=0.3.0 瀵艰嚧姘歌繙涓嶆彁绀烘洿鏂般€?
- * 鏀规垚鎷夊垪琛ㄦ寜璇箟鍖栫増鏈彇鏈€澶у€笺€?
+ * 0.5.7：不要用 /releases/latest —— GitHub 的「latest」是「最近创建」而不是「版本号最大」，
+ * 补建旧版本（如 v0.3.0）会把指针改回去，实测返回 latest=0.3.0 导致永远不提示更新。
+ * 改成拉列表按语义化版本取最大值。
  */
 const UPDATE_RELEASES_API = 'https://api.github.com/repos/Konxi33/photo-story/releases?per_page=30';
-/** GitHub 鏈櫥褰曡姹傞檺娴?60 娆?灏忔椂锛? 灏忔椂鍐呭鐢ㄤ笂娆＄粨鏋?*/
+/** GitHub 未登录请求限流 60 次/小时，1 小时内复用上次结果 */
 const UPDATE_CHECK_TTL_MS = 60 * 60 * 1000;
 let updateCheckCache = null; // { at: number, payload: object }
 
 /*
- * 鏈畨瑁呭寘鐨勬瀯寤烘爣璁帮紙0.8.2锛夈€?
- * 鐗堟湰鍙风浉鍚屻€佸彧鏄噸鎵撲簡瀹夎鍖呮椂锛岄潬瀹冩潵鍒ゆ柇銆屼簯涓婇偅涓寘姣旀湰鏈烘柊銆嶁€斺€?
- * 鍚﹀垯宸茬粡瑁呬簡鍚岀増鏈棫鍖呯殑浜烘案杩滃緱鍒般€屽凡鏄渶鏂般€嶃€?
- * 姣忔閲嶆柊鎵撳寘閮借鏀硅繖閲岋紝骞朵笖 Release 姝ｆ枃閲屽啓鍚屽€肩殑 <!-- build:20261128b -->銆?
+ * 本安装包的构建标记（0.8.2）。
+ * 版本号相同、只是重打了安装包时，靠它来判断「云上那个包比本机新」——
+ * 否则已经装了同版本旧包的人永远得到「已是最新」。
+ * 每次重新打包都要改这里，并且 Release 正文里写同值的 <!-- build:20261128b -->。
  */
 const BUILD_STAMP = '20261202c';
 
@@ -465,7 +465,7 @@ const {
   decideUpdate,
 } = require('./update-core.cjs');
 
-/** 鍙厑璁镐粠瀹樻柟 Release 涓嬭浇锛岄槻姝㈡覆鏌撹繘绋嬭娉ㄥ叆浠绘剰 URL 鍚庤褰撴垚涓嬭浇鍣?*/
+/** 只允许从官方 Release 下载，防止渲染进程被注入任意 URL 后被当成下载器 */
 const UPDATE_DOWNLOAD_ALLOWLIST = [
   'https://github.com/Konxi33/photo-story/releases/download/',
   'https://objects.githubusercontent.com/',
@@ -476,14 +476,14 @@ function isAllowedDownloadUrl(url) {
   return UPDATE_DOWNLOAD_ALLOWLIST.some((prefix) => url.startsWith(prefix));
 }
 
-/** 瀹夎鍖呮枃浠跺悕鍙繚鐣?ASCII 瀹夊叏瀛楃锛岄伩鍏嶈矾寰勭┛瓒婁笌涓枃鍚嶄贡鐮?*/
+/** 安装包文件名只保留 ASCII 安全字符，避免路径穿越与中文名乱码 */
 function sanitizeDownloadName(rawName) {
   const safe = String(rawName || '').replace(/[^A-Za-z0-9._-]/g, '');
   if (!safe || safe === '.' || safe === '..') return 'photo-story-setup.exe';
   return safe;
 }
 
-/** 娓叉煋杩涚▼鐨勭獥鍙ｅ彲鑳藉凡缁忛攢姣侊紝webContents 涔熷彲鑳戒负 null */
+/** 渲染进程的窗口可能已经销毁，webContents 也可能为 null */
 function sendToRenderer(channel, payload) {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const contents = mainWindow.webContents;
@@ -504,7 +504,7 @@ function registerIpc() {
     return { ok: result === '', message: result };
   });
 
-  // 鍘熺敓鏍囬鏍忚窡闅忓簲鐢ㄤ富棰橈紙Windows 11 浼氫竴璧峰彉娣?鍙樻祬锛?
+  // 原生标题栏跟随应用主题（Windows 11 会一起变深/变浅）
   ipcMain.handle('app:setThemeSource', (_event, mode) => {
     const next = mode === 'dark' ? 'dark' : mode === 'light' ? 'light' : 'system';
     nativeTheme.themeSource = next;
@@ -515,7 +515,7 @@ function registerIpc() {
     return { ok: true, dark };
   });
 
-  // 璁剧疆椤甸噷鐨勫簲鐢ㄦ搷浣滐紙鏇夸唬鍘熴€屽簲鐢?/ 瑙嗗浘銆嶈彍鍗曪級
+  // 设置页里的应用操作（替代原「应用 / 视图」菜单）
   ipcMain.handle('app:reload', () => {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.reload();
   });
@@ -536,14 +536,14 @@ function registerIpc() {
     return mainWindow.webContents.getZoomFactor();
   });
 
-  // 0.5.4锛氳鐢ㄦ埛鎸戜竴涓浐瀹氱殑瀵煎嚭鐩綍锛堣缃〉閲岀敤锛?
+  // 0.5.4：让用户挑一个固定的导出目录（设置页里用）
   ipcMain.handle('app:chooseDirectory', async (_event, current) => {
     const fallback = app.getPath('documents');
     const result = await dialog.showOpenDialog(mainWindow ?? undefined, {
-      title: '閫夋嫨瀵煎嚭鏂囦欢澶?,
+      title: '选择导出文件夹',
       defaultPath: typeof current === 'string' && current ? current : fallback,
       properties: ['openDirectory', 'createDirectory'],
-      buttonLabel: '灏辩敤杩欓噷',
+      buttonLabel: '就用这里',
     });
     if (result.canceled || !result.filePaths || result.filePaths.length === 0) {
       return { ok: false, canceled: true };
@@ -552,16 +552,16 @@ function registerIpc() {
   });
 
   /**
-   * 0.5.4锛氭妸鏂囨。鐩存帴鍐欒繘鍥哄畾鐩綍锛屼笉鍐嶅脊淇濆瓨妗嗐€?
-   * 鍚屽悕鏂囦欢涓嶈鐩栵紝鑷姩鍔?(2)(3) 鍚庣紑锛岄伩鍏嶆妸涓婁竴娆＄殑鎴愪功鍐叉帀銆?
+   * 0.5.4：把文档直接写进固定目录，不再弹保存框。
+   * 同名文件不覆盖，自动加 (2)(3) 后缀，避免把上一次的成书冲掉。
    */
   ipcMain.handle('file:saveToDirectory', async (_event, payload) => {
     const dir = payload && typeof payload.dir === 'string' ? payload.dir.trim() : '';
     const rawName = payload && typeof payload.fileName === 'string' ? payload.fileName.trim() : '';
     const data = payload && payload.data;
-    if (!dir) return { ok: false, error: '娌℃湁璁剧疆瀵煎嚭鐩綍' };
-    if (!rawName) return { ok: false, error: '缂哄皯鏂囦欢鍚? };
-    if (!data) return { ok: false, error: '缂哄皯鏂囦欢鍐呭' };
+    if (!dir) return { ok: false, error: '没有设置导出目录' };
+    if (!rawName) return { ok: false, error: '缺少文件名' };
+    if (!data) return { ok: false, error: '缺少文件内容' };
 
     try {
       await fs.promises.mkdir(dir, { recursive: true });
@@ -581,7 +581,7 @@ function registerIpc() {
     }
   });
 
-  // 鍦ㄨ祫婧愮鐞嗗櫒閲岄€変腑鍒氬鍑虹殑鏂囦欢
+  // 在资源管理器里选中刚导出的文件
   ipcMain.handle('app:showItemInFolder', (_event, target) => {
     if (typeof target !== 'string' || !target) return { ok: false };
     if (!fs.existsSync(target)) return { ok: false, error: 'not found' };
@@ -589,7 +589,7 @@ function registerIpc() {
     return { ok: true };
   });
 
-  // 0.3.6锛氫粠搴旂敤鍐呭惎鍔ㄥ嵏杞界▼搴忥紙鍙垹绋嬪簭鏂囦欢涓庢敞鍐岃〃锛岀収鐗囨暟鎹繚鐣欙級
+  // 0.3.6：从应用内启动卸载程序（只删程序文件与注册表，照片数据保留）
   ipcMain.handle('app:uninstall', async () => {
     const dir = path.dirname(process.execPath);
     let target = null;
@@ -603,7 +603,7 @@ function registerIpc() {
     }
 
     if (!target) {
-      return { ok: false, message: '鏈壘鍒板嵏杞界▼搴忥紙渚挎惡鐗堟病鏈夊嵏杞藉櫒锛岀洿鎺ュ垹闄ゆ枃浠跺嵆鍙級' };
+      return { ok: false, message: '未找到卸载程序（便携版没有卸载器，直接删除文件即可）' };
     }
 
     spawn(target, [], { detached: true, stdio: 'ignore' }).unref();
@@ -611,10 +611,10 @@ function registerIpc() {
     return { ok: true, path: target };
   });
 
-  // 鐢?Chromium 鎺掔増鍚庡鍑?PDF锛堟枃瀛椾粛鏄煝閲忥紝涓嶆槸鎴浘锛?
+  // 用 Chromium 排版后导出 PDF（文字仍是矢量，不是截图）
   ipcMain.handle('export:pdf', async (_event, payload) => {
     const html = payload && payload.html;
-    if (typeof html !== 'string' || !html) return { ok: false, error: '缂哄皯 HTML' };
+    if (typeof html !== 'string' || !html) return { ok: false, error: '缺少 HTML' };
 
     const tmpFile = path.join(os.tmpdir(), 'photo-story-' + Date.now() + '.html');
     let win = null;
@@ -630,14 +630,14 @@ function registerIpc() {
       });
 
       await win.loadFile(tmpFile);
-      // 绛夊浘鐗囪В鐮佸畬鎴愶紝閬垮厤 PDF 閲屽嚭鐜扮┖鐧藉浘
+      // 等图片解码完成，避免 PDF 里出现空白图
       await win.webContents.executeJavaScript(
         'Promise.all(Array.from(document.images).map(function (img) { return img.decode ? img.decode().catch(function () {}) : Promise.resolve(); }))',
         true,
       ).catch(() => undefined);
 
-      // 0.8.9锛氬鍑轰綋妫€ 鈥斺€?鍦ㄥ悓涓€寮犲凡鎺掑ソ鐨勯〉闈笂閲忓昂瀵革紙鍘嬮〉杈?琚/閲嶅彔/鍗犵増姣斾緥锛夛紝
-      // 鎷垮洖娓叉煋杩涚▼浜ょ粰 AI 鍒ゃ€岃繖浠界瀛愯兘涓嶈兘浜ゅ嚭鍘汇€嶃€傞噺涓嶅埌涓嶅奖鍝嶅鍑恒€?
+      // 0.8.9：导出体检 —— 在**已经排好版的这一张页面上**量一遍，随结果一起返回。
+      // 只读：不改 DOM、不改文件；量不到就当没有，绝不让体检把导出搞失败。
       let audit = null;
       try {
         const { MEASURE_SCRIPT } = require('./page-audit.cjs');
@@ -646,7 +646,8 @@ function registerIpc() {
         audit = null;
       }
 
-      // 0.5.4锛氱焊寮犮€佹柟鍚戙€侀〉杈硅窛涓庤璁㈢嚎閮借窡璁剧疆璧帮紱涓嶄紶鍒欓€€鍥?A4 + 榛樿杈硅窛
+
+      // 0.5.4：纸张、方向、页边距与装订线都跟设置走；不传则退回 A4 + 默认边距
       const mmToInch = (mm) => Math.round((Number(mm) || 0) / 25.4 * 1000) / 1000;
       const paperSize = payload && payload.pageSize === 'A5' ? 'A5' : 'A4';
       const hasMargins = payload && Number(payload.marginMm) > 0;
@@ -655,18 +656,18 @@ function registerIpc() {
         landscape: Boolean(payload && payload.landscape),
         printBackground: true,
       };
-      // 0.8.5锛?*涓€寰嬩笉瑕?printToPDF 鐨勯〉杈硅窛**銆?
-      // 鐗堝績鐣欑櫧鐜板湪鐢?HTML 鑷繁绠楋紙姣忛〉 .page 鐢?padding 璁╁嚭椤佃竟璺濄€佽儗鏅摵婊℃暣寮犵焊锛夛紝
-      // printToPDF 鍐嶅涓€灞?margin锛岀焊鑹插氨鍙摵鍦ㄥ唴瀹瑰尯銆佸洓鍛ㄧ暀涓嬩竴鍦堢櫧杈?鈥斺€?
-      // 鐢ㄦ埛閫夈€岀背鐧界焊銆嶅嵈鐪嬪埌鐧藉簳锛屽氨鏄繖涓師鍥犮€?
+      // 0.8.5：**一律不要 printToPDF 的页边距**。
+      // 版心留白现在由 HTML 自己算（每页 .page 用 padding 让出页边距、背景铺满整张纸），
+      // printToPDF 再套一层 margin，纸色就只铺在内容区、四周留下一圈白边 ——
+      // 用户选「米白纸」却看到白底，就是这个原因。
       printOptions.margins = { marginType: 'none' };
 
       const data = await win.webContents.printToPDF(printOptions);
 
       const defaultName =
-        (payload && payload.defaultName) || '鐓х墖鏁呬簨_' + Date.now() + '.pdf';
+        (payload && payload.defaultName) || '照片故事_' + Date.now() + '.pdf';
 
-      // 0.5.4锛氳缃噷鎸囧畾浜嗗浐瀹氬鍑虹洰褰曞氨鐩存帴鍐欒繘鍘伙紝涓嶅啀鎵撴壈鐢ㄦ埛閫変綅缃?
+      // 0.5.4：设置里指定了固定导出目录就直接写进去，不再打扰用户选位置
       const fixedDir = payload && typeof payload.dir === 'string' ? payload.dir.trim() : '';
       if (fixedDir) {
         try {
@@ -687,7 +688,7 @@ function registerIpc() {
       }
 
       const saved = await dialog.showSaveDialog({
-        title: '瀵煎嚭 PDF',
+        title: '导出 PDF',
         defaultPath: path.join(app.getPath('downloads'), defaultName),
         filters: [{ name: 'PDF', extensions: ['pdf'] }],
       });
@@ -703,16 +704,16 @@ function registerIpc() {
       try {
         fs.unlinkSync(tmpFile);
       } catch {
-        // 蹇界暐
+        // 忽略
       }
     }
   });
 
   /*
-   * 0.5.7锛氭鏌?GitHub Release 鏈夋病鏈夋柊鐗堟湰銆?
-   * 鍏ュ弬锛歿 force?: boolean }锛坒orce 璺宠繃 1 灏忔椂缂撳瓨锛?
-   * 杩斿洖锛歿 ok: true, current, latest, hasUpdate, notes, assetUrl, assetName, assetSize, publishedAt }
-   *       鎴?{ ok: false, error }锛堢綉缁?瑙ｆ瀽澶辫触涓?throw 鍒版覆鏌撹繘绋嬶級
+   * 0.5.7：检查 GitHub Release 有没有新版本。
+   * 入参：{ force?: boolean }（force 跳过 1 小时缓存）
+   * 返回：{ ok: true, current, latest, hasUpdate, notes, assetUrl, assetName, assetSize, publishedAt }
+   *       或 { ok: false, error }（网络/解析失败不 throw 到渲染进程）
    */
   ipcMain.handle('update:check', async (_event, options) => {
     const force = Boolean(options && options.force);
@@ -732,27 +733,27 @@ function registerIpc() {
       if (!response.ok) {
         const hint =
           response.status === 403 || response.status === 429
-            ? 'GitHub 鎺ュ彛璋冪敤澶绻侊紙姣忓皬鏃?60 娆★級锛岃杩囦竴浼氬効鍐嶈瘯'
-            : 'GitHub 杩斿洖 HTTP ' + response.status;
+            ? 'GitHub 接口调用太频繁（每小时 60 次），请过一会儿再试'
+            : 'GitHub 返回 HTTP ' + response.status;
         return { ok: false, error: hint };
       }
 
       const list = await response.json();
       if (!Array.isArray(list) || list.length === 0) {
-        return { ok: false, error: 'GitHub 涓婅繕娌℃湁浠讳綍 Release' };
+        return { ok: false, error: 'GitHub 上还没有任何 Release' };
       }
 
-      // 鍙繚鐣欐寮忕増鏈紙璺宠繃 draft / prerelease锛夛紝鍐嶆寜鐗堟湰鍙峰彇鏈€澶?
+      // 只保留正式版本（跳过 draft / prerelease），再按版本号取最大
       const candidates = list.filter(
         (item) => item && !item.draft && !item.prerelease && parseVersionParts(item.tag_name),
       );
-      if (candidates.length === 0) return { ok: false, error: 'Release 閲屾病鏈夎鍒扮増鏈彿' };
+      if (candidates.length === 0) return { ok: false, error: 'Release 里没有读到版本号' };
       const release = candidates.reduce((best, item) =>
         compareVersion(item.tag_name, best.tag_name) > 0 ? item : best,
       );
 
-      // 0.8.2锛氬垽瀹氫氦缁?update-core锛堢増鏈彿浼樺厛锛涘悓鐗堟湰浣?Release 姝ｆ枃閲岀殑
-      // <!-- build:鈥?--> 姣旀湰鏈烘柊锛屼篃鎻愮ず鏇存柊锛岀敤鏉ュ彂鍚岀増鏈慨澶嶅寘锛?
+      // 0.8.2：判定交给 update-core（版本号优先；同版本但 Release 正文里的
+      // <!-- build:… --> 比本机新，也提示更新，用来发同版本修复包）
       const payload = decideUpdate({
         current: app.getVersion(),
         currentBuild: BUILD_STAMP,
@@ -765,23 +766,23 @@ function registerIpc() {
     } catch (error) {
       return {
         ok: false,
-        error: '妫€鏌ユ洿鏂板け璐ワ細' + (error instanceof Error ? error.message : String(error)),
+        error: '检查更新失败：' + (error instanceof Error ? error.message : String(error)),
       };
     }
   });
 
   /*
-   * 0.5.7锛氭祦寮忎笅杞藉畨瑁呭寘鍒?%TEMP%\photo-story-update銆?
-   * 鍏ュ弬锛歿 url, fileName }
-   * 杩斿洖锛歿 ok: true, filePath } 鎴?{ ok: false, error }
-   * 涓嬭浇杩囩▼涓€氳繃 'update:progress' 浜嬩欢涓婃姤 { received, total }銆?
+   * 0.5.7：流式下载安装包到 %TEMP%\photo-story-update。
+   * 入参：{ url, fileName }
+   * 返回：{ ok: true, filePath } 或 { ok: false, error }
+   * 下载过程中通过 'update:progress' 事件上报 { received, total }。
    */
   ipcMain.handle('update:download', async (_event, payload) => {
     const url = payload && typeof payload.url === 'string' ? payload.url : '';
     const rawName = payload && typeof payload.fileName === 'string' ? payload.fileName : '';
 
     if (!isAllowedDownloadUrl(url)) {
-      return { ok: false, error: '涓嬭浇鍦板潃涓嶅湪鍏佽鑼冨洿鍐咃紙鍙厑璁稿畼鏂?Release 鍦板潃锛? };
+      return { ok: false, error: '下载地址不在允许范围内（只允许官方 Release 地址）' };
     }
 
     const dir = path.join(app.getPath('temp'), 'photo-story-update');
@@ -792,7 +793,7 @@ function registerIpc() {
     } catch (error) {
       return {
         ok: false,
-        error: '鍒涘缓涓嬭浇鐩綍澶辫触锛? + (error instanceof Error ? error.message : String(error)),
+        error: '创建下载目录失败：' + (error instanceof Error ? error.message : String(error)),
       };
     }
 
@@ -815,12 +816,12 @@ function registerIpc() {
         try {
           file.destroy();
         } catch {
-          // 蹇界暐
+          // 忽略
         }
         try {
           fs.unlink(filePath, () => undefined);
         } catch {
-          // 蹇界暐
+          // 忽略
         }
         resolve({ ok: false, error: message });
       };
@@ -829,7 +830,7 @@ function registerIpc() {
       request.setHeader('User-Agent', 'photo-story');
       request.setHeader('Accept', 'application/octet-stream');
 
-      // 杩涘害鏈€澶?5 娆?绉掞紝閬垮厤鍒风垎娓叉煋杩涚▼
+      // 进度最多 5 次/秒，避免刷爆渲染进程
       const report = (force) => {
         const at = Date.now();
         if (!force && at - lastSentAt < 200) return;
@@ -844,14 +845,14 @@ function registerIpc() {
           try {
             response.resume();
           } catch {
-            // 蹇界暐
+            // 忽略
           }
           try {
             request.abort();
           } catch {
-            // 蹇界暐
+            // 忽略
           }
-          fail('涓嬭浇澶辫触锛欻TTP ' + status);
+          fail('下载失败：HTTP ' + status);
           return;
         }
 
@@ -875,21 +876,21 @@ function registerIpc() {
         });
 
         response.on('error', (error) => {
-          fail('涓嬭浇涓柇锛? + (error instanceof Error ? error.message : String(error)));
+          fail('下载中断：' + (error instanceof Error ? error.message : String(error)));
         });
       });
 
       request.on('error', (error) => {
-        fail('涓嬭浇澶辫触锛? + (error instanceof Error ? error.message : String(error)));
+        fail('下载失败：' + (error instanceof Error ? error.message : String(error)));
       });
 
       file.on('error', (error) => {
         try {
           request.abort();
         } catch {
-          // 蹇界暐
+          // 忽略
         }
-        fail('鍐欏叆瀹夎鍖呭け璐ワ細' + (error instanceof Error ? error.message : String(error)));
+        fail('写入安装包失败：' + (error instanceof Error ? error.message : String(error)));
       });
 
       request.end();
@@ -897,25 +898,25 @@ function registerIpc() {
   });
 
   /*
-   * 0.5.7锛氬惎鍔?NSIS 瀹夎鍖咃紝鐒跺悗閫€鍑哄簲鐢ㄨ瀹夎绋嬪簭鎺ョ銆?
-   * 鍏ュ弬锛歠ilePath锛坲pdate:download 杩斿洖鐨勮矾寰勶級
-   * 杩斿洖锛歿 ok: true } 鎴?{ ok: false, error }
+   * 0.5.7：启动 NSIS 安装包，然后退出应用让安装程序接管。
+   * 入参：filePath（update:download 返回的路径）
+   * 返回：{ ok: true } 或 { ok: false, error }
    */
   ipcMain.handle('update:install', async (_event, filePath) => {
     const target = typeof filePath === 'string' ? filePath.trim() : '';
-    if (!target) return { ok: false, error: '缂哄皯瀹夎鍖呰矾寰? };
-    if (!/\.exe$/i.test(target)) return { ok: false, error: '涓嶆槸鏈夋晥鐨勫畨瑁呯▼搴? };
-    if (!fs.existsSync(target)) return { ok: false, error: '瀹夎鍖呬笉瀛樺湪锛岃閲嶆柊涓嬭浇' };
+    if (!target) return { ok: false, error: '缺少安装包路径' };
+    if (!/\.exe$/i.test(target)) return { ok: false, error: '不是有效的安装程序' };
+    if (!fs.existsSync(target)) return { ok: false, error: '安装包不存在，请重新下载' };
 
     try {
       spawn(target, [], { detached: true, stdio: 'ignore' }).unref();
-      // 缁欐覆鏌撹繘绋嬬暀鍑烘樉绀恒€屽畨瑁呯▼搴忓凡鍚姩銆嶇殑鏃堕棿
+      // 给渲染进程留出显示「安装程序已启动」的时间
       setTimeout(() => app.quit(), 800);
       return { ok: true };
     } catch (error) {
       return {
         ok: false,
-        error: '鍚姩瀹夎绋嬪簭澶辫触锛? + (error instanceof Error ? error.message : String(error)),
+        error: '启动安装程序失败：' + (error instanceof Error ? error.message : String(error)),
       };
     }
   });
@@ -942,8 +943,8 @@ if (!gotLock) {
 
     try {
       if (isDev) {
-        // 寮€鍙戞ā寮忥細涓嶈嚜甯?Next 鏈嶅姟锛岀洿鎺ヨ繛 `npm run dev` 璧风殑閭ｄ釜绔彛
-        // 锛堢敤 PHOTO_STORY_PORT 鎸囧畾锛岄粯璁?3939锛夈€?
+        // 开发模式：不自带 Next 服务，直接连 `npm run dev` 起的那个端口
+        // （用 PHOTO_STORY_PORT 指定，默认 3939）。
         PORT = PREFERRED_PORT;
         APP_URL = 'http://' + HOST + ':' + PORT;
         createWindow();
@@ -957,12 +958,12 @@ if (!gotLock) {
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       dialog.showErrorBox(
-        '鍚姩澶辫触',
+        '启动失败',
         detail +
-          '\n\n宸插皾璇曠鍙?' +
+          '\n\n已尝试端口 ' +
           PORT +
-          '銆傚鏋滃弽澶嶅嚭鐜帮紝璇锋鏌ヤ换鍔＄鐞嗗櫒閲屾槸鍚﹁繕鏈夋畫鐣欑殑銆岀収鐗囨晠浜嬨€嶈繘绋嬶紝' +
-          '缁撴潫瀹冧箣鍚庡啀鎵撳紑銆?,
+          '。如果反复出现，请检查任务管理器里是否还有残留的「照片故事」进程，' +
+          '结束它之后再打开。',
       );
       stopServer();
       app.quit();
