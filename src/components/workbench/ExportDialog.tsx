@@ -54,7 +54,10 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
-import { ProjectRepository } from '@/lib/db';
+import { ProjectRepository, KvRepository } from '@/lib/db';
+import { STORAGE_KEY_APP_SETTINGS } from '@/config/app';
+import { ExportAuditSheet } from '@/components/workbench/ExportAuditSheet';
+import type { ExportAuditReport } from '@/lib/export/audit';
 import { readBook } from '@/lib/book/store';
 import { padForBook } from '@/lib/book/signature';
 import { PAGE_STYLES } from '@/lib/export/typography';
@@ -92,6 +95,7 @@ import {
 } from '@/lib/export/output';
 import { cn, formatBytes } from '@/lib/utils';
 import type {
+  AppSettings,
   ExportProgress,
   ExportSettings,
   FrameStyle,
@@ -192,6 +196,13 @@ export function ExportDialog({
   const [exporting, setExporting] = useState(false);
   const [progress, setProgress] = useState<ExportProgress | null>(null);
   const [detail, setDetail] = useState<string | null>(null);
+
+  // 0.8.9：导出体检 —— 导完立刻量版面，再让模型看一眼
+  const [auditReport, setAuditReport] = useState<ExportAuditReport | null>(null);
+  const [auditOpen, setAuditOpen] = useState(false);
+  const [auditFileName, setAuditFileName] = useState<string | undefined>(undefined);
+  const [auditFilePath, setAuditFilePath] = useState<string | undefined>(undefined);
+  const [auditEnabled, setAuditEnabled] = useState(true);
 
   // 0.3.1 相框与水印
   const [frame, setFrame] = useState<FrameStyle>('none');
@@ -494,6 +505,16 @@ export function ExportDialog({
       exportSettings: { ...settings, grid: studioGrid ?? settings.grid },
     }).catch(() => undefined);
 
+    // 0.8.9：读「导出后体检」开关（默认开）。关掉就完全不量、不调模型。
+    const appSettings = await KvRepository.get<AppSettings>(STORAGE_KEY_APP_SETTINGS).catch(
+      () => null,
+    );
+    const auditOn = appSettings?.exportAudit !== false;
+    setAuditEnabled(auditOn);
+    /** 成功导出后要交给体检报告的东西 */
+    let auditPayload: { report?: ExportAuditReport; fileName?: string; filePath?: string } | null =
+      null;
+
     try {
       if (format === 'docx') {
         const result = await exportToDocx({
@@ -508,6 +529,11 @@ export function ExportDialog({
           return;
         }
         if (result.filePath) setDetail(result.filePath);
+        auditPayload = {
+          report: result.report,
+          fileName: result.fileName,
+          filePath: result.filePath,
+        };
         toast.success('已导出 ' + formatBytes(result.bytes ?? 0), {
           description: result.downgraded
             ? '为控制体积已自动降低画质'
@@ -530,6 +556,11 @@ export function ExportDialog({
             }),
         });
         toast.success('已导出 PPT', { description: result.filePath ?? formatBytes(result.bytes) });
+        auditPayload = {
+          report: result.report,
+          fileName: result.fileName,
+          filePath: result.filePath,
+        };
         if (revealAfter && result.filePath) void revealFile(result.filePath);
       } else {
         const result = await exportToPdf({
@@ -552,13 +583,25 @@ export function ExportDialog({
           return;
         }
         setDetail(result.filePath ?? '已生成 PDF');
+        auditPayload = {
+          report: result.report,
+          fileName: result.report?.fileName,
+          filePath: result.filePath,
+        };
         toast.success(result.fallback ? '已打开打印窗口' : 'PDF 已保存', {
           description: result.fallback ? '在打印对话框里选择「另存为 PDF」' : result.filePath,
         });
         if (revealAfter && result.filePath) void revealFile(result.filePath);
       }
 
+      // 先关导出面板，再弹体检单：两张弹窗叠在一起会互相抢焦点。
       onOpenChange(false);
+      if (auditOn && auditPayload?.report) {
+        setAuditReport(auditPayload.report);
+        setAuditFileName(auditPayload.fileName ?? auditPayload.report.fileName);
+        setAuditFilePath(auditPayload.filePath);
+        setAuditOpen(true);
+      }
     } catch (error) {
       toast.error('导出失败', { description: (error as Error).message });
     } finally {
@@ -658,7 +701,8 @@ export function ExportDialog({
   );
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <>
+      <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="flex max-h-[92vh] flex-col gap-3 overflow-hidden sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>导出</DialogTitle>
@@ -1390,6 +1434,16 @@ export function ExportDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+      <ExportAuditSheet
+        open={auditOpen}
+        onOpenChange={setAuditOpen}
+        report={auditReport}
+        fileName={auditFileName}
+        filePath={auditFilePath}
+        aiEnabled={auditEnabled}
+        onReveal={(path) => void revealFile(path)}
+      />
+    </>
   );
 }
 

@@ -52,6 +52,15 @@ import { scorePhoto } from '@/lib/score/dispatch';
 import { AssetRepository, KvRepository, PhotoRepository, ProjectRepository } from '@/lib/db';
 import { recallProject, rememberProject } from '@/lib/db/session-cache';
 import { veilIn, veilOut } from '@/lib/page-veil';
+import {
+  describeRegenerateConfirm,
+  formatSelectionSummary,
+  planRegenerateAll,
+  planSelectedRegenerate,
+  summarizeSelection,
+  visiblePhotoIds,
+  type RegeneratePlan,
+} from '@/lib/workbench/batch-select';
 import type {
   AiConfigPublic,
   AppSettings,
@@ -107,7 +116,10 @@ export default function WorkbenchPage() {
   });
   const [scoring, setScoring] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
+  const [regenStopping, setRegenStopping] = useState(false);
   const [regenProgress, setRegenProgress] = useState({ done: 0, total: 0 });
+  /** 0.8.9：「重新生成所选」的二次确认——勾选里有已生成内容时才挂这一份计划 */
+  const [regenConfirm, setRegenConfirm] = useState<RegeneratePlan | null>(null);
   const [photosPending, setPhotosPending] = useState(false);
   /** 0.8.8：第一批缩略图还没落地。帷幕要等它 —— 否则揭开的是空格子。 */
   const [previewsPending, setPreviewsPending] = useState(false);
@@ -444,9 +456,12 @@ export default function WorkbenchPage() {
     return { total, success, failed, processing, pending, selected };
   }, [photos]);
 
+  // 0.8.9：勾选里有多少张已经有内容，「重新生成所选」据此决定是否弹确认
+  const selectionSummary = useMemo(() => summarizeSelection(photos), [photos]);
+  const selectionText = formatSelectionSummary(selectionSummary);
+
   // 0.7.7：生成完成度（0–100）。100 时界面不再画进度条，见体征条里的注释。
   const doneRatio = Math.round((stats.success / Math.max(1, stats.total)) * 100);
-
   const handleToggleSelect = async (id: string): Promise<void> => {
     const target = photos.find((p) => p.id === id);
     if (!target) return;
@@ -545,11 +560,37 @@ export default function WorkbenchPage() {
     }
   };
 
-  const handleToggleAll = async (checked: boolean): Promise<void> => {
+  /**
+   * 0.8.9：全选只选「当前看得见」的照片。
+   * 筛选（成功/失败/已选）和搜索关键字生效时，屏幕上是三张，就不该把
+   * 看不见的二十张也勾上——尤其是紧接着要「重新生成所选」，看不见的会被一起重跑。
+   */
+  const handleSelectAllVisible = async (): Promise<void> => {
+    const ids = visiblePhotoIds(photos, filter, keyword);
+    if (ids.length === 0) {
+      toast('当前没有可勾选的照片', { description: '换一个筛选条件或清空搜索' });
+      return;
+    }
+    const checked = new Set(ids);
+    try {
+      await PhotoRepository.updateMany(ids, { selected: true });
+      setPhotos((prev) =>
+        prev.map((p) => (checked.has(p.id) ? { ...p, selected: true } : p)),
+      );
+      toast.success(`已勾选 ${ids.length} 张`, {
+        description: keyword.trim() || filter !== 'all' ? '只含当前筛选里的照片' : undefined,
+      });
+    } catch (error) {
+      toast.error('批量更新失败', { description: (error as Error).message });
+    }
+  };
+
+  /** 清空选择：所有照片都取消，不受筛选影响（免得看不见的还留着勾） */
+  const handleClearSelection = async (): Promise<void> => {
     const ids = photos.map((p) => p.id);
     try {
-      await PhotoRepository.updateMany(ids, { selected: checked });
-      setPhotos((prev) => prev.map((p) => ({ ...p, selected: checked })));
+      await PhotoRepository.updateMany(ids, { selected: false });
+      setPhotos((prev) => prev.map((p) => ({ ...p, selected: false })));
     } catch (error) {
       toast.error('批量更新失败', { description: (error as Error).message });
     }
@@ -881,22 +922,23 @@ export default function WorkbenchPage() {
   };
 
   /**
-   * 0.3.5：一键重生成（换模型后尤其有用）。
-   * 对所有已成功的照片重跑整篇识别，文字与评分一起刷新。
+   * 0.8.9：重生成的共用骨架，「全部」和「所选」都走这里，避免两份循环漂移。
+   *
+   * 与「批量生成」的区别：不看状态，勾中的成功/失败/待处理都会重跑；
+   * existingTitles 用**未入选**照片的现有标题，防止新标题跟没重做的照片撞车。
    */
-  const handleRegenerateAll = async (): Promise<void> => {
-    const targets = photos.filter((p) => p.status === 'success' || p.status === 'failed');
-    if (targets.length === 0) {
-      toast('没有可重生成的照片', { description: '先批量生成，再用这里重跑' });
-      return;
-    }
+  const runRegenerate = async (plan: RegeneratePlan): Promise<void> => {
+    if (plan.targets.length === 0) return;
+    if (regenerating) return;
 
     setRegenerating(true);
-    setRegenProgress({ done: 0, total: targets.length });
+    setRegenStopping(false);
+    setRegenConfirm(null);
+    setRegenProgress({ done: 0, total: plan.targets.length });
     stopRef.current = false;
     try {
       const summary = await runBatchAnalysis({
-        photos: targets,
+        photos: plan.targets,
         concurrency: genSettings.concurrency,
         maxRetries: genSettings.maxRetries,
         timeoutMs: genSettings.timeoutMs,
@@ -905,13 +947,16 @@ export default function WorkbenchPage() {
           titleRange: genSettings.titleRange,
           narrativeStyle: genSettings.narrativeStyle,
           storyLength: genSettings.storyLength,
-          existingTitles: [],
+          // 0.8.9：只把没重做的照片的标题当「已占用」，勾中的标题会被替换掉
+          existingTitles: plan.existingTitles,
           pageHint: project ? pageHint(project.exportSettings) : undefined,
         },
         onPhotoStart: (id) => {
           if (!mountedRef.current) return;
           setPhotos((prev) =>
-            prev.map((p) => (p.id === id ? { ...p, status: 'processing', error: undefined } : p)),
+            prev.map((p) =>
+              p.id === id ? { ...p, status: 'processing', error: undefined } : p,
+            ),
           );
         },
         onPhotoSuccess: (id, _result, persisted) => {
@@ -927,7 +972,9 @@ export default function WorkbenchPage() {
         onPhotoError: (id, error, persisted) => {
           if (!mountedRef.current) return;
           setPhotos((prev) =>
-            prev.map((p) => (p.id === id ? (persisted ?? { ...p, status: 'failed', error }) : p)),
+            prev.map((p) =>
+              p.id === id ? (persisted ?? { ...p, status: 'failed', error }) : p,
+            ),
           );
           setRegenProgress((prev) => ({ ...prev, done: prev.done + 1 }));
         },
@@ -940,17 +987,65 @@ export default function WorkbenchPage() {
       if (!mountedRef.current) return;
       setPhotos(fresh);
 
-      toast.success('重生成完成', {
-        description: '成功 ' + summary.succeeded + ' 张 · 失败 ' + summary.failed + ' 张',
-      });
+      if (summary.canceled > 0) {
+        toast('已停止：成功 ' + summary.succeeded + ' / 失败 ' + summary.failed, {
+          description: summary.canceled + ' 张未开始处理',
+        });
+      } else {
+        toast.success('重生成完成', {
+          description: '成功 ' + summary.succeeded + ' 张 · 失败 ' + summary.failed + ' 张',
+        });
+      }
     } catch (error) {
       if (mountedRef.current) toast.error('重生成失败', { description: (error as Error).message });
     } finally {
       if (mountedRef.current) {
         setRegenerating(false);
+        setRegenStopping(false);
         setRegenProgress({ done: 0, total: 0 });
       }
     }
+  };
+
+  const handleStopRegenerate = (): void => {
+    stopRef.current = true;
+    setRegenStopping(true);
+    toast('正在停止…', { description: '已在处理的照片会完成本次请求' });
+  };
+
+  /**
+   * 0.8.9：重新生成所选——用户原话是「挑几张重做」。
+   * 勾中的照片不看状态一律重跑；含已有内容的先弹确认，避免悄悄覆盖。
+   */
+  const handleRegenerateSelected = (): void => {
+    const plan = planSelectedRegenerate(photos);
+    if (plan.targets.length === 0) {
+      toast('没有勾选照片', { description: '先勾选要重新生成的照片' });
+      return;
+    }
+    if (regenerating || batchStatus.status === 'running' || batchStatus.status === 'stopping') {
+      toast('还有任务在跑', { description: '等它结束，或先停止' });
+      return;
+    }
+    const copy = describeRegenerateConfirm(plan);
+    if (copy.needed) {
+      setRegenConfirm(plan);
+      return;
+    }
+    void runRegenerate(plan);
+  };
+
+  /**
+   * 0.3.5：一键重生成（换模型后尤其有用）。
+   * 对所有已成功 / 失败的照片重跑整篇识别，文字与评分一起刷新。
+   */
+  const handleRegenerateAll = async (): Promise<void> => {
+    const plan = planRegenerateAll(photos);
+    if (plan.targets.length === 0) {
+      toast('没有可重生成的照片', { description: '先批量生成，再用这里重跑' });
+      return;
+    }
+    await runRegenerate(plan);
   };
 
   /** 0.4.1：把全部文案复制成纯文本 */
@@ -1100,6 +1195,9 @@ export default function WorkbenchPage() {
     (p) => p.selected && (p.status === 'success' || project.exportSettings?.includeSkipped),
   );
 
+  // 0.8.9：确认框的文案跟着待确认的计划走；没挂计划时不渲染
+  const regenCopy = regenConfirm ? describeRegenerateConfirm(regenConfirm) : null;
+
   return (
     <div
       className={`min-h-dvh bg-paper ${settling ? 'ps-workbench-enter' : ''}`}
@@ -1193,10 +1291,16 @@ export default function WorkbenchPage() {
           filter={filter}
           onFilterChange={setFilter}
           onBatchGenerate={() => void handleBatchGenerate()}
-          onSelectAll={() => void handleToggleAll(true)}
-          onClearSelection={() => void handleToggleAll(false)}
+          onSelectAll={() => void handleSelectAllVisible()}
+          onClearSelection={() => void handleClearSelection()}
           running={batchStatus.status === 'running' || batchStatus.status === 'stopping'}
           onStop={handleStopBatch}
+          regenerating={regenerating}
+          regenStopping={regenStopping}
+          onStopRegenerate={handleStopRegenerate}
+          onRegenerateSelected={handleRegenerateSelected}
+          selectedGeneratedCount={selectionSummary.generated}
+          selectionText={selectionText}
           view={view}
           onViewChange={changeView}
           columns={columns}
@@ -1206,7 +1310,6 @@ export default function WorkbenchPage() {
           }
           scoring={scoring}
           onBatchScore={() => void handleBatchScore()}
-          regenerating={regenerating}
           regenDone={regenProgress.done}
           regenTotal={regenProgress.total}
           onRegenerateAll={() => void handleRegenerateAll()}
@@ -1382,6 +1485,29 @@ export default function WorkbenchPage() {
               }}
             >
               移到回收站
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      {/* 0.8.9：重新生成所选——勾选里含已生成内容时，先说清楚会覆盖几张 */}
+      <AlertDialog open={regenConfirm !== null} onOpenChange={(v) => !v && setRegenConfirm(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{regenCopy?.title ?? '重新生成所选照片？'}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {regenCopy?.description ?? ''}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>取消</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                const plan = regenConfirm;
+                setRegenConfirm(null);
+                if (plan) void runRegenerate(plan);
+              }}
+            >
+              {regenCopy?.confirmLabel ?? '重新生成'}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

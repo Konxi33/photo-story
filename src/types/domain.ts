@@ -392,6 +392,13 @@ export interface AppSettings {
   autoCheckUpdates?: boolean;
   /** 0.8.0：动效偏好（档位 + 分区域开关），见 src/lib/motion-prefs.ts */
   motion?: MotionSettings;
+  /**
+   * 0.8.9：导出完成后自动体检。
+   * 打出来的稿子先用本地几何规则量一遍（压出页边 / 重叠 / 截字 / 空白页 / 版心太空），
+   * 确认有硬伤就把量出来的数字交给模型判一次「能不能交出去」，并把问题列给用户看。
+   * 关掉后不量也不调模型。
+   */
+  exportAudit?: boolean;
 }
 
 /** AI 服务商预设 */
@@ -557,6 +564,33 @@ export interface ExportError {
   code: PhotoErrorCode;
   message: string;
   raw?: string;
+}
+
+/* ------------------------- 0.8.9：导出体检 ------------------------- */
+
+/** AI 对一份导出稿的判定 */
+export type ExportAuditVerdict = 'print_ready' | 'needs_touchup' | 'broken';
+
+export interface ExportAuditIssue {
+  level: 'bad' | 'warn';
+  /** 第几页（1 起）；不填表示整份文档 */
+  page?: number;
+  message: string;
+}
+
+export interface ExportAuditResult {
+  verdict: ExportAuditVerdict;
+  summary: string;
+  issues: ExportAuditIssue[];
+  /** 具体怎么改，按影响排序 */
+  fixes: string[];
+  meta: {
+    model: string;
+    promptVersion: string;
+    latencyMs: number;
+    responseFormat: ResponseFormatMode;
+  };
+  usage?: AnalyzeUsage;
 }
 
 export interface ExportResult {

@@ -24,7 +24,16 @@ import type {
 } from '@/types/domain';
 
 import { buildDocument } from './document';
+import {
+  beginWordAudit,
+  buildDocxReport,
+  endWordAudit,
+  type ExportAuditReport,
+  type PageKind,
+} from './audit';
 import { withEdition } from './edition';
+import { exportContentCm, exportContentHeightCm } from './metrics';
+import { planOverviewGrid } from './overview';
 import { applyFrame } from './frame';
 import { clearImageCache, encodeImageForDocx, type EncodedImage } from './image-encode';
 import { saveDocument } from './output';
@@ -85,7 +94,34 @@ function qualityLabel(quality: ImageQuality): string {
   return '标准';
 }
 
-export async function exportToDocx(params: ExportToDocxParams): Promise<ExportResult> {
+/** 0.8.9：体检单里「正文之前有哪些页」—— 只为了给页编号，不影响排版 */
+function reportFrontPages(
+  settings: ExportSettings,
+  photoCount: number,
+  chapterCount: number,
+): PageKind[] {
+  const front: PageKind[] = [];
+  if (settings.includeCover) front.push('cover');
+  if (settings.includeOverview && photoCount > 0) {
+    const grid = planOverviewGrid({
+      count: photoCount,
+      contentWidthCm: exportContentCm(settings),
+      contentHeightCm: exportContentHeightCm(settings),
+      minColumns: settings.overviewColumns,
+      maxColumns: 6,
+    });
+    const perPage = Math.max(1, grid.columns * grid.rowsPerPage);
+    const pages = Math.max(1, Math.ceil(photoCount / perPage));
+    for (let i = 0; i < pages; i += 1) front.push('overview');
+  }
+  if (settings.preface && settings.preface.trim().length > 0) front.push('prose');
+  for (let i = 0; i < chapterCount; i += 1) front.push('chapter');
+  return front;
+}
+
+export async function exportToDocx(
+  params: ExportToDocxParams,
+): Promise<ExportResult & { report?: ExportAuditReport }> {
   const { project, photos, onProgress, outputDir } = params;
   // 0.8.8：Word 有自己的一份版面（排版台 · Word）；没单独存过就跟 PDF 那份
   const settings = withEdition(params.settings, 'word');
@@ -178,6 +214,8 @@ export async function exportToDocx(params: ExportToDocxParams): Promise<ExportRe
         chapters = [];
       }
 
+      // 0.8.9：排版时把「每页印了什么、哪些块被让位」记下来，作为导出体检的原料
+      beginWordAudit();
       const document = buildDocument({
         project,
         photos,
@@ -188,7 +226,6 @@ export async function exportToDocx(params: ExportToDocxParams): Promise<ExportRe
         exportDate,
         chapters,
       });
-
       onProgress?.({
         stage: 'packing',
         current: photos.length,
@@ -198,6 +235,7 @@ export async function exportToDocx(params: ExportToDocxParams): Promise<ExportRe
 
       const blob = await Packer.toBlob(document);
       const bytes = blob.size;
+      const pageNotes = endWordAudit();
 
       if (bytes > HARD_SIZE_LIMIT_MB * MB) {
         if (step < QUALITY_LADDER.length - 1) continue;
@@ -236,6 +274,12 @@ export async function exportToDocx(params: ExportToDocxParams): Promise<ExportRe
         durationMs: Date.now() - startedAt,
         downgraded,
         filePath: saved.filePath,
+        report: buildDocxReport({
+          fileName,
+          photoCount: photos.length,
+          front: reportFrontPages(settings, photos.length, chapters.length),
+          notes: pageNotes,
+        }),
       };
     }
 

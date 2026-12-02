@@ -278,6 +278,43 @@ function excerpt(raw: string): string {
   return raw.slice(0, RAW_EXCERPT_LIMIT);
 }
 
+/**
+ * 0.8.9：被长度上限截断的回复，修完括号也只是个「半张照片」的对象 —— 少了 technique/tags/
+ * mood/alt，schema 直接判不合格，整张照片白生成。这里把缺的段落补成空串，只要
+ * title / story 至少有一项真的写出来了，就让这张照片过（导出版式对空块本来就会跳过）。
+ */
+function fillTruncatedAnalysis(parsed: unknown): { value: unknown; truncated: boolean } {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { value: parsed, truncated: false };
+  }
+  const obj = parsed as Record<string, unknown>;
+  const title = typeof obj.title === 'string' ? obj.title.trim() : '';
+  const story = typeof obj.story === 'string' ? obj.story.trim() : '';
+  if (!title && !story) return { value: parsed, truncated: false };
+  const rawTechnique =
+    obj.technique && typeof obj.technique === 'object' && !Array.isArray(obj.technique)
+      ? (obj.technique as Record<string, unknown>)
+      : {};
+  const technique = {
+    composition: '',
+    lighting: '',
+    color: '',
+    lens: '',
+    post: '',
+    ...rawTechnique,
+  };
+  return {
+    value: {
+      tags: [],
+      mood: '',
+      alt: '',
+      ...obj,
+      technique,
+    },
+    truncated: true,
+  };
+}
+
 function stripBom(text: string): string {
   return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
 }
@@ -293,9 +330,94 @@ function extractJsonText(raw: string): string | null {
   }
 
   const start = text.indexOf('{');
+  if (start === -1) return null;
   const end = text.lastIndexOf('}');
-  if (start === -1 || end === -1 || end <= start) return null;
+  if (end <= start) {
+    // 0.8.9：没有右括号 = 模型被 length 截断。以前这里直接回 null，
+    // 「输出太长」就被报成「响应里找不到 JSON 对象」，看不出真因。
+    // 截断的 JSON 在开头部分仍然是有效内容，交给 repairJson 补一次。
+    return text.slice(start);
+  }
   return text.slice(start, end + 1);
+}
+
+/** 扫一遍已输出的 JSON 片段，返回还需要补哪些闭合符号；结构不合法时回 null。 */
+function closingFor(fragment: string): string | null {
+  const stack: string[] = [];
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < fragment.length; i += 1) {
+    const ch = fragment[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === '{') stack.push('}');
+    else if (ch === '[') stack.push(']');
+    else if (ch === '}' || ch === ']') {
+      if (stack.pop() !== ch) return null;
+    }
+  }
+  if (inString) return null;
+  return stack.reverse().join('');
+}
+
+/**
+ * 0.8.9：把被截断的 JSON 补成能解析的对象。
+ *
+ * 做法是从尾巴往前找「最后一个结构完整的位置」（引号闭合处、逗号、括号之后），
+ * 在那里截断、补上闭合括号，再试一次 JSON.parse。最多回溯 400 个候选点，
+ * 不会因为一段坏输出卡住。
+ *
+ * 只补括号、不编内容：补完还缺必填字段的话，zod 会照样判 SCHEMA_INVALID，
+ * 那样用户看到的是「字段缺失」而不是「不是 JSON」，更好排查。
+ */
+function repairJson(text: string): unknown | null {
+  const start = text.indexOf('{');
+  if (start === -1) return null;
+  const body = text.slice(start);
+
+  const candidates: number[] = [];
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < body.length; i += 1) {
+    const ch = body[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') {
+        inString = false;
+        candidates.push(i + 1);
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === '{' || ch === '[' || ch === '}' || ch === ']' || ch === ',') {
+      candidates.push(i + 1);
+    }
+  }
+
+  const floor = Math.max(0, candidates.length - 400);
+  for (let index = candidates.length - 1; index >= floor; index -= 1) {
+    const head = body.slice(0, candidates[index]).replace(/,\s*$/, '');
+    const closers = closingFor(head);
+    if (!closers) continue;
+    try {
+      return JSON.parse(head + closers);
+    } catch {
+      /* 这个裁切点不成立，往前再试 */
+    }
+  }
+  return null;
 }
 
 export function parsePhotoAnalysis(
@@ -316,17 +438,25 @@ export function parsePhotoAnalysis(
   }
 
   let parsed: unknown;
+  let truncated = false;
   try {
     parsed = JSON.parse(jsonText);
   } catch (error) {
-    return {
-      ok: false,
-      error: {
-        code: 'JSON_PARSE',
-        message: (error as Error).message,
-        raw: excerpt(raw),
-      },
-    };
+    // 0.8.9：被截断的 JSON 先尝试补括号，补得回来就继续走 schema 校验
+    parsed = repairJson(jsonText);
+    if (parsed === null) {
+      return {
+        ok: false,
+        error: {
+          code: 'JSON_PARSE',
+          message: (error as Error).message,
+          raw: excerpt(raw),
+        },
+      };
+    }
+    const filled = fillTruncatedAnalysis(parsed);
+    parsed = filled.value;
+    truncated = filled.truncated;
   }
 
   const result = PhotoAnalysisSchema.safeParse(parsed);
@@ -342,7 +472,10 @@ export function parsePhotoAnalysis(
   }
 
   const normalized = normalizePhotoAnalysis(result.data as PhotoAnalysis, options);
-  return { ok: true, data: normalized.data, warnings: normalized.warnings };
+  const warnings = truncated
+    ? [...normalized.warnings, '模型输出被长度上限截断，这一页的拍摄手法/标签等段落可能不完整（可以重试这一张）']
+    : normalized.warnings;
+  return { ok: true, data: normalized.data, warnings };
 }
 
 /* ------------------------------ 单独评分解析 ------------------------------ */
@@ -375,10 +508,13 @@ export function parsePhotoScore(raw: string): ParseScoreResult {
   try {
     parsed = JSON.parse(jsonText);
   } catch (error) {
-    return {
-      ok: false,
-      error: { code: 'JSON_PARSE', message: (error as Error).message, raw: excerpt(raw) },
-    };
+    parsed = repairJson(jsonText);
+    if (parsed === null) {
+      return {
+        ok: false,
+        error: { code: 'JSON_PARSE', message: (error as Error).message, raw: excerpt(raw) },
+      };
+    }
   }
 
   const result = ScoreOnlySchema.safeParse(parsed);

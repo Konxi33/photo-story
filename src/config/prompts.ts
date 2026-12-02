@@ -36,7 +36,7 @@ import {
   getStoryLength,
   getTitleStyle,
 } from '@/config/styles';
-import { TITLE_SHAPE_LABELS, countTitleShapes, looksLikeDashTemplate, type TitleShape } from '@/lib/ai/title-doctor';
+import { TITLE_SHAPE_LABELS, commaTemplateCount, countTitleShapes, looksLikeDashTemplate, type TitleShape } from '@/lib/ai/title-doctor';
 import type { AnalyzeStyleOptions } from '@/types/domain';
 
 export const SYSTEM_PROMPT = `你是一位给摄影画册写图注的编辑，也写短篇的图文随笔。你的活儿是：看一张照片，写一段短文字，再给这一页起一个名字。
@@ -100,8 +100,9 @@ export const SYSTEM_PROMPT = `你是一位给摄影画册写图注的编辑，�
 破折号模板（X—Y）整本书**最多两张**，超了就是模板。
 
 五种写法（本次只用【本次写作要求】指定的那一种，一批照片统一，不许每张换）：
-1. 地点与时刻：具体地点 + 时间刻度，中间一个逗号，不带形容 ——「青石桥，清晨五点」「渡口」
-   「1978，汉口」「七楼，雨后」「北岸，十一月」。句法：地点（可省）+ 逗号 + 时刻（可省），没有动词。
+1. 就地命名：给画面里最具体的那件东西、那个位置、或那一格时间起名，只起名、不套格式 ——
+   「空椅子」「渡口」「末班」「雨棚」「1978，汉口」「十一点」。句法：一个具体名词，最多再挂一个词；
+   **不许每张都写成「地点，时刻」**（「桥下，深夜十一点」这类属于档案编号，整批最多两张）。
 2. 处境：写这个人或这件东西此刻**在什么处境里**，名词短语，不写画面清单 ——「绝望」「日间沉睡者」
    「最后一班」「在等一场雨」「无处可去」。句法：一个处境落在具体的人或物上，没有谓语。
 3. 关系：把画面里两件事的关系摆出来，对立、互相看着、旧的压着新的 ——「乳汁与肌肉」「看与被看」
@@ -228,7 +229,7 @@ export const USER_PROMPT_TEMPLATE = `请观察这张照片，输出严格 JSON�
 
 字段与字数（务必严格遵守，超长会破坏排版）：
 {
-  "title": "标题，字数必须落在【本次写作要求】的「标题字数」区间里（不是 1–14 字，以下面那段为准），命名法照那里指定的那一种写（地点与时刻 / 处境 / 关系 / 临界点 / 无题编号）；不许写成描述完整的句子，不许写破折号模板（X—Y），也不许写成道具标签",
+  "title": "标题，字数必须落在【本次写作要求】的「标题字数」区间里（不是 1–14 字，以下面那段为准），命名法照那里指定的那一种写（就地命名 / 处境 / 关系 / 临界点 / 无题编号）；就地命名就是给画面里最具体的那件东西、那个位置或那一格时间起名（「空椅子」「渡口」「末班」），不是每张都凑成「A，B」两段式；不许写成描述完整的句子，不许写破折号模板（X—Y），也不许写成道具标签",
   "story": "故事，字数必须落在【本次写作要求】的「故事长度」区间里，从五种句子里挑至少三种，顺序自定，必须有画面证据与一处小细节",
   "technique": {
     "composition": "构图，≤18 字",
@@ -387,6 +388,17 @@ function buildStyleBlock(style?: AnalyzeStyleOptions): string {
       dashUsed >= 2
         ? `这批里已经有 ${String(dashUsed)} 张标题用了破折号模板（X—Y），额度用完 —— 这一张绝对不许再用破折号。`
         : `这批里用了破折号模板的标题有 ${String(dashUsed)} 张，整本额度两张，接下来尽量一张都不用。`,
+    );
+  }
+
+  // 0.8.9：「地点，时刻」两段式单独报数 —— 用户真实项目里 20 张有 12 张是这个结构，
+  // 一整本读下来像档案目录。这里直接给额度：两张之后再用逗号就是不合格。
+  const commaUsed = commaTemplateCount(usedTitles);
+  if (usedTitles.length > 0) {
+    lines.push(
+      commaUsed >= 2
+        ? `这批里已经有 ${String(commaUsed)} 张标题是「A，B」两段式（「桥底，凌晨」这种）。额度用完 —— 这一张**不许出现逗号**，只写一个具体的名字。`
+        : `这批里「A，B」两段式的标题已有 ${String(commaUsed)} 张，整本额度两张，能不用就不用。`,
     );
   }
 

@@ -196,6 +196,8 @@ export default function SettingsPage() {
   // 0.5.4：固定的导出目录（导出时不再每次都弹保存框）
   const [exportDir, setExportDir] = useState('');
   const [revealAfterExport, setRevealAfterExport] = useState(true);
+  /** 0.8.9：导出后体检（默认开） */
+  const [exportAudit, setExportAudit] = useState(true);
 
   // 0.6.1：打开软件先落在哪、排版台默认用哪套模板
   const [startPage, setStartPage] = useState<'home' | 'projects' | 'keep'>('home');
@@ -363,6 +365,7 @@ export default function SettingsPage() {
         setDefaultFrame(s.defaultFrame ?? 'none');
         setExportDir(s.exportDir ?? '');
         setRevealAfterExport(s.revealAfterExport !== false);
+        setExportAudit(s.exportAudit !== false);
         setAutoCheckUpdates(s.autoCheckUpdates !== false);
         setStartPage(s.startPage ?? 'home');
         setDefaultLayoutPreset(s.defaultLayoutPreset ?? 'photobook');
@@ -472,6 +475,7 @@ export default function SettingsPage() {
       defaultFrame,
       exportDir,
       revealAfterExport,
+      exportAudit,
       autoCheckUpdates,
       startPage,
       defaultLayoutPreset,
@@ -573,6 +577,7 @@ export default function SettingsPage() {
         defaultFrame,
         exportDir,
         revealAfterExport,
+        exportAudit,
         autoCheckUpdates,
         startPage,
         defaultLayoutPreset,
@@ -1586,6 +1591,16 @@ export default function SettingsPage() {
               aria-label="导出后定位文件"
               checked={revealAfterExport}
               onCheckedChange={setRevealAfterExport}
+            />
+          </Row>
+          <Row
+            label="导出后体检"
+            desc="导出完成后量一遍版面（压出页边、内容重叠、文字被裁、空白页），再让模型按排版总监的口径判一次能不能交出去。只读不写，不会改动文件"
+          >
+            <Switch
+              aria-label="导出后体检"
+              checked={exportAudit}
+              onCheckedChange={setExportAudit}
             />
           </Row>
           <Field label="数据目录">

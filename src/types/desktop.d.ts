@@ -12,6 +12,24 @@ export interface PdfExportResult {
   filePath?: string;
   canceled?: boolean;
   error?: string;
+  /** 0.8.9：导出体检 —— 在同一个已排好的页面上量出来的尺寸指标 */
+  audit?: {
+    pageCount: number;
+    pageWidthMm: number;
+    pageHeightMm: number;
+    pages: {
+      kind: string;
+      blocks: number;
+      images: number;
+      chars: number;
+      fill: number;
+      bottomGapMm: number;
+      outside: number;
+      overflowMm: number;
+      clipped: number;
+      overlaps: number;
+    }[];
+  } | null;
 }
 
 /** 0.5.7：update:check 的返回（失败时只有 ok:false 与 error） */

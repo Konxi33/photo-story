@@ -37,7 +37,7 @@ describe('标题命名法目录（五种）', () => {
   });
 
   it('语感参照只有这五类的写法，且不含破折号模板', () => {
-    expect(TITLE_EXAMPLES).toContain('青石桥，清晨五点');
+    expect(TITLE_EXAMPLES).toContain('空椅子');
     expect(TITLE_EXAMPLES).toContain('绝望');
     expect(TITLE_EXAMPLES).toContain('乳汁与肌肉');
     expect(TITLE_EXAMPLES).toContain('离开栖息处');
@@ -95,7 +95,7 @@ describe('提示词里的命名法', () => {
 
   it('提示词里有五种写法的名字，没有旧 id 的英文名', () => {
     // 五种写法那一节在 SYSTEM_PROMPT 里（buildAnalyzePrompt 只拼「本次写作要求」）
-    for (const label of ['地点与时刻', '处境', '关系', '临界点', '无题 / 编号']) {
+    for (const label of ['就地命名', '处境', '关系', '临界点', '无题 / 编号']) {
       expect(SYSTEM_PROMPT).toContain(label);
     }
     expect(/literary|cinematic|concise|poetic/.test(SYSTEM_PROMPT)).toBe(false);

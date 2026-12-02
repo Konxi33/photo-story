@@ -42,6 +42,33 @@ function cutLongSentence(sentence: string, max: number): string {
   return head.join('').replace(/[，、；：,;:]+$/, '') + '。';
 }
 
+const SENTENCE_END = /[。！？!?…]$/;
+
+/**
+ * 0.8.9：把「半句话」收干净。
+ *
+ * 模型偶尔会被长度上限截断（finish_reason='length'），或者自己写到一半停下，
+ * 正文最后会留下 `再看，他右脚旁那片草，` 这种尾巴。以前这种文本照样落库、
+ * 照样印进画册，读者一眼就能看出是机器写的。
+ *
+ * 这里只做一件事：如果结尾不是句号/问号/叹号/省略号，就退到最后一个完整句；
+ * 整段都没有句末标点（很短的一段话）就原样保留，不把内容清空。
+ */
+export function trimDanglingTail(story: string): string {
+  const text = story.replace(/\r\n/g, '\n').trimEnd();
+  if (!text || SENTENCE_END.test(text)) return story;
+  const chunks = splitSentences(text);
+  if (chunks.length === 0) return story;
+  const kept: string[] = [];
+  for (const chunk of chunks) {
+    if (SENTENCE_END.test(chunk)) kept.push(chunk);
+    else if (kept.length === 0) return story; // 第一句就没写完：宁可原样，也不清空
+    else break;
+  }
+  const result = kept.join('');
+  return result.trim() ? result : story;
+}
+
 /**
  * 按区间裁剪故事。
  * - 超上限：整句整句地减，直到落进区间；最后一句实在放不下就丢掉它
@@ -58,7 +85,9 @@ export function fitStoryToRange(
   const min = Math.max(1, Math.min(Math.floor(range.min), max));
   const total = countStoryChars(text);
   if (total <= max) {
-    return { text, trimmed: false, short: total < min };
+    // 0.8.9：长度合格也要把截断留下的半句话收干净
+    const tidy = trimDanglingTail(text);
+    return { text: tidy, trimmed: tidy !== text, short: countStoryChars(tidy) < min };
   }
 
   const sentences = splitSentences(text);

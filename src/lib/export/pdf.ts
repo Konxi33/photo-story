@@ -30,6 +30,7 @@ import { GRID_HEADING_RESERVE_CM, buildGridPhotoPage } from './pdf-grid';
 import { exportContentCm, exportContentHeightCm, exportMarginCm } from './metrics';
 import { HEAD_FONT_CSS, bodyFontOption, headFontOption, normalizeExportSettings, paperTintOption } from './bookStyle';
 import { withEdition } from './edition';
+import { buildPdfReport, type ExportAuditReport } from './audit';
 import { type PageEnv, designCss, renderChapterPage, renderFigurePage } from './pdf-design';
 import { makeFont, measureLines, singleLineWidthMm, PT_TO_MM } from './text-measure';
 import { looksLikeChapterNumber, pageStyle } from './typography';
@@ -446,6 +447,20 @@ export async function buildAlbumHtml(params: ExportPdfParams): Promise<string> {
   // 缩略图下面的标题按真实字宽先量再缩（列宽 = (版心 - 列间距) / 列数）
   const ovCellW = (layout.contentW - (ovCols - 1) * 4) / ovCols;
   const ovTitleW = Math.max(10, ovCellW - 3.2);
+  // 0.8.9：缩略图墙不能一坨堆在页面顶上、底下空半页（用户原话「半成品的感觉」，
+  // 导出体检也量到总览页底部空 57mm、版心只填了 78%）。按张数把行距撑开，
+  // 撑到 20mm 还留空就把整面墙往下沉一半，让上下留白对称。
+  const ovRows = Math.max(1, Math.ceil(ovCount / ovCols));
+  const ovCellH = ovCellW / 1.5 + 7.6; // 3:2 图 + 图注一行（1.8mm 间距 + 8.5pt 行高）
+  const ovHeadH = 20; // CONTENTS / 总览 / 张数 那一行 + 分隔线
+  const ovAvailH = layout.contentH - ovHeadH;
+  const ovWall = ovRows * ovCellH;
+  const ovGapMm =
+    ovRows > 1 ? Math.max(5, Math.min(20, (ovAvailH - ovWall) / (ovRows - 1))) : 5;
+  const ovWallH = ovWall + (ovRows - 1) * ovGapMm;
+  const ovSlack = ovAvailH - ovWallH;
+  // 只剩十几毫米就当没有，装得很体面的画册不会为这点空隙刻意下沉。
+  const ovTopPadMm = ovSlack > 26 ? Math.min(40, Math.round(ovSlack * 0.5)) : 0;
   const overview = settings.includeOverview
     ? `<section class="page break ov">
          <div class="ov-head">
@@ -453,7 +468,7 @@ export async function buildAlbumHtml(params: ExportPdfParams): Promise<string> {
            <h2 class="ov-title">总览</h2>
            <span class="ov-count">${items(photos).length} 张</span>
          </div>
-         <div class="ov-grid cols-${ovCols}">
+         <div class="ov-grid cols-${ovCols}" style="row-gap:${ovGapMm.toFixed(1)}mm;margin-top:calc(3mm + ${ovTopPadMm}mm)">
            ${items(photos)
              .map(
                ({ photo }) => {
@@ -510,10 +525,11 @@ export async function buildAlbumHtml(params: ExportPdfParams): Promise<string> {
 
   const figMaxH = Math.round(layout.contentH * 0.46);
   const coverMinH = Math.round(layout.contentH - 12);
-  // 封面照片高度必须跟着版心走：写死 148mm 在 A5 上（版心 178mm）会和下面的标题块
-  // 一起超过一页，封面被拆成「照片一页 + 标题一页」（A5 + 装订线的用例实测 3 页）。
-  // 留 96mm 给标题块（27pt 书名 + 副题 + 日期 + 页边距，实测约 60mm，余量给长书名折行）。
-  const coverPhotoH = Math.max(28, Math.min(148, Math.round(layout.contentH - 96)));
+  // 0.8.9：封面照片不再写死高度 —— 写死 148mm 时版心 253mm、标题块约 60mm，
+  // 底下会剩 40mm 空白（导出体检实测封面底部空 46mm、版心只填 82%）。
+  // 现在照片是 flex 子项，标题块高度自然量出来，剩下多少照片就吃多少，
+  // 一行字永远贴着纸的下沿，A4 / A5 / 横版都是满的。
+  const coverPhotoMinH = Math.max(40, Math.round(layout.contentH * 0.4));
   // 0.8.3：整张纸的尺寸。以前只把纸色刷在「版心」里，四周页边距是打印机的白纸，
   // 于是选了米白/夜色也只看到中间一块色 —— 用户说「我选米白色背景但背景还是白色」。
   // 现在 @page 的边距交给每页自己的 padding，页面盒子铺满整张纸，纸色才能铺满。
@@ -570,9 +586,10 @@ export async function buildAlbumHtml(params: ExportPdfParams): Promise<string> {
   .page.blank { break-before: page; }
   .cover { display:flex; flex-direction:column; justify-content:flex-start;
     text-align:left; break-inside:avoid; }
-  .cover-photo { width:100%; height:${coverPhotoH}mm; overflow:hidden; margin:0 0 14mm; }
+  /* 0.8.9：照片吃满剩余高度（flex:1），标题块贴纸底 —— 封面不再「图在上、字在中、下面空一块」 */
+  .cover-photo { width:100%; flex:1 1 auto; min-height:${coverPhotoMinH}mm; overflow:hidden; margin:0 0 14mm; }
   .cover-photo img { width:100%; height:100%; object-fit:cover; display:block; }
-  .cover-block { display:block; }
+  .cover-block { display:block; margin-block:auto; }
   .cover-kicker { margin:0 0 6mm; font-size:7.5pt; letter-spacing:.32em; color:var(--ink-soft);
     font-variant-numeric: tabular-nums; }
   .cover h1 { font-size: 27pt; margin: 0; letter-spacing:.02em; line-height:1.25; font-weight:600; }
@@ -751,6 +768,8 @@ export interface PdfResult {
   canceled?: boolean;
   fallback?: boolean;
   error?: string;
+  /** 0.8.9：导出体检单 */
+  report?: ExportAuditReport;
 }
 
 export async function exportToPdf(params: ExportPdfParams): Promise<PdfResult> {
@@ -760,7 +779,7 @@ export async function exportToPdf(params: ExportPdfParams): Promise<PdfResult> {
   const layout = resolveLayout(params.settings);
 
   if (api?.exportPdf) {
-    return api.exportPdf({
+    const result = await api.exportPdf({
       html,
       defaultName,
       dir: (params.outputDir ?? '').trim() || undefined,
@@ -770,6 +789,24 @@ export async function exportToPdf(params: ExportPdfParams): Promise<PdfResult> {
       marginMm: layout.marginMm,
       gutterMm: layout.gutterMm,
     });
+
+    // 0.8.9：主进程在同一张页面上量了尺寸 —— 整理成体检单
+    const report =
+      result.ok && result.audit
+        ? buildPdfReport({
+            fileName: defaultName,
+            photoCount: params.photos.length,
+            measured: result.audit,
+          })
+        : undefined;
+
+    return {
+      ok: result.ok,
+      filePath: result.filePath,
+      canceled: result.canceled,
+      error: result.error,
+      report,
+    };
   }
 
   // 浏览器环境：打开打印窗口，让系统另存为 PDF

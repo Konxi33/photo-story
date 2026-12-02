@@ -40,6 +40,7 @@ import { type BlockContext, buildPhotoSection, renderBlock } from './body';
 import { type CanvasCell, planCanvasPage } from './canvas';
 import { lineHeightMm, makeFont, measureLines, normalizeText } from './text-measure';
 import { blockHasContent } from './bands';
+import { recordWordPage } from './audit';
 import { type PhotoBlockId, resolveBlocks } from './blocks';
 import { layoutOrder } from './layout';
 import { buildRunStyle } from './fonts';
@@ -85,6 +86,13 @@ const NO_BORDERS = {
   insideHorizontal: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
   insideVertical: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
 };
+
+/**
+ * 0.8.9：两栏之间的呼吸。
+ * 原来左右各留 120 twips（0.21cm），两栏正文几乎贴在一起，缩略看像右边那栏「压」在正文上；
+ * 现在合计 0.53cm，跟 PDF 里两栏的栏间距对齐。
+ */
+const COLUMN_GAP_TWIPS = 300;
 
 /* ----------------------------- 文字裁剪 ----------------------------- */
 
@@ -568,24 +576,6 @@ export interface CanvasBandsParams {
  *   · 把画布原样翻译成 docx 表格（vMerge + rowSpan + HeightRule.EXACT）→ Word 里
  *     整页塌掉：标题消失、正文被截成「雨停之后，车…」。docx 的行高不裁内容，
  *     跨行合并也不会像浏览器那样撑开。
- *   · 按画布「一行一张表带、共 12 列」→ 第 18/19 行只有右栏有块，左栏留两行空白
- *     （用户看到的「参数和拍摄手法之间空一大块」）；而且每行独立估高再相加，
- *     比真实排版高 30% 以上，「类别」被挤到下一页 —— 一张白纸上只有一行「类别：雨夜」。
- *
- * 现在：
- *   · 占满整幅的块（标题、大图、类别）→ 通栏，挨着往下排；
- *   · 其余连续的窄块 → 合并成**一个两栏区**：按中轴线分左右，左栏一块、右栏一块，
- *     栏高取两边较高者。这样既保留「正文在左、评分/标签在右」的画布观感，
- *     又不会为空行付白纸，也不会把高度估虚高。
- *   · 高度一律不写死，全部交给 Word 自然撑开 —— 字永远不会被裁、被压。
- */
-/**
- * 0.8.7：Word 照排版台排 —— 「通栏块 + 两栏区」的混合结构。
- *
- * 历史教训（都踩过）：
- *   · 把画布原样翻译成 docx 表格（vMerge + rowSpan + HeightRule.EXACT）→ Word 里
- *     整页塌掉：标题消失、正文被截成「雨停之后，车…」。docx 的行高不裁内容，
- *     跨行合并也不会像浏览器那样撑开。
  *   · 按画布「一行一条表带、共 12 列」→ 第 18/19 行只有右栏有块，左栏留两行空白
  *     （用户看到的「参数和拍摄手法之间空一大块」）；而且每行独立估高再相加，
  *     比真实排版高 30% 以上，「类别」被挤到下一页 —— 一张白纸上只有一行「类别：雨夜」。
@@ -813,10 +803,38 @@ export function buildCanvasBandsSection(params: CanvasBandsParams): (Paragraph |
     kept = blocksWithContent();
     textHeightCm = textHeightOf(kept);
   }
+  // 0.8.9：图给到「剩下的空间」为止。
+  // 原来硬顶 13cm，横构图照片按 3:2 算只占 16.6/1.5=11cm 高就被宽度卡住，
+  // 而这一页预算算的是 13cm —— 差出来的 2cm 全变成页底的空白，
+  // 一张张翻过去就是「每页都排到一半」。现在上限放到 18cm（A4 版心高才 25.3），
+  // 横构图仍然被宽度卡住，竖构图则真的能吃满高度。
   const imageHeightCm = Math.max(
     4.6,
-    Math.min(13, contentHeightCm - headingCm - textHeightCm - 0.3),
+    Math.min(18, contentHeightCm - headingCm - textHeightCm - 0.3),
   );
+  // 实际占多高要看图的长边：竖构图吃满 imageHeightCm，横构图被版心宽卡住。
+  const imageAspect = params.image ? params.image.width / Math.max(1, params.image.height) : 1.5;
+  const imageFillCm = Math.min(imageHeightCm, contentCm / Math.max(0.2, imageAspect));
+
+  // 0.8.9：把这一页的「处方」记下来，导出后交给体检（不用再解析 docx）
+  {
+    const printed: PhotoBlockId[] = [];
+    for (const block of kept) {
+      if ('wide' in block) printed.push(block.wide.id);
+      else {
+        for (const cell of block.region.left) printed.push(cell.id);
+        for (const cell of block.region.right) printed.push(cell.id);
+      }
+    }
+    recordWordPage({
+      photoId: photo.id,
+      blocks: printed,
+      dropped: YIELD_ORDER.filter((id) => dropped.has(id)),
+      imageHeightCm: imageFillCm,
+      textHeightCm,
+      contentHeightCm,
+    });
+  }
 
   const mkCtx = (widthCm: number): BlockContext => ({
     photo,
@@ -871,10 +889,12 @@ export function buildCanvasBandsSection(params: CanvasBandsParams): (Paragraph |
 
   // 0.8.8：内容不满一页时，把整块「版」往下推一点，让它在页心里坐得稳。
   // 全部顶死在页首、底下空一大片，读起来像「排到一半没内容了」；
-  // 画册里这种单张版都是把图版放在光学中心。最多推 2.2cm，绝不多占。
-  const slackCm = contentHeightCm - headingCm - textHeightCm - imageHeightCm;
-  if (slackCm > 2.4) {
-    out.push(spacerParagraph(Math.min(slackCm * 0.4, 2.2)));
+  // 画册里这种单张版都是把图版放在光学中心。
+  // 0.8.9：按「图实际占多高」算剩余 —— 横构图被宽度卡住时会有余量，
+  // 这时候把它对半分到页首和页底，一页就真的满了（原来是全堆在页底）。
+  const slackCm = contentHeightCm - headingCm - textHeightCm - imageFillCm;
+  if (slackCm > 1.4) {
+    out.push(spacerParagraph(Math.min(slackCm * 0.5, 6)));
   }
 
   const cellMargin = { top: 0, bottom: 0, left: 0, right: 0 };
@@ -908,12 +928,12 @@ export function buildCanvasBandsSection(params: CanvasBandsParams): (Paragraph |
             children: [
               new TableCell({
                 width: { size: leftTwips, type: WidthType.DXA },
-                margins: { ...cellMargin, right: 120 },
+                margins: { ...cellMargin, right: COLUMN_GAP_TWIPS },
                 children: leftKids.length > 0 ? leftKids : [new Paragraph({ text: '' })],
               }),
               new TableCell({
                 width: { size: rightTwips, type: WidthType.DXA },
-                margins: { ...cellMargin, left: 120 },
+                margins: { ...cellMargin, left: COLUMN_GAP_TWIPS },
                 children: rightKids.length > 0 ? rightKids : [new Paragraph({ text: '' })],
               }),
             ],

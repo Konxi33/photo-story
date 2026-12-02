@@ -1,7 +1,7 @@
 // src/components/workbench/PhotoEditorSheet.tsx
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Images, Sparkles, Wand2 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -21,9 +21,22 @@ import { loadAnalyzeStyle } from '@/lib/ai/analyze-style';
 import { deriveSceneTitle } from '@/lib/ai/polish';
 import { formatAperture, formatShutter, type ExifInfo } from '@/lib/image/exif';
 import { AssetRepository, PhotoRepository } from '@/lib/db';
-import { DEFAULT_STORY_LENGTH, DEFAULT_TITLE_RANGE, clampTitleRange, getStoryLength } from '@/config/styles';
+import {
+  createEditorDraftSaver,
+  draftFromAnalysis,
+  draftToAnalysis,
+  type EditorDraft,
+  type EditorDraftSaver,
+  type EditorSaveState,
+} from '@/lib/workbench/editor-draft';
+import {
+  DEFAULT_STORY_LENGTH,
+  DEFAULT_TITLE_RANGE,
+  clampTitleRange,
+  getStoryLength,
+} from '@/config/styles';
 import { cn } from '@/lib/utils';
-import type { Photo, PhotoAnalysis, Technique } from '@/types/domain';
+import type { Photo, PhotoAnalysis } from '@/types/domain';
 
 interface PhotoEditorSheetProps {
   photo: Photo | null;
@@ -35,6 +48,39 @@ interface PhotoEditorSheetProps {
 
 /** 0.8.6：字数上限不再写死。标题区间与故事长度都读「设置 → 写作」里存的那一份（app:settings），
     之前这里写死 200 字上限与「标题压在 10 字以内」，用户选 200–300 字时输入框仍然按 200 报红。 */
+
+/** 0.8.9：无论是点「保存」还是自动保存，落库的补丁口径保持一致 */
+function buildAnalysisPatch(photo: Photo, analysis: PhotoAnalysis): Partial<Photo> {
+  const stamp = Date.now();
+  const patch: Partial<Photo> = { analysis, isEdited: true };
+  if (photo.status !== 'success') {
+    patch.status = 'success';
+    patch.meta = {
+      model: photo.meta?.model ?? '',
+      promptVersion: photo.meta?.promptVersion ?? '',
+      temperature: photo.meta?.temperature ?? 0.7,
+      source: 'manual-edit',
+      createdAt: photo.meta?.createdAt ?? stamp,
+      updatedAt: stamp,
+    };
+  } else if (photo.meta) {
+    patch.meta = { ...photo.meta, source: 'manual-edit', updatedAt: stamp };
+  }
+  return patch;
+}
+
+/** 底部那行小字：只占固定的一行，不推挤按钮 */
+function formatSaveLabel(state: EditorSaveState): string {
+  if (state.phase === 'pending' || state.phase === 'saving') return '正在保存…';
+  if (state.phase === 'error') return '自动保存失败';
+  if (state.phase === 'saved' && state.savedAt !== null) {
+    const time = new Date(state.savedAt);
+    const hh = String(time.getHours()).padStart(2, '0');
+    const mm = String(time.getMinutes()).padStart(2, '0');
+    return `已自动保存 · ${hh}:${mm}`;
+  }
+  return '';
+}
 
 export function PhotoEditorSheet({ photo, previewUrl, onClose, onSaved }: PhotoEditorSheetProps) {
   if (!photo) return null;
@@ -68,23 +114,55 @@ function PhotoEditorForm({
   onClose: () => void;
   onSaved: (photo: Photo) => void;
 }) {
-  const a = photo.analysis;
-
-  const [title, setTitle] = useState(a?.title ?? '');
+  // 十项文字收成一个草稿对象：自动保存只盯这一个值，字段多了也不容易漏
+  const [draft, setDraft] = useState<EditorDraft>(() => draftFromAnalysis(photo.analysis));
   const [titleNote, setTitleNote] = useState<string | null>(null);
-  const [story, setStory] = useState(a?.story ?? '');
-  const [composition, setComposition] = useState(a?.technique.composition ?? '');
-  const [lighting, setLighting] = useState(a?.technique.lighting ?? '');
-  const [color, setColor] = useState(a?.technique.color ?? '');
-  const [lens, setLens] = useState(a?.technique.lens ?? '');
-  const [post, setPost] = useState(a?.technique.post ?? '');
-  const [tagsText, setTagsText] = useState((a?.tags ?? []).join(', '));
-  const [mood, setMood] = useState(a?.mood ?? '');
-  const [alt, setAlt] = useState(a?.alt ?? '');
   const [saving, setSaving] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
   const [description, setDescription] = useState('');
   const [describing, setDescribing] = useState(false);
+  const [saveState, setSaveState] = useState<EditorSaveState>({
+    phase: 'idle',
+    savedAt: null,
+  });
+
+  const { title, story, composition, lighting, color, lens, post, tagsText, mood, alt } = draft;
+
+  // 0.8.9：手改时从这一份里带回拍摄参数 / 评分 / 建议；重新生成后换成新的分析
+  const baseAnalysisRef = useRef(photo.analysis);
+  // 保存器闭包里取最新 photo（同一张照片时父组件可能换对象），id 在挂载时固定
+  const photoRef = useRef(photo);
+  photoRef.current = photo;
+  const saverRef = useRef<EditorDraftSaver<Photo> | null>(null);
+
+  useEffect(() => {
+    baseAnalysisRef.current = photo.analysis;
+  }, [photo.analysis]);
+
+  // 保存器放在 effect 里创建：StrictMode 卸载再挂载时能拿到全新实例。
+  // 真正卸载（Esc / 点遮罩 / 路由离开）时 cleanup 会 flush，未落盘的改动不丢。
+  useEffect(() => {
+    const current = photoRef.current;
+    const photoId = current.id;
+    const initial = draftToAnalysis(draftFromAnalysis(current.analysis), current.analysis);
+    const saver = createEditorDraftSaver<Photo>({
+      initial,
+      delayMs: 750,
+      save: (analysis) =>
+        PhotoRepository.update(photoId, buildAnalysisPatch(photoRef.current, analysis)),
+      onStateChange: setSaveState,
+    });
+    saverRef.current = saver;
+    return () => {
+      saver.dispose();
+    };
+  }, []);
+
+  // 十项文字任何一项变化都排一次自动保存；与上次落盘一致时保存器自己会忽略，
+  // 所以从库里读回来的值不会再触发一轮保存。
+  useEffect(() => {
+    saverRef.current?.schedule(draftToAnalysis(draft, baseAnalysisRef.current));
+  }, [draft]);
 
   // 0.8.6：字数区间来自设置（标题区间 / 故事长度），默认值兜底
   const [titleRange, setTitleRangeState] = useState(DEFAULT_TITLE_RANGE);
@@ -104,51 +182,20 @@ function PhotoEditorForm({
 
   const storyOverLimit = story.length > storyRange.max;
 
+  const patchDraft = (patch: Partial<EditorDraft>): void => {
+    setDraft((current) => ({ ...current, ...patch }));
+  };
+
   const handleSave = async (): Promise<void> => {
-    const technique: Technique = {
-      composition: composition.trim(),
-      lighting: lighting.trim(),
-      color: color.trim(),
-      lens: lens.trim(),
-      post: post.trim(),
-    };
+    const saver = saverRef.current;
+    if (!saver) return;
 
-    const analysis: PhotoAnalysis = {
-      title: title.trim(),
-      story: story.trim(),
-      technique,
-      tags: tagsText
-        .split(/[，,]/)
-        .map((t) => t.trim())
-        .filter(Boolean),
-      mood: mood.trim(),
-      alt: alt.trim(),
-      // 手改其余字段时保留 0.3.1 的拍摄参数与建议
-      ...(photo.analysis?.params ? { params: photo.analysis.params } : {}),
-      ...(photo.analysis?.whyGood ? { whyGood: photo.analysis.whyGood } : {}),
-      ...(photo.analysis?.improve ? { improve: photo.analysis.improve } : {}),
-      ...(photo.analysis?.imitate ? { imitate: photo.analysis.imitate } : {}),
-    };
-
+    const analysis = draftToAnalysis(draft, baseAnalysisRef.current);
     setSaving(true);
     try {
-      const now = Date.now();
-      const patch: Partial<Photo> = { analysis, isEdited: true };
-      if (photo.status !== 'success') {
-        patch.status = 'success';
-        patch.meta = {
-          model: photo.meta?.model ?? '',
-          promptVersion: photo.meta?.promptVersion ?? '',
-          temperature: photo.meta?.temperature ?? 0.7,
-          source: 'manual-edit',
-          createdAt: photo.meta?.createdAt ?? now,
-          updatedAt: now,
-        };
-      } else if (photo.meta) {
-        patch.meta = { ...photo.meta, source: 'manual-edit', updatedAt: now };
-      }
-
-      const updated = await PhotoRepository.update(photo.id, patch);
+      // force：保留原来「点保存就一定落库」的语义，即使内容没改
+      const updated = await saver.persist(analysis, { force: true });
+      if (!updated) throw new Error('没有读到更新后的照片');
       onSaved(updated);
       toast.success('已保存');
       onClose();
@@ -159,17 +206,30 @@ function PhotoEditorForm({
     }
   };
 
-  const applyAnalysis = (next: PhotoAnalysis): void => {
-    setTitle(next.title);
-    setStory(next.story);
-    setComposition(next.technique.composition);
-    setLighting(next.technique.lighting);
-    setColor(next.technique.color);
-    setLens(next.technique.lens);
-    setPost(next.technique.post);
-    setTagsText(next.tags.join(', '));
-    setMood(next.mood);
-    setAlt(next.alt);
+  /** 关闭面板（取消 / 遮罩走 cleanup，这里也显式 flush 一次），未落盘的改动先写掉 */
+  const handleClose = (): void => {
+    saverRef.current?.flush();
+    onClose();
+  };
+
+  /** 重新生成 / 用描述生成的结果：写 state 的同时立刻落库，关掉面板也不会丢 */
+  const applyGeneratedAnalysis = async (next: PhotoAnalysis): Promise<boolean> => {
+    const nextDraft = draftFromAnalysis(next);
+    const nextAnalysis = draftToAnalysis(nextDraft, next);
+    baseAnalysisRef.current = nextAnalysis;
+    setDraft(nextDraft);
+
+    const saver = saverRef.current;
+    if (!saver) return true;
+    try {
+      await saver.persist(nextAnalysis);
+      return true;
+    } catch (error) {
+      toast.error('已生成，但写入失败', {
+        description: (error as Error).message,
+      });
+      return false;
+    }
   };
 
   const handleRegenerate = async (): Promise<void> => {
@@ -186,8 +246,11 @@ function PhotoEditorForm({
         return;
       }
 
-      applyAnalysis(result.analysis);
-      toast.success('已生成新内容', { description: '确认无误后点保存写入' });
+      const saved = await applyGeneratedAnalysis(result.analysis);
+      if (saved)
+        toast.success('已生成新内容', {
+          description: '已自动保存，关掉也不会丢',
+        });
     } catch (error) {
       toast.error('重新生成失败', { description: (error as Error).message });
     } finally {
@@ -199,7 +262,9 @@ function PhotoEditorForm({
   const handleDescribe = async (): Promise<void> => {
     const desc = description.trim();
     if (desc.length < 10) {
-      toast.error('描述太短', { description: '至少写 10 个字，说明画面里有什么' });
+      toast.error('描述太短', {
+        description: '至少写 10 个字，说明画面里有什么',
+      });
       return;
     }
     setDescribing(true);
@@ -211,8 +276,11 @@ function PhotoEditorForm({
         toast.error('生成失败', { description: result.error.message });
         return;
       }
-      applyAnalysis(result.analysis);
-      toast.success('已生成新内容', { description: '确认无误后点保存写入' });
+      const saved = await applyGeneratedAnalysis(result.analysis);
+      if (saved)
+        toast.success('已生成新内容', {
+          description: '已自动保存，关掉也不会丢',
+        });
     } catch (error) {
       toast.error('生成失败', { description: (error as Error).message });
     } finally {
@@ -221,6 +289,7 @@ function PhotoEditorForm({
   };
 
   const busy = saving || regenerating || describing;
+  const saveLabel = formatSaveLabel(saveState);
 
   return (
     <>
@@ -229,10 +298,18 @@ function PhotoEditorForm({
         <div className="flex items-center gap-2">
           <SheetTitle className="text-[15px]">编辑照片</SheetTitle>
           <span className="rounded-full border border-line/60 bg-surface-2/70 px-2 py-[1px] text-[10px] text-ink-mid">
-            {photo.status === 'success' ? '已生成' : photo.status === 'idle' ? '待处理' : photo.status === 'failed' ? '失败' : '处理中'}
+            {photo.status === 'success'
+              ? '已生成'
+              : photo.status === 'idle'
+                ? '待处理'
+                : photo.status === 'failed'
+                  ? '失败'
+                  : '处理中'}
           </span>
         </div>
-        <SheetDescription className="truncate text-[11.5px] text-ink-faint">{photo.fileName}</SheetDescription>
+        <SheetDescription className="truncate text-[11.5px] text-ink-faint">
+          {photo.fileName}
+        </SheetDescription>
       </SheetHeader>
 
       {/* 主体：宽屏左右分栏（照片常驻左侧、字段独立滚动），窄屏上下堆叠 */}
@@ -259,15 +336,15 @@ function PhotoEditorForm({
 
           <div className="mt-auto hidden gap-1 rounded-xl border border-line/50 bg-surface/50 px-3 py-2 text-[11px] leading-relaxed text-ink-faint md:grid">
             <span>
-              标题 {titleRange.min}–{titleRange.max} 字、故事 {storyRange.min}–{storyRange.max} 字，最接近获奖图注的读感。
+              标题 {titleRange.min}–{titleRange.max} 字、故事 {storyRange.min}–{storyRange.max}{' '}
+              字，最接近获奖图注的读感。
             </span>
-            <span>手改后会标「已手改」，点「重新生成」会用 AI 覆盖当前文字。</span>
+            <span>改动会自动保存；点「重新生成」会用 AI 覆盖当前文字。</span>
           </div>
         </div>
 
         {/* 右栏：可编辑字段（独立滚动，照片不跟着走） */}
         <div className="grid content-start gap-3.5 p-4 md:min-h-0 md:overflow-y-auto md:overscroll-contain">
-
           <div className="grid gap-2">
             <div className="flex items-baseline justify-between">
               <Label htmlFor="edit-title" className="ps-eyebrow">
@@ -281,7 +358,7 @@ function PhotoEditorForm({
               id="edit-title"
               value={title}
               maxLength={titleRange.max}
-              onChange={(e) => setTitle(e.target.value)}
+              onChange={(e) => patchDraft({ title: e.target.value })}
               placeholder="例如：雨停之前"
             />
             {/* 0.7.6：标题更像「图注」而不是「道具名」。这里给一个不花钱的出口：
@@ -299,7 +376,7 @@ function PhotoEditorForm({
                     setTitleNote('这段故事里没找到像标题的短句，可以再改改故事，或者手写一个。');
                     return;
                   }
-                  setTitle(next);
+                  patchDraft({ title: next });
                   setTitleNote(`已从故事里取「${next}」，没花钱，也没再调模型。`);
                 }}
               >
@@ -331,7 +408,7 @@ function PhotoEditorForm({
               id="edit-story"
               rows={6}
               value={story}
-              onChange={(e) => setStory(e.target.value)}
+              onChange={(e) => patchDraft({ story: e.target.value })}
               placeholder={`围绕照片写一段 ${storyRange.min}–${storyRange.max} 字的故事或画面叙事`}
               className="resize-y"
             />
@@ -339,11 +416,36 @@ function PhotoEditorForm({
 
           <fieldset className="grid gap-3 rounded-xl border border-line/60 bg-surface-2/40 p-3 sm:grid-cols-2">
             <legend className="px-1 text-[11px] text-ink-faint">拍摄手法</legend>
-            <TechField id="tech-composition" label="构图" value={composition} onChange={setComposition} />
-            <TechField id="tech-lighting" label="光线" value={lighting} onChange={setLighting} />
-            <TechField id="tech-color" label="色彩" value={color} onChange={setColor} />
-            <TechField id="tech-lens" label="镜头" value={lens} onChange={setLens} />
-            <TechField id="tech-post" label="后期" value={post} onChange={setPost} />
+            <TechField
+              id="tech-composition"
+              label="构图"
+              value={composition}
+              onChange={(value) => patchDraft({ composition: value })}
+            />
+            <TechField
+              id="tech-lighting"
+              label="光线"
+              value={lighting}
+              onChange={(value) => patchDraft({ lighting: value })}
+            />
+            <TechField
+              id="tech-color"
+              label="色彩"
+              value={color}
+              onChange={(value) => patchDraft({ color: value })}
+            />
+            <TechField
+              id="tech-lens"
+              label="镜头"
+              value={lens}
+              onChange={(value) => patchDraft({ lens: value })}
+            />
+            <TechField
+              id="tech-post"
+              label="后期"
+              value={post}
+              onChange={(value) => patchDraft({ post: value })}
+            />
           </fieldset>
 
           <div className="grid gap-2">
@@ -353,7 +455,7 @@ function PhotoEditorForm({
             <Input
               id="edit-tags"
               value={tagsText}
-              onChange={(e) => setTagsText(e.target.value)}
+              onChange={(e) => patchDraft({ tagsText: e.target.value })}
               placeholder="晨雾, 归途, 安静"
             />
           </div>
@@ -365,7 +467,7 @@ function PhotoEditorForm({
             <Input
               id="edit-mood"
               value={mood}
-              onChange={(e) => setMood(e.target.value)}
+              onChange={(e) => patchDraft({ mood: e.target.value })}
               placeholder="清冷 · 朦胧 · 克制"
             />
           </div>
@@ -377,7 +479,7 @@ function PhotoEditorForm({
             <Input
               id="edit-alt"
               value={alt}
-              onChange={(e) => setAlt(e.target.value)}
+              onChange={(e) => patchDraft({ alt: e.target.value })}
               placeholder="一句话客观描述照片内容"
             />
           </div>
@@ -413,7 +515,7 @@ function PhotoEditorForm({
         </div>
       </div>
 
-      {/* 固定底栏 */}
+      {/* 固定底栏：中间那行自动保存状态固定占位，文字变长变短不推挤两侧按钮 */}
       <div className="flex shrink-0 items-center justify-between gap-2 border-t border-line/60 bg-surface/80 px-4 py-3 backdrop-blur">
         <Button
           variant="ghost"
@@ -424,17 +526,28 @@ function PhotoEditorForm({
         >
           {regenerating ? '重新生成中…' : '重新生成'}
         </Button>
+        <span
+          className="min-w-0 flex-1 truncate text-center text-[11px] tabular-nums text-ink-faint"
+          aria-live="polite"
+        >
+          {saveLabel}
+        </span>
         <div className="flex items-center gap-2">
           <Button
             variant="ghost"
             size="sm"
             className="h-8 rounded-full"
-            onClick={onClose}
+            onClick={handleClose}
             disabled={saving}
           >
             取消
           </Button>
-          <Button size="sm" className="h-8 rounded-full px-4" onClick={() => void handleSave()} disabled={busy}>
+          <Button
+            size="sm"
+            className="h-8 rounded-full px-4"
+            onClick={() => void handleSave()}
+            disabled={busy}
+          >
             {saving ? '保存中…' : '保存'}
           </Button>
         </div>
@@ -480,10 +593,16 @@ function ExifBlock({ exif }: { exif: ExifInfo }) {
     .join(' · ');
   if (exposure) rows.push({ label: '曝光', value: exposure });
 
-  const focal = [exif.focal35 ? `${exif.focal35}mm` : exif.focal ? `${Math.round(exif.focal)}mm` : null]
+  const focal = [
+    exif.focal35 ? `${exif.focal35}mm` : exif.focal ? `${Math.round(exif.focal)}mm` : null,
+  ]
     .filter(Boolean)
     .join('');
-  if (focal) rows.push({ label: '焦距', value: exif.focal35 ? `${focal}（等效）` : focal });
+  if (focal)
+    rows.push({
+      label: '焦距',
+      value: exif.focal35 ? `${focal}（等效）` : focal,
+    });
 
   if (rows.length === 0) return null;
 

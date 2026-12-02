@@ -237,6 +237,30 @@ export function looksLikeDashTemplate(title: string): boolean {
  * 0.9.0：一批标题里破折号模板的占比（0–1）。
  * 单条违规可以重写，但「整本有三分之一是 X—Y」说明提示词没治住 —— 这个数给提示词与界面看。
  */
+/**
+ * 0.8.9：「地点，时刻」两段式模板（「桥底，凌晨」「街边，晚十点」）。
+ *
+ * 用户那本画册里 20 张有 12 张是这个结构 —— 它不是错，但一整本都用就是档案编号。
+ * 判定要宽：只要「一个逗号、两边都短、没有谓语」，就算这个模板。
+ */
+export function looksLikeCommaTemplate(title: string): boolean {
+  const t = title.trim();
+  if (!t || /[—–-]/.test(t)) return false;
+  const segs = t.split(/[，,]/).map((s) => s.trim()).filter(Boolean);
+  if (segs.length !== 2) return false;
+  const [left, right] = segs as [string, string];
+  if (!left || !right) return false;
+  if (titleChars(left) > 6 || titleChars(right) > 6) return false;
+  if (looksLikeClause(left) || looksLikeClause(right)) return false;
+  if (CLAUSE_VERB.test(left) || CLAUSE_VERB.test(right)) return false;
+  // 「乳汁与肌肉」「看与被看」是关系命名法，逗号不是它的结构（本来就没有逗号）
+  return true;
+}
+
+/** 一批标题里「地点，时刻」模板的条数 */
+export function commaTemplateCount(titles: string[]): number {
+  return titles.map((x) => x.trim()).filter(Boolean).filter((x) => looksLikeCommaTemplate(x)).length;
+}
 export function dashTemplateShare(titles: string[]): number {
   const filled = titles.map((x) => x.trim()).filter(Boolean);
   if (!filled.length) return 0;
@@ -399,6 +423,21 @@ export function refineTitle(
     }
   }
 
+  // 0.8.9：两段式（「桥底，凌晨」「街边，晚十点」）整本额度两张 ——
+  // 用户真实项目里 20 张有 12 张是这个结构，读起来像档案目录。
+  // 只在这张会变成第三张以上时才重造，且重造时禁止用逗号（回落到单词/编号）。
+  if (
+    ctx.style !== 'symbol' &&
+    shape !== 'numbered' &&
+    looksLikeCommaTemplate(title) &&
+    commaTemplateCount(existing) >= 2
+  ) {
+    const next = rebuild(title, ctx, pathOf(existing, [shape]), false, true);
+    if (next && next !== title && !looksLikeCommaTemplate(next)) {
+      return { title: next, note: '「A，B」两段式已经用满两张，换成「' + next + '」' };
+    }
+  }
+
   // 0.8.6：标签串不是标题（「雨夜·街头·霓虹」）—— 那是搜索关键词，不是作品名
   if (shape !== 'numbered' && looksLikeTagSoup(title)) {
     const next = rebuild(title, ctx, pathOf(existing, [shape]));
@@ -460,6 +499,8 @@ function rebuild(
   /** 0.9.0：破折号模板不许走「回收」这条捷径 —— 回收只会把「广州塔—立交桥」变成「立交桥」，
    *  还是一个报了名的名词，用户要的是「这个局面叫什么」，只能按命名法正着造一个。 */
   allowSalvage = true,
+  /** 0.8.9：两段式（A，B）已经用满两张时传 true —— 造出来的名字里不许再出现逗号 */
+  avoidComma = false,
 ): string | null {
   const story = ctx.story ?? '';
   const order = rebuildOrder(ctx.style);
@@ -475,6 +516,7 @@ function rebuild(
     if (built.trim() === title.trim()) return null;
     if (!inRange(built, ctx.range)) return null;
     if (looksBland(built) || looksLikeClause(built) || looksLikeSerial(built) || looksLikeTagSoup(built) || looksLikeDashTemplate(built)) return null;
+    if (avoidComma && /[，,]/.test(built)) return null;
     return built;
   };
 

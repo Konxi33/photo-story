@@ -173,9 +173,14 @@ export async function analyzeImage(params: AnalyzeImageParams): Promise<AnalyzeI
       // 思考模式会吃掉 completion token，导致 content 为空；
       // 这里先按当前设置请求，空内容就自动关思考重试一次。
       let thinkingEnabled = config.reasoning !== 'off';
+      // 0.8.9：max_tokens 抬升档位。DeepSeek 的思考 token 和正文共用这个预算，
+      // reasoning=low 时思考常常吃掉一大半，正文写到 700 字就被硬截断
+      // （finish_reason='length'），JSON 缺右括号 → 整张照片报 JSON_PARSE。
+      // 以前从不看 finish_reason，用户看到的就是「约一半照片生成失败」。
+      let tokenScale = 1;
       let completion: Awaited<ReturnType<typeof client.chat.completions.create>> | null = null;
 
-      for (let attempt = 0; attempt < 2; attempt += 1) {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
         const effectiveConfig = thinkingEnabled
           ? config
           : { ...config, reasoning: 'off' as const };
@@ -185,9 +190,9 @@ export async function analyzeImage(params: AnalyzeImageParams): Promise<AnalyzeI
             model: config.model,
             temperature: config.temperature,
             // 开思考时预留额外空间，避免正文被思考挤没
-            max_tokens: thinkingEnabled
-              ? Math.max(config.maxTokens, 4096)
-              : config.maxTokens,
+            max_tokens: Math.round(
+              (thinkingEnabled ? Math.max(config.maxTokens, 4096) : config.maxTokens) * tokenScale,
+            ),
             messages: [
               { role: 'system', content: systemPrompt },
               { role: 'user', content: userContent },
@@ -200,6 +205,26 @@ export async function analyzeImage(params: AnalyzeImageParams): Promise<AnalyzeI
         );
 
         const text = completion.choices[0]?.message?.content ?? '';
+        const finish = completion.choices[0]?.finish_reason ?? null;
+
+        // 被 length 截断的 JSON 一定是坏 JSON：先降思考，再抬预算，
+        // 都试过还是截断就明确报「输出太长」，不要把它当成格式错误。
+        if (finish === 'length') {
+          if (thinkingEnabled) {
+            thinkingEnabled = false;
+            continue;
+          }
+          if (tokenScale < 2) {
+            tokenScale = 2;
+            continue;
+          }
+          throw new AiServiceError(
+            'AI_HTTP',
+            '模型输出被长度上限截断（这条照片的文字太长），已重试两次仍不够，请重试或把故事长度调短',
+            502,
+          );
+        }
+
         if (text.trim()) break;
 
         if (thinkingEnabled) {

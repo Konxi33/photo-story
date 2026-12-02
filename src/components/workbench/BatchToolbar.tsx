@@ -84,6 +84,15 @@ interface BatchToolbarProps {
   regenTotal?: number;
   onRegenerateAll?: () => void;
   canRegenerate?: boolean;
+  /** 0.8.9：重新生成所选——只重跑勾选的照片，不看状态 */
+  onRegenerateSelected?: () => void;
+  /** 0.8.9：已点停止、还在等当前这张跑完 */
+  regenStopping?: boolean;
+  onStopRegenerate?: () => void;
+  /** 0.8.9：勾选里有几张已经生成过内容 */
+  selectedGeneratedCount?: number;
+  /** 0.8.9：「已选 5 张 · 其中 3 张已生成」 */
+  selectionText?: string;
   /** 0.4.0：批量删除 */
   selectedCount?: number;
   totalCount?: number;
@@ -130,6 +139,11 @@ export function BatchToolbar({
   regenTotal = 0,
   onRegenerateAll,
   canRegenerate = true,
+  onRegenerateSelected,
+  regenStopping = false,
+  onStopRegenerate,
+  selectedGeneratedCount = 0,
+  selectionText = '',
   selectedCount = 0,
   totalCount = 0,
   onDeleteSelected,
@@ -147,6 +161,43 @@ export function BatchToolbar({
 }: BatchToolbarProps) {
   return (
     <div className="sticky top-[calc(3.5rem+1px)] z-20 -mx-1 mb-4 flex flex-wrap items-center gap-1.5 rounded-xl border border-line/50 bg-paper/80 px-2 py-1.5 shadow-[0_1px_2px_rgba(0,0,0,0.03)] backdrop-blur-xl">
+      {regenerating ? (
+        <Button
+          size="sm"
+          variant="outline"
+          className="h-8 rounded-full border-destructive/30 px-3 text-destructive hover:bg-destructive/8 hover:text-destructive"
+          onClick={onStopRegenerate}
+          disabled={regenStopping}
+          title="停止后，正在处理的这张会做完本次请求"
+        >
+          <Square className="mr-1.5 h-3 w-3" />
+          {regenStopping ? '正在停止…' : '停止重生成'}
+        </Button>
+      ) : (
+        <Button
+          size="sm"
+          variant="outline"
+          className="h-8 rounded-full px-3"
+          onClick={onRegenerateSelected}
+          disabled={selectedCount === 0 || running}
+          title={
+            selectedCount === 0
+              ? '先勾选照片'
+              : selectedGeneratedCount > 0
+                ? `重新生成所选 ${selectedCount} 张，其中 ${selectedGeneratedCount} 张已有内容，会被覆盖`
+                : `重新生成所选 ${selectedCount} 张`
+          }
+        >
+          <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
+          重新生成所选
+          {selectedCount > 0 && (
+            <span className="ml-1.5 rounded-full bg-ink/8 px-1.5 text-[10.5px] tabular-nums">
+              {selectedCount}
+            </span>
+          )}
+        </Button>
+      )}
+
       {running ? (
         <Button
           size="sm"
@@ -181,7 +232,7 @@ export function BatchToolbar({
       <button
         type="button"
         onClick={onSelectAll}
-        title="全选可见照片"
+        title={running || regenerating ? '任务运行中，先停止再全选' : '全选当前筛选与搜索里的照片'}
         className="ps-pressable h-8 rounded-full px-2.5 text-[12px] text-ink-mid transition-colors hover:bg-ink/6 hover:text-ink"
       >
         全选
@@ -215,6 +266,20 @@ export function BatchToolbar({
           </button>
         )}
       </div>
+
+      {/* 0.8.9：勾选状态与「其中几张已有内容」，重生成前看这里 */}
+      {selectionText && (
+        <span
+          className="hidden shrink-0 whitespace-nowrap text-[11.5px] tabular-nums text-ink-faint sm:inline"
+          title={
+            selectedGeneratedCount > 0
+              ? '已生成的这些照片重新生成会覆盖原有标题与正文'
+              : '勾选的照片还没有生成内容'
+          }
+        >
+          {selectionText}
+        </span>
+      )}
 
       {/* 次级动作收进「更多」 */}
       <DropdownMenu>
@@ -250,6 +315,19 @@ export function BatchToolbar({
               <DropdownMenuSeparator />
             </>
           )}
+          {onRegenerateSelected && (
+            <DropdownMenuItem
+              disabled={regenerating || running || selectedCount === 0}
+              onSelect={() => onRegenerateSelected()}
+            >
+              <RefreshCw className={cn('mr-2 h-3.5 w-3.5', regenerating && 'animate-spin')} />
+              {selectedCount === 0
+                ? '重新生成所选 · 先勾选照片'
+                : regenerating && regenTotal > 0
+                  ? `重生成中 ${Math.min(regenDone, regenTotal)}/${regenTotal}`
+                  : `重新生成所选 ${selectedCount} 张`}
+            </DropdownMenuItem>
+          )}
           {onRegenerateAll && (
             <DropdownMenuItem
               disabled={regenerating || running || !canRegenerate}
@@ -260,7 +338,7 @@ export function BatchToolbar({
                 ? regenTotal > 0
                   ? `重生成中 ${Math.min(regenDone, regenTotal)}/${regenTotal}`
                   : '重生成中…'
-                : '一键重生成'}
+                : '重新生成全部'}
             </DropdownMenuItem>
           )}
           {onCopyAllText && (

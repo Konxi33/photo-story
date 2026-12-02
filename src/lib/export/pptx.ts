@@ -15,6 +15,14 @@ import { formatDate } from '@/lib/utils';
 import type { ExportSettings, Photo, Project } from '@/types/domain';
 
 import { paperTintOption } from './bookStyle';
+import {
+  beginSlideAudit,
+  buildPptxReport,
+  endSlideAudit,
+  recordSlide,
+  type ExportAuditReport,
+} from './audit';
+import { isBlockId, type PhotoBlockId } from './blocks';
 import { resolveEdition } from './edition';
 import { applyFrame } from './frame';
 import { planSlide } from './slide-plan';
@@ -214,8 +222,15 @@ function fitBlock(
 
 export async function exportToPptx(
   params: ExportPptxParams,
-): Promise<{ fileName: string; bytes: number; filePath?: string }> {
+): Promise<{
+  fileName: string;
+  bytes: number;
+  filePath?: string;
+  report?: ExportAuditReport;
+}> {
   const { project, photos, onProgress } = params;
+  // 0.8.9：导出体检 —— 每页印了什么、哪些块被让位，边排边记
+  beginSlideAudit();
   const edge = params.imageEdge ?? 1600;
   const settings = params.settings;
   const layoutId = pptLayoutOf(settings);
@@ -455,6 +470,24 @@ export async function exportToPptx(
             photoRatio: edition.photoRatio,
           })
         : null;
+
+    // 0.8.9：体检用 —— 这一页实际印了哪些块、哪些被让位
+    if (plan) {
+      const printed = plan.boxes
+        .map((box) => box.id)
+        .filter((id): id is PhotoBlockId => isBlockId(id));
+      const dropped = plan.dropped.filter((id): id is PhotoBlockId => isBlockId(id));
+      const textArea = plan.boxes
+        .filter((box) => box.id !== 'image')
+        .reduce((sum, box) => sum + box.w * box.h, 0);
+      const slideArea = (SLIDE_W - MARGIN * 2) * (SLIDE_H - MARGIN * 2);
+      recordSlide({
+        photoId: photo.id,
+        blocks: printed,
+        dropped,
+        fill: slideArea > 0 ? Math.min(1.4, textArea / slideArea + 0.35) : 0.6,
+      });
+    }
 
     let encoded: EncodedImage | null = null;
     try {
@@ -854,5 +887,15 @@ export async function exportToPptx(
   const blob = (await pptx.write({ outputType: 'blob' })) as Blob;
   const saved = await saveDocument(blob, fileName, params.outputDir);
 
-  return { fileName, bytes: blob.size, filePath: saved.filePath };
+  // 0.8.9：把边排边记的笔记收起来，整理成一份体检单
+  const report = buildPptxReport({
+    fileName,
+    photoCount: photos.length,
+    cover: true,
+    slideWidthMm: Math.round(SLIDE_W * 25.4),
+    slideHeightMm: Math.round(SLIDE_H * 25.4),
+    notes: endSlideAudit(),
+  });
+
+  return { fileName, bytes: blob.size, filePath: saved.filePath, report };
 }
