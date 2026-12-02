@@ -12,6 +12,7 @@ import { toast } from 'sonner';
 
 import { AppShell } from '@/components/app-shell';
 import { ModuleGuide } from '@/components/module-guide';
+import { PageHero } from '@/components/page-hero';
 import { Button } from '@/components/ui/button';
 import { FadeImg } from '@/components/ui/fade-img';
 import {
@@ -35,8 +36,7 @@ interface Angle {
   narrativeStyle: 'essay' | 'documentary' | 'prose-poem' | 'diary' | 'terse';
 }
 
-const ANGLES: Angle[] = [
-  {
+const ANGLES: Angle[] = [  {
     id: 'essay',
     label: '文学随笔',
     note: '从一个细节起笔，克制，结尾落回画面',
@@ -65,6 +65,31 @@ const ANGLES: Angle[] = [
     narrativeStyle: 'prose-poem',
   },
 ];
+
+/**
+ * 0.9.0：四条候选还没生成时，卡片里先放一段灰阶示例。
+ * 空卡片只写「点左边的生成四种写法」等于什么都没说；给一句真实语感的样张，
+ * 用户一眼就知道「文学随笔」和「四字硬句」到底差在哪。
+ */
+const ANGLE_SAMPLES: Record<string, { title: string; story: string }> = {
+  essay: {
+    title: '雨停之后，屋檐还在滴水',
+    story:
+      '台阶湿得发亮。她站在门里，没有走出来，也没有回去，像是等一句还没想好的话。',
+  },
+  terse: {
+    title: '雨停 · 屋檐 · 一人',
+    story: '雨停。屋檐滴水。人没有动。光从云后出来，落在半张脸上。',
+  },
+  cinema: {
+    title: '门里门外',
+    story: '固定机位。前景是滴水的檐口，人物在门框三分之一处，逆光，不说话。',
+  },
+  symbol: {
+    title: '水声替她把话说完',
+    story: '屋檐把一场雨慢慢交还给人间，一滴一滴，像有人替她把没说的话说完了。',
+  },
+};
 
 interface Candidate {
   angleId: string;
@@ -240,53 +265,84 @@ export default function LabPage() {
 
   return (
     <AppShell>
-      <div className="mx-auto w-full max-w-5xl px-5 py-8 md:px-8">
-        <header className="mb-4 flex flex-wrap items-end justify-between gap-3">
-          <div>
-            <p className="ps-eyebrow">Copy Lab</p>
-            <h1 className="ps-page-title mt-2">文案实验室</h1>
-            <p className="ps-page-desc mt-2">
-              同一张照片，四种写法一起写。文笔好坏放在一起才比得出来——
-              满意的那条直接采用，不满意就换一批。
-            </p>
-          </div>
-          {projects && projects.length > 0 && (
-            <Select value={projectId} onValueChange={setProjectId}>
-              <SelectTrigger className="h-9 w-[190px]">
-                <SelectValue placeholder="选择项目" />
-              </SelectTrigger>
-              <SelectContent>
-                {projects.map((p) => (
-                  <SelectItem key={p.id} value={p.id}>
-                    {p.name}（{p.photoCount}）
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          )}
-        </header>
+      <div className="ps-page">
+        <PageHero
+          size="compact"
+          eyebrow="Copy Lab"
+          title="文案实验室"
+          description="同一张照片，四种写法一起写。文笔好坏放在一起才比得出来——满意的那条直接采用，不满意就换一批。"
+          divider={false}
+          className="mb-4"
+          actions={
+            projects && projects.length > 0 ? (
+              <Select value={projectId} onValueChange={setProjectId}>
+                <SelectTrigger className="h-8 w-[190px] rounded-full text-[12.5px]">
+                  <SelectValue placeholder="选择项目" />
+                </SelectTrigger>
+                <SelectContent>
+                  {projects.map((p) => (
+                    <SelectItem key={p.id} value={p.id}>
+                      {p.name}（{p.photoCount}）
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            ) : null
+          }
+        />
 
-        {/* 0.5.5：第一次进来先告诉用户这个模块是干什么用的 */}
-        <ModuleGuide moduleId="lab" className="mb-5" />
+        {/* 0.5.5：第一次进来先告诉用户这个模块是干什么用的（0.9.0：默认收成一行） */}
+        <ModuleGuide moduleId="lab" className="mb-4" />
 
         {empty && (
-          <div className="rounded-2xl border border-dashed border-line/70 px-6 py-12 text-center">
-            <FlaskConical className="mx-auto mb-3 h-7 w-7 text-ink-faint" />
-            <p className="text-[13.5px] text-ink-mid">还没有项目，先去建一个吧。</p>
-            <Button asChild className="mt-4" size="sm">
-              <Link href={ROUTES.projects}>去项目</Link>
-            </Button>
+          <div className="ps-empty ps-content-in">
+            <div className="ps-empty-inner">
+              <div className="flex min-w-0 gap-3">
+                <span className="ps-empty-mark">
+                  <FlaskConical className="h-4 w-4" strokeWidth={1.6} />
+                </span>
+                <div className="min-w-0">
+                  <p className="ps-empty-title">还没有照片可以写</p>
+                  <p className="ps-empty-desc mt-1">
+                    文案跟着照片走：建一个项目、导入照片、等识别完成，回来这里挑一张，四种写法一起出。
+                  </p>
+                  <div className="ps-empty-sample mt-4 grid gap-1.5">
+                    {ANGLES.slice(0, 3).map((angle) => (
+                      <p key={angle.id} className="flex items-baseline gap-2 text-[11.5px]">
+                        <span className="w-[64px] shrink-0 text-ink-faint">{angle.label}</span>
+                        <span className="ps-sample-quote truncate">
+                          {ANGLE_SAMPLES[angle.id]?.title}
+                        </span>
+                      </p>
+                    ))}
+                  </div>
+                </div>
+              </div>
+              <Button asChild size="sm" className="h-8 shrink-0 rounded-full px-4">
+                <Link href={ROUTES.projects}>去建项目</Link>
+              </Button>
+            </div>
           </div>
         )}
 
         {!empty && projects && projects.length > 0 && photos.length === 0 && (
-          <div className="rounded-2xl border border-dashed border-line/70 px-6 py-12 text-center">
-            <p className="text-[13.5px] text-ink-mid">
-              这个项目还没有已完成的照片。等照片识别完成后，文案都写在这张照片上。
-            </p>
-            <Button asChild className="mt-4" size="sm">
-              <Link href={ROUTES.project(projectId)}>去项目</Link>
-            </Button>
+          <div className="ps-empty ps-content-in">
+            <div className="ps-empty-inner">
+              <div className="flex min-w-0 gap-3">
+                <span className="ps-empty-mark">
+                  <FlaskConical className="h-4 w-4" strokeWidth={1.6} />
+                </span>
+                <div className="min-w-0">
+                  <p className="ps-empty-title">这个项目还没有可写的照片</p>
+                  <p className="ps-empty-desc mt-1">
+                    已完成的照片才会出现在这里。识别还没跑完，或者都失败了——回项目看一眼是哪一种。
+                  </p>
+                </div>
+              </div>
+              <Button asChild size="sm" variant="outline" className="h-8 shrink-0 rounded-full px-4">
+                <Link href={ROUTES.project(projectId)}>回项目看看</Link>
+              </Button>
+            </div>
           </div>
         )}
 
@@ -378,6 +434,12 @@ export default function LabPage() {
 
               {/* 右：四条候选 */}
               <div className="grid gap-2.5">
+                {Object.keys(activeCandidates).length === 0 && (
+                  <p className="flex items-center gap-2 text-[11px] text-ink-faint">
+                    <span className="h-px w-4 bg-line" />
+                    以下是四种写法的样张，生成后换成本片的文字
+                  </p>
+                )}
                 {ANGLES.map((angle) => {
                   const candidate = activeCandidates[angle.id];
                   return (
@@ -465,7 +527,12 @@ function CandidateCard({
       )}
 
       {!candidate && (
-        <p className="mt-2 text-[11.5px] text-ink-faint">点左边的「生成四种写法」。</p>
+        <div className="ps-empty-sample mt-2.5 rounded-lg bg-surface-2/30 px-2.5 py-2">
+          <p className="text-[12.5px] text-ink/55">{ANGLE_SAMPLES[angle.id]?.title}</p>
+          <p className="mt-0.5 line-clamp-2 text-[11px] leading-[1.7] text-ink-faint">
+            {ANGLE_SAMPLES[angle.id]?.story}
+          </p>
+        </div>
       )}
     </div>
   );

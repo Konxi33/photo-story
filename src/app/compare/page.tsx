@@ -13,6 +13,7 @@ import { toast } from 'sonner';
 
 import { AppShell } from '@/components/app-shell';
 import { ModuleGuide } from '@/components/module-guide';
+import { PageHero } from '@/components/page-hero';
 import { Button } from '@/components/ui/button';
 import { FadeImg } from '@/components/ui/fade-img';
 import {
@@ -224,44 +225,44 @@ export default function ComparePage() {
 
   return (
     <AppShell>
-      <div className="mx-auto w-full max-w-5xl px-5 py-8 md:px-8">
-        <header className="mb-5 flex flex-wrap items-end justify-between gap-3">
-          <div>
-            <p className="ps-eyebrow">Duel</p>
-            <h1 className="ps-page-title mt-2">选片擂台</h1>
-            <p className="ps-page-desc mt-2">
-              每两张里选一张，一直选到最后。全部在本地完成，不花一次模型调用。
-              二十张照片只需要十九次「这个比那个好」。
-            </p>
-          </div>
-          {projects && projects.length > 0 && (
-            <Select
-              value={projectId}
-              onValueChange={(id) => {
-                setProjectId(id);
-                setStage([]);
-                setPending([]);
-                setLosses([]);
-                setChampion(null);
-                setPlayed(0);
-              }}
-            >
-              <SelectTrigger className="h-9 w-[190px]">
-                <SelectValue placeholder="选择项目" />
-              </SelectTrigger>
-              <SelectContent>
-                {projects.map((p) => (
-                  <SelectItem key={p.id} value={p.id}>
-                    {p.name}（{p.photoCount}）
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          )}
-        </header>
+      <div className="ps-page">
+        <PageHero
+          size="compact"
+          eyebrow="Duel"
+          title="选片擂台"
+          description="每两张里选一张，一直选到最后。全部在本地完成，不花一次模型调用 —— 二十张照片只需要十九次「这个比那个好」。"
+          divider={false}
+          className="mb-5"
+          actions={
+            projects && projects.length > 0 ? (
+              <Select
+                value={projectId}
+                onValueChange={(id) => {
+                  setProjectId(id);
+                  setStage([]);
+                  setPending([]);
+                  setLosses([]);
+                  setChampion(null);
+                  setPlayed(0);
+                }}
+              >
+                <SelectTrigger className="h-8 w-[190px] rounded-full text-[12.5px]">
+                  <SelectValue placeholder="选择项目" />
+                </SelectTrigger>
+                <SelectContent>
+                  {projects.map((p) => (
+                    <SelectItem key={p.id} value={p.id}>
+                      {p.name}（{p.photoCount}）
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            ) : null
+          }
+        />
 
-        {/* 0.5.5：第一次进来先告诉用户这个模块是干什么用的 */}
-        <ModuleGuide moduleId="compare" className="mb-5" />
+        {/* 0.5.5：第一次进来先告诉用户这个模块是干什么用的（0.9.0：默认收成一行） */}
+        <ModuleGuide moduleId="compare" className="mb-4" />
 
         {empty && (
           <EmptyBlock
@@ -282,23 +283,52 @@ export default function ComparePage() {
         )}
 
         {onlyOne && (
-          <div className="rounded-2xl border border-dashed border-line/70 px-6 py-12 text-center text-[13px] text-ink-mid">
-            只有一张照片，它就是冠军。
+          <div className="ps-empty ps-content-in">
+            <div className="ps-empty-inner">
+              <div className="flex min-w-0 gap-3">
+                <span className="ps-empty-mark">
+                  <Swords className="h-4 w-4" strokeWidth={1.6} />
+                </span>
+                <div className="min-w-0">
+                  <p className="ps-empty-title">只有一张照片，它就是冠军</p>
+                  <p className="ps-empty-desc mt-1">
+                    擂台要两张起才打得起来。再往项目里放几张同一场景的照片，才选得出差别。
+                  </p>
+                </div>
+              </div>
+              <Button asChild size="sm" variant="outline" className="h-8 shrink-0 rounded-full px-4">
+                <Link href={ROUTES.project(projectId)}>去加照片</Link>
+              </Button>
+            </div>
           </div>
         )}
 
         {photos.length > 1 && !started && (
-          <div className="rounded-2xl border border-dashed border-line/70 px-6 py-14 text-center">
-            <Swords className="mx-auto mb-3 h-8 w-8 text-ink-faint" />
-            <p className="text-[14px] font-medium text-ink">准备好开始了吗</p>
-            <p className="mx-auto mt-1.5 max-w-sm text-[12.5px] leading-relaxed text-ink-mid">
-              {photos.length} 张照片，一共 {photos.length - 1} 场对决。
-              顺序是随机打乱的，所以每次打出来的结果可能不一样。
-            </p>
-            <Button className="mt-5" onClick={reset}>
-              <Swords className="mr-1.5 h-4 w-4" />
-              开始（{photos.length} 张）
-            </Button>
+          // 0.9.0：开赛前的空态给两张「对决卡」骨架，让人先看见擂台长什么样
+          <div className="ps-empty ps-content-in">
+            <div className="ps-empty-inner">
+              <div className="flex min-w-0 gap-3">
+                <span className="ps-empty-mark">
+                  <Swords className="h-4 w-4" strokeWidth={1.6} />
+                </span>
+                <div className="min-w-0">
+                  <p className="ps-empty-title">可以开始了</p>
+                  <p className="ps-empty-desc mt-1">
+                    {photos.length} 张照片，一共 {photos.length - 1} 场对决。每次只问一句「这张和那张，
+                    哪张更好」；顺序随机打乱，所以多打几轮结果会更稳。
+                  </p>
+                  <Button className="mt-3.5 h-8 rounded-full" size="sm" onClick={reset}>
+                    <Swords className="mr-1.5 h-3.5 w-3.5" />
+                    开始（{photos.length} 张）
+                  </Button>
+                </div>
+              </div>
+              <div className="ps-empty-sample hidden w-[260px] shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-2 sm:grid">
+                <div className="ps-sample-card aspect-[4/3]" />
+                <span className="ps-index-mark">VS</span>
+                <div className="ps-sample-card aspect-[4/3]" />
+              </div>
+            </div>
           </div>
         )}
 
@@ -466,13 +496,21 @@ function EmptyBlock({
   href: string;
 }) {
   return (
-    <div className="rounded-2xl border border-dashed border-line/70 px-6 py-12 text-center">
-      <Swords className="mx-auto mb-3 h-7 w-7 text-ink-faint" />
-      <p className="text-[13.5px] font-medium text-ink">{title}</p>
-      <p className="mt-1 text-[12.5px] text-ink-mid">{hint}</p>
-      <Button asChild className="mt-4" size="sm">
-        <Link href={href}>{cta}</Link>
-      </Button>
+    <div className="ps-empty ps-content-in">
+      <div className="ps-empty-inner">
+        <div className="flex min-w-0 gap-3">
+          <span className="ps-empty-mark">
+            <Swords className="h-4 w-4" strokeWidth={1.6} />
+          </span>
+          <div className="min-w-0">
+            <p className="ps-empty-title">{title}</p>
+            <p className="ps-empty-desc mt-1">{hint}</p>
+          </div>
+        </div>
+        <Button asChild size="sm" className="h-8 shrink-0 rounded-full px-4">
+          <Link href={href}>{cta}</Link>
+        </Button>
+      </div>
     </div>
   );
 }

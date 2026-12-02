@@ -102,13 +102,25 @@ export default function ProjectsPage() {
 
   const refresh = useCallback(async (): Promise<void> => {
     try {
+      // 0.9.0：超时**不能**用空数组把列表覆盖掉 —— 库大或首次打开 IndexedDB 慢的时候，
+      // 用户会看到「一个项目都没有」，比一直转圈更像数据丢了。
+      // 现在超时只结束 loading 并提示「读得慢，点重试」，真正的结果回来再渲染。
+      let timedOut = false;
       const list = await Promise.race([
         ProjectRepository.list(),
-        new Promise<ProjectSummary[]>((resolve) =>
-          setTimeout(() => resolve([]), LOAD_TIMEOUT_MS),
+        new Promise<null>((resolve) =>
+          setTimeout(() => {
+            timedOut = true;
+            resolve(null);
+          }, LOAD_TIMEOUT_MS),
         ),
       ]);
-      setProjects(list);
+      if (list) setProjects(list);
+      if (timedOut) {
+        toast.warning('读取项目列表有点慢', {
+          description: '库比较大或本地磁盘正在忙，稍等一下或点右上角重试。你的项目都还在。',
+        });
+      }
     } catch (error) {
       toast.error('读取项目列表失败', { description: (error as Error).message });
       setProjects([]);
@@ -119,6 +131,44 @@ export default function ProjectsPage() {
     void (async () => {
       // 中断修复不能阻塞列表加载：IndexedDB 慢或被锁时会一直等下去
       void repairInterruptedPhotos().catch(() => undefined);
+      // 0.9.0：本地数据是按 origin 存进 IndexedDB 的（http://127.0.0.1:<端口>）。
+      // 3939 被别的程序占着时主进程会换端口启动，用户看到的是一个空库，很容易以为项目丢了。
+      // 这里把真实原因说出来，并提供「重启回到默认端口」。
+      void (async () => {
+        try {
+          // 桥的类型声明在 src/types/desktop.d.ts 里由主进程维护；这一项还没写进去时
+          // 用局部类型兜住，避免整个项目 tsc 挂掉（运行时仍然是同一个 window.photoStory）。
+          const bridge = window.photoStory as
+            | (typeof window.photoStory & {
+                getStorageInfo?: () => Promise<{
+                  fallbackPort?: boolean;
+                  preferredPort?: number;
+                  port?: number;
+                }>;
+              })
+            | undefined;
+          const info = await bridge?.getStorageInfo?.();
+          if (info?.fallbackPort) {
+            toast.warning('这次没能用默认端口打开', {
+              description:
+                '端口 ' +
+                info.preferredPort +
+                ' 被别的程序占着，应用这次改用 ' +
+                (info.port ?? info.fallbackPort) +
+                ' 端口，所以暂时看不到原来的项目。关掉占用 ' +
+                info.preferredPort +
+                ' 的程序后重启即可恢复。',
+              duration: 12000,
+              action: {
+                label: '知道了',
+                onClick: () => undefined,
+              },
+            });
+          }
+        } catch {
+          /* 网页模式下没有这个桥，忽略 */
+        }
+      })();
       await refresh();
       setUsage(await getStorageUsage().catch(() => null));
     })();
@@ -271,7 +321,7 @@ export default function ProjectsPage() {
         </Button>
       }
     >
-    <div className="mx-auto w-full max-w-5xl px-5 pb-10 md:px-8">
+    <div className="ps-page pb-10">
 
       <input
         ref={importInputRef}
@@ -286,7 +336,7 @@ export default function ProjectsPage() {
           一层透明位移 + 四个各自带位移的淡入 + 底下列表的 ps-stagger，
           同一次导航播三套动画，眼睛看到的就是「抖」。路由转场现在只做 opacity，
           这个 header 跟着页面一起淡进来就够，不再自己动。 */}
-      <header className="pt-11 pb-8">
+      <header className="pt-7 pb-8">
         <p className="ps-cap flex items-center gap-2">
           <span className="inline-block h-1.5 w-1.5 rounded-full bg-copper" />
           Photo Story
@@ -713,27 +763,51 @@ function ProjectCover({ coverPhotoId, fallback }: { coverPhotoId?: string; fallb
 
 function EmptyState({ onCreate, onImport }: { onCreate: () => void; onImport: () => void }) {
   return (
-    <div className="ps-enter relative overflow-hidden rounded-[14px] border border-dashed border-line/80 px-8 py-16 text-center">
-      <div className="relative">
-        <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-surface-2">
-          <FolderOpen className="h-5 w-5 text-ink-mid" strokeWidth={1.4} />
-        </span>
-        <h2 className="mt-4 text-[16px] font-semibold tracking-[-0.01em] text-ink">还没有项目</h2>
-        <p className="mx-auto mt-2 max-w-md text-[13px] leading-relaxed text-ink-mid">
-          新建一个项目，把一次旅行、一段日子的照片放进去，写成一册。
-        </p>
-        <p className="mx-auto mt-1.5 text-[11px] text-ink-faint">
-          支持 JPG / PNG / WebP，数据只保存在这台电脑
-        </p>
-        <div className="mt-6 flex items-center justify-center gap-2">
-          <Button size="sm" className="h-8 rounded-full px-3.5" onClick={onCreate}>
-            <Plus className="mr-1.5 h-4 w-4" />
-            新建第一个项目
-          </Button>
-          <Button size="sm" variant="outline" className="h-8 rounded-full px-3.5" onClick={onImport}>
-            <Upload className="mr-1.5 h-4 w-4" />
-            导入备份
-          </Button>
+    // 0.9.0：空态从「一块虚线大白 + 居中文字」改成左边说清楚能做什么、
+    // 右边三本压着灰条的书脊占位 —— 用户第一眼看到的是成品的样子。
+    <div className="ps-empty ps-content-in">
+      <div className="ps-empty-inner">
+        <div className="min-w-0">
+          <div className="flex items-center gap-3">
+            <span className="ps-empty-mark">
+              <FolderOpen className="h-4 w-4" strokeWidth={1.6} />
+            </span>
+            <p className="ps-empty-title">还没有项目</p>
+          </div>
+          <p className="ps-empty-desc mt-2.5">
+            一个项目就是一册书。新建一个，把一次旅行、一段日子的照片放进去，
+            它会按拍摄日期分好章，写好每一页的标题和故事。
+          </p>
+          <p className="mt-1.5 text-[11.5px] text-ink-faint">
+            支持 JPG / PNG / WebP · 数据只保存在这台电脑
+          </p>
+          <div className="mt-5 flex flex-wrap items-center gap-2">
+            <Button size="sm" className="h-8 rounded-full px-3.5" onClick={onCreate}>
+              <Plus className="mr-1.5 h-4 w-4" />
+              新建第一个项目
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-8 rounded-full px-3.5"
+              onClick={onImport}
+            >
+              <Upload className="mr-1.5 h-4 w-4" />
+              导入备份
+            </Button>
+          </div>
+        </div>
+        <div aria-hidden className="hidden w-[236px] shrink-0 grid-cols-3 items-end gap-2 sm:grid">
+          {[0, 1, 2].map((index) => (
+            <div
+              key={index}
+              className={cn('ps-sample-card px-1.5 pt-1.5 pb-2', index === 1 && 'pb-4')}
+            >
+              <span className="ps-skeleton block aspect-[3/4] w-full rounded-[5px]" />
+              <span className="mx-auto mt-2 block h-1.5 w-3/4 rounded bg-ink/10" />
+              <span className="mx-auto mt-1 block h-1.5 w-1/2 rounded bg-ink/[0.06]" />
+            </div>
+          ))}
         </div>
       </div>
     </div>

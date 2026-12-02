@@ -5,6 +5,7 @@
 'use client';
 
 import {
+  ArrowDownUp,
   BookOpen,
   BookOpenCheck,
   ClipboardCopy,
@@ -17,6 +18,7 @@ import {
   PenLine,
   RefreshCw,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Square,
   Tags,
@@ -45,6 +47,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { cn } from '@/lib/utils';
+import { SORT_OPTIONS, findSortOption } from '@/lib/workbench/photo-filter';
 
 export type PhotoFilter = 'all' | 'success' | 'pending' | 'failed' | 'selected';
 export type PhotoView = 'grid' | 'wall';
@@ -116,6 +119,20 @@ interface BatchToolbarProps {
   onFixPropTitles?: () => void;
   /** 0.7.7：当前有几张标题是「某物 + 的 + 某物」这种道具标签 */
   propTitleCount?: number;
+  /* ----------------------------- 0.9.0 新增 ----------------------------- */
+  /** 生效中的高级筛选条数（0 = 没开筛选） */
+  filterCount?: number;
+  onOpenFilter?: () => void;
+  /** 「筛出 12 / 共 30 张」 */
+  matchText?: string;
+  /** 排序方案 id，详见 SORT_OPTIONS */
+  sortId?: string;
+  onSortChange?: (id: string) => void;
+  /** 标题诊所：本地整理重复 / 模板化 / 超长标题，不调模型 */
+  onOpenTitleClinic?: () => void;
+  titleIssueCount?: number;
+  /** 「章节」下拉（由页面传进来，避免工具栏知道 BookChapter 的细节） */
+  chapterMenu?: React.ReactNode;
 }
 
 export function BatchToolbar({
@@ -158,7 +175,17 @@ export function BatchToolbar({
   onSmartSelect,
   onFixPropTitles,
   propTitleCount = 0,
+  filterCount = 0,
+  onOpenFilter,
+  matchText = '',
+  sortId,
+  onSortChange,
+  onOpenTitleClinic,
+  titleIssueCount = 0,
+  chapterMenu,
 }: BatchToolbarProps) {
+  /** 0.9.0：任何一个长任务在跑，其它长任务入口都要关掉（互斥由页面维护，这里只负责显示） */
+  const busy = running || regenerating || scoring;
   return (
     <div className="sticky top-[calc(3.5rem+1px)] z-20 -mx-1 mb-4 flex flex-wrap items-center gap-1.5 rounded-xl border border-line/50 bg-paper/80 px-2 py-1.5 shadow-[0_1px_2px_rgba(0,0,0,0.03)] backdrop-blur-xl">
       {regenerating ? (
@@ -179,13 +206,15 @@ export function BatchToolbar({
           variant="outline"
           className="h-8 rounded-full px-3"
           onClick={onRegenerateSelected}
-          disabled={selectedCount === 0 || running}
+          disabled={selectedCount === 0 || busy}
           title={
             selectedCount === 0
               ? '先勾选照片'
-              : selectedGeneratedCount > 0
-                ? `重新生成所选 ${selectedCount} 张，其中 ${selectedGeneratedCount} 张已有内容，会被覆盖`
-                : `重新生成所选 ${selectedCount} 张`
+              : busy
+                ? '正在生成，先等这一批跑完'
+                : selectedGeneratedCount > 0
+                  ? `重新生成所选 ${selectedCount} 张，其中 ${selectedGeneratedCount} 张已有内容，会被覆盖`
+                  : `重新生成所选 ${selectedCount} 张`
           }
         >
           <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
@@ -198,7 +227,7 @@ export function BatchToolbar({
         </Button>
       )}
 
-      {running ? (
+      {running || scoring ? (
         <Button
           size="sm"
           variant="outline"
@@ -206,15 +235,21 @@ export function BatchToolbar({
           onClick={onStop}
         >
           <Square className="mr-1.5 h-3 w-3" />
-          停止生成
+          {scoring && !running ? '停止评分' : '停止生成'}
         </Button>
       ) : (
         <Button
           size="sm"
           className="h-8 rounded-full px-3.5"
           onClick={onBatchGenerate}
-          disabled={pendingCount === 0}
-          title={pendingCount === 0 ? '没有待处理的照片' : '快捷键：Ctrl + Enter'}
+          disabled={pendingCount === 0 || busy}
+          title={
+            busy
+              ? '正在生成，先等这一批跑完'
+              : pendingCount === 0
+                ? '没有待处理的照片'
+                : '快捷键：G 或 Ctrl + Enter'
+          }
         >
           <Sparkles className="mr-1.5 h-3.5 w-3.5" />
           批量生成
@@ -278,6 +313,13 @@ export function BatchToolbar({
           }
         >
           {selectionText}
+        </span>
+      )}
+
+      {/* 0.9.0：筛选结果的张数，比「已选」更常看 */}
+      {matchText && (
+        <span className="hidden shrink-0 whitespace-nowrap text-[11.5px] tabular-nums text-ink-faint md:inline">
+          {matchText}
         </span>
       )}
 
@@ -397,6 +439,17 @@ export function BatchToolbar({
             </>
           )}
 
+          {/* 0.9.0：标题诊所——重复 / 模板化 / 超长，本地给建议 */}
+          {onOpenTitleClinic && (
+            <DropdownMenuItem onSelect={() => onOpenTitleClinic()}>
+              <Sparkles className="mr-2 h-3.5 w-3.5" />
+              标题诊所
+              <span className="ml-auto pl-3 text-[10.5px] text-ink-faint">
+                {titleIssueCount > 0 ? `${titleIssueCount} 条要整理` : '本地整理，不花钱'}
+              </span>
+            </DropdownMenuItem>
+          )}
+
           {onBatchTags && (
             <>
               <DropdownMenuSeparator />
@@ -439,6 +492,9 @@ export function BatchToolbar({
       </DropdownMenu>
 
       <div className="flex shrink-0 items-center gap-1.5">
+        {/* 0.9.0：章节——在工作台里直接归章 */}
+        {chapterMenu}
+
         {onViewChange && (
           <Segmented
             size="sm"
@@ -468,6 +524,26 @@ export function BatchToolbar({
           </Select>
         )}
 
+        {/* 0.9.0：排序——只改看着的顺序，不碰成书顺序 */}
+        {onSortChange && (
+          <Select value={sortId ?? 'manual'} onValueChange={onSortChange}>
+            <SelectTrigger
+              className="h-8 w-[104px] rounded-full"
+              title={`排序：${findSortOption(sortId ?? 'manual').label}（只改显示顺序，不写成书顺序）`}
+            >
+              <ArrowDownUp className="mr-1 h-3.5 w-3.5 text-ink-faint" />
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {SORT_OPTIONS.map((option) => (
+                <SelectItem key={option.id} value={option.id}>
+                  {option.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
+
         <Select value={filter} onValueChange={(v) => onFilterChange(v as PhotoFilter)}>
           <SelectTrigger className="h-8 w-[86px] rounded-full" title="筛选">
             <SelectValue />
@@ -480,6 +556,23 @@ export function BatchToolbar({
             ))}
           </SelectContent>
         </Select>
+
+        {/* 0.9.0：更多条件（状态 / 评分 / 章节 / 标签 / 配文） */}
+        {onOpenFilter && (
+          <Button
+            size="sm"
+            variant={filterCount > 0 ? 'default' : 'outline'}
+            className="h-8 rounded-full px-2.5"
+            onClick={onOpenFilter}
+            title={filterCount > 0 ? `已设 ${filterCount} 个筛选条件` : '更多筛选条件'}
+            aria-label="更多筛选条件"
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            {filterCount > 0 && (
+              <span className="ml-1 text-[10.5px] tabular-nums">{filterCount}</span>
+            )}
+          </Button>
+        )}
       </div>
     </div>
   );

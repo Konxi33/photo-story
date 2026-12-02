@@ -11,6 +11,7 @@ import { ArrowUpRight, Compass, Loader2, Sparkles } from 'lucide-react';
 
 import { AppShell } from '@/components/app-shell';
 import { ModuleGuide } from '@/components/module-guide';
+import { PageHero } from '@/components/page-hero';
 import { Button } from '@/components/ui/button';
 import { FadeImg } from '@/components/ui/fade-img';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
@@ -107,17 +108,18 @@ export default function ThemesPage() {
 
   return (
     <AppShell>
-      <div className="px-5 py-8 md:px-8">
-        <header className="mb-6">
-          <p className="ps-eyebrow">Themes</p>
-          <h1 className="ps-page-title mt-2">主题馆</h1>
-          <p className="ps-page-desc mt-2">
-            八类常见题材，每一类都写清了「难在哪、怎么拍、怎么写」。你的照片会自动归到对应主题下，点开就能看到这个题材里你最好的那张。
-          </p>
-        </header>
+      <div className="ps-page">
+        <PageHero
+          size="compact"
+          eyebrow="Themes"
+          title="主题馆"
+          description="八类常见题材，每一类都写清了「难在哪、怎么拍、怎么写」。你的照片会自动归到对应主题下，点开就能看到这个题材里你最好的那张。"
+          divider={false}
+          className="mb-6"
+        />
 
-        {/* 0.5.5：第一次进来先告诉用户这个模块是干什么用的 */}
-        <ModuleGuide moduleId="themes" className="mb-5" />
+        {/* 0.5.5：第一次进来先告诉用户这个模块是干什么用的（0.9.0：默认收成一行） */}
+        <ModuleGuide moduleId="themes" className="mb-4" />
 
         {photos === null ? (
           <div className="flex items-center gap-2 py-20 text-[13px] text-ink-faint">
@@ -263,14 +265,24 @@ export default function ThemesPage() {
       )}
 
       {photos && photos.length === 0 && (
-        <div className="mx-auto mt-4 max-w-md rounded-[14px] border border-dashed border-line/80 bg-surface-2/30 px-5 py-8 text-center">
-          <p className="text-[13px] text-ink">还没有照片</p>
-          <p className="mt-1 text-[12px] text-ink-faint">导入并生成之后，题材归类会自动出现。</p>
-          <Link href={ROUTES.projects}>
-            <Button size="sm" className="mt-4 h-8 rounded-full px-4">
-              去建项目
+        <div className="ps-empty ps-content-in mt-5">
+          <div className="ps-empty-inner">
+            <div className="flex min-w-0 gap-3">
+              <span className="ps-empty-mark">
+                <Compass className="h-4 w-4" strokeWidth={1.6} />
+              </span>
+              <div className="min-w-0">
+                <p className="ps-empty-title">还没有照片可以归类</p>
+                <p className="ps-empty-desc mt-1">
+                  导入并生成之后，照片会按题材自动归到八个馆里：人像、风光、街头、静物、纪实、建筑、动物、夜景。
+                  每个馆会告诉你这类题材的难点，以及你目前最好的一张。
+                </p>
+              </div>
+            </div>
+            <Button asChild size="sm" className="h-8 shrink-0 rounded-full px-4">
+              <Link href={ROUTES.projects}>去建项目</Link>
             </Button>
-          </Link>
+          </div>
         </div>
       )}
     </AppShell>

@@ -10,7 +10,7 @@ export const APP_DESCRIPTION = '把照片，写成一册随笔' as const;
 // 注意：这个常量必须和 package.json 的 version 一致（界面、更新检查、.zpgs 清单都用它）。
 // 0.8.5 / 0.8.6 两次只改了 package.json、忘了改这里，界面上一直显示 0.8.4 ——
 // 现在由 src/config/__tests__/app-version.test.ts 守着，两边不一致测试就红。
-export const APP_VERSION = '0.8.10' as const;
+export const APP_VERSION = '0.9.0' as const;
 export const EXPORT_FILENAME_PREFIX = '照片故事' as const;
 
 export const DEFAULT_CONCURRENCY = 3 as const;

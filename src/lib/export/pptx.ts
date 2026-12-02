@@ -25,6 +25,7 @@ import {
 import { isBlockId, type PhotoBlockId } from './blocks';
 import { resolveEdition } from './edition';
 import { applyFrame } from './frame';
+import { renderFileName } from './file-name';
 import { planSlide } from './slide-plan';
 import { paramLineInline } from './params';
 import { formatCamera, formatExifLine } from '@/lib/image/exif';
@@ -233,12 +234,38 @@ function fitBlock(
   };
 }
 
+/**
+ * 0.9.0：满版版式的底部说明带高度跟着内容走。
+ *
+ * 以前写死 `SLIDE_H * 0.17`（16:9 上约 1.27in）：长标题在带里只够两行，第三行被
+ * 收成省略号，短标题又白占一条，图片区跟着白丢高度。现在先按带的最宽排版量一遍
+ * 标题（最多两行）和副行，再决定带高 —— 标题不再被截，短标题的照片也能更满。
+ */
+const FULL_BAND_MIN_H = 1.02;
+const FULL_BAND_MAX_H = 1.72;
+
+function planFullBand(
+  title: string,
+  sub: string,
+  fontScale: number,
+  bandW: number,
+): { height: number; titleFitted: FittedBlock; subFitted: FittedBlock } {
+  const titleW = bandW - bandW * 0.42 - 0.3;
+  const titleFitted = fitBlock(title, 21 * fontScale, titleW, 0.78, 13, 1.1);
+  const subFitted = fitBlock(sub, 9 * fontScale, bandW, 0.66, 7.5, 1.25);
+  const need = 0.14 + titleFitted.height + 0.12 + subFitted.height + 0.2;
+  const height = Math.max(FULL_BAND_MIN_H, Math.min(FULL_BAND_MAX_H, need));
+  return { height, titleFitted, subFitted };
+}
+
 export async function exportToPptx(
   params: ExportPptxParams,
 ): Promise<{
   fileName: string;
   bytes: number;
   filePath?: string;
+  /** 指定目录写失败、已回退成下载时的原因（0.9.0） */
+  failedReason?: string;
   report?: ExportAuditReport;
 }> {
   const { project, photos, onProgress } = params;
@@ -329,44 +356,85 @@ export async function exportToPptx(
     }
   }
 
-  /** 半透明横条：任何照片上当底都能压住字（老版本 pptxgenjs 没有形状就跳过） */
+  /**
+   * 0.9.0：装饰（压暗底、细分隔线）统一走 canvas 生成的 PNG。
+   *
+   * 原来用 `Pptx.ShapeType.rect` + `addShape` 画，但 public/vendor 里这份 pptxgenjs
+   * 根本没有 ShapeType —— `if (!rect) return` 于是每次都静默跳过：封面上那条白线
+   * 从来没画出来过，下半页的压暗底也没画，白字是直接压在照片上的（浅色照片上
+   * 书名几乎看不清）。图片是各家渲染器都认的元素，所以改成画图。
+   */
+  const pngCache = new Map<string, string>();
+  /** 造一张图，返回 pptxgenjs 认的 data 字符串（自己去掉 data: 前缀，和封面图一致） */
+  const makePng = (key: string, w: number, h: number, paint: (ctx: CanvasRenderingContext2D) => void): string => {
+    const hit = pngCache.get(key);
+    if (hit) return hit;
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return '';
+      paint(ctx);
+      const data = canvas.toDataURL('image/png').replace(/^data:/, '');
+      pngCache.set(key, data);
+      return data;
+    } catch {
+      return '';
+    }
+  };
+
+  /**
+   * 封面压暗底：从透明渐变到黑的竖条。
+   * 纯色块会把照片切出一道硬边，渐变才像画册封面（上不压图、下压得住字）。
+   * 0.9.0：底端alpha 提到 0.62 —— 之前 0.4 时书名压在中灰车身上几乎看不清。
+   */
   const scrim = (
     slide: PptxSlide,
     box: { x: number; y: number; w: number; h: number },
-    transparency = 58,
+    transparency = 38,
   ): boolean => {
+    const alpha = Math.max(0.15, Math.min(0.95, 1 - transparency / 100));
+    const key = `scrim:${alpha.toFixed(2)}`;
+    const data = makePng(key, 8, 256, (ctx) => {
+      const g = ctx.createLinearGradient(0, 0, 0, 256);
+      g.addColorStop(0, 'rgba(0,0,0,0)');
+      g.addColorStop(0.35, `rgba(0,0,0,${(alpha * 0.62).toFixed(3)})`);
+      g.addColorStop(1, `rgba(0,0,0,${alpha.toFixed(3)})`);
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, 8, 256);
+    });
+    if (!data) return false;
     try {
-      const rect = Pptx.ShapeType?.rect;
-      if (!rect || !slide.addShape) return false;
-      slide.addShape(rect, {
-        ...box,
-        fill: { color: '000000', transparency },
-        line: { color: '000000', transparency: 100 },
-      });
+      slide.addImage({ data, ...box });
       return true;
     } catch {
       return false;
     }
   };
 
-  // 封面文字区块：压在下半页的深色条上
-  /** 一条细线（形状画不出来就跳过） */
+  /**
+   * 一条细线（分隔用）。
+   * 同 scrim：这个 vendor 包里没有 ShapeType，形状画线等于没画，所以直接画图。
+   * 1×1 像素拉伸成一条线，任何渲染器都不会丢。透明度走 canvas 的 alpha。
+   */
   const smLine = (
     slide: PptxSlide,
     box: { x: number; y: number; w: number; h: number },
     color: string,
     transparency = 30,
   ): void => {
+    const alpha = 1 - Math.max(0, Math.min(100, transparency)) / 100;
+    const data = makePng(`rule:${color}:${alpha.toFixed(2)}`, 1, 1, (ctx) => {
+      ctx.globalAlpha = Math.max(0.05, Math.min(1, alpha));
+      ctx.fillStyle = '#' + color;
+      ctx.fillRect(0, 0, 1, 1);
+    });
+    if (!data) return;
     try {
-      const rect = Pptx.ShapeType?.rect;
-      if (!rect || !slide.addShape) return;
-      slide.addShape(rect, {
-        ...box,
-        fill: { color, transparency },
-        line: { color, transparency: 100 },
-      });
+      slide.addImage({ data, ...box });
     } catch {
-      /* 老版本 pptxgenjs 没有 addShape */
+      /* 放不下就不画这条线，内容不受影响 */
     }
   };
   const coverTextX = MARGIN * 1.4;
@@ -379,7 +447,7 @@ export async function exportToPptx(
   const coverMetaY = SLIDE_H - MARGIN * 1.6 - 0.3;
   const coverTitleY = coverMetaY - coverTitleH - 0.42;
   const scrimTop = Math.max(SLIDE_H * 0.5, coverTitleY - 0.5);
-  scrim(cover, { x: 0, y: scrimTop, w: SLIDE_W, h: SLIDE_H - scrimTop }, 60);
+  scrim(cover, { x: 0, y: scrimTop, w: SLIDE_W, h: SLIDE_H - scrimTop }, 38);
 
   cover.addText(project.name, {
     x: coverTextX,
@@ -394,7 +462,11 @@ export async function exportToPptx(
     charSpacing: 1,
   });
 
-  // 一条细分隔线（画不出来就跳过，不影响内容）
+  // 0.9.0：封面字号阶梯 40 / 12 / 9。以前副行 13、元信息 11，只差 2pt，
+  // 三行读起来是同一层，封面缺「书名—栏目—版权行」的层次。
+  const COPPER = 'C08A4E';
+  // 书名上方一条 1.15in 的细铜线：满版照片上起分隔作用，也给出画册扉页的呼吸口
+  smLine(cover, { x: coverTextX, y: coverTitleY - 0.34, w: 1.15, h: 0.012 }, COPPER, 8);
   smLine(cover, { x: coverTextX, y: coverTitleY + coverTitleH + 0.16, w: 2.4, h: 0.014 }, 'FFFFFF', 25);
 
   cover.addText('照片故事', {
@@ -402,7 +474,7 @@ export async function exportToPptx(
     y: coverMetaY,
     w: coverTextW * 0.5,
     h: 0.3,
-    fontSize: Math.round(13 * fontScale),
+    fontSize: Math.round(12 * fontScale),
     color: 'EDE8DE',
     fontFace: FACES.body,
     charSpacing: 3,
@@ -415,7 +487,7 @@ export async function exportToPptx(
       y: coverMetaY,
       w: coverTextW * 0.5,
       h: 0.3,
-      fontSize: Math.round(11 * fontScale),
+      fontSize: Math.round(9 * fontScale),
       color: 'EDE8DE',
       fontFace: FACES.body,
       align: 'right',
@@ -424,8 +496,9 @@ export async function exportToPptx(
 
   // 满版版式：底部留一条纸色说明带，图片按「填满图片区」的比例中心裁切（画册跨页的做法）。
   // 不再用半透明形状压字 —— pptxgenjs 的 ShapeType 在部分构建里拿不到，靠形状压字不可靠。
-  const FULL_BAND_H = Math.max(1.0, Math.min(1.55, SLIDE_H * 0.17));
+  // 0.9.0：带高改成按每页内容现算（planFullBand），这里只留图片区的默认高度。
   const fullImgW = SLIDE_W - MARGIN * 2;
+  const FULL_BAND_H = Math.max(1.0, Math.min(1.55, SLIDE_H * 0.17));
   const fullImgH = SLIDE_H - MARGIN * 2 - FULL_BAND_H - 0.22;
 
   let done = 0;
@@ -499,6 +572,16 @@ export async function exportToPptx(
       });
     }
 
+    // 0.9.0：满版版式先量好这一页的说明带高度，图片按「剩多少高」去裁，
+    // 这样标题不会被说明带截成省略号，短标题也不会白丢图片高度。
+    const fullBand =
+      layoutId === 'full'
+        ? planFullBand(titleText, storyText || tagLine, fontScale, SLIDE_W - MARGIN * 2)
+        : null;
+    const fullImgBoxH = fullBand
+      ? Math.max(2.2, SLIDE_H - MARGIN * 2 - fullBand.height - 0.22)
+      : fullImgH;
+
     let encoded: EncodedImage | null = null;
     try {
       const asset = await AssetRepository.get(photo.id, 'doc');
@@ -519,7 +602,7 @@ export async function exportToPptx(
           framed === asset.blob ? photo.id : photo.id + ':frame',
           // 只有「满版」版式要按框裁；跟着排版台排的版面是按原比例放进去、在格子里居中，
           // 裁掉构图反而把用户在排版台上定好的取景毁掉。
-          layoutId === 'full' ? fullImgW / fullImgH : undefined,
+          layoutId === 'full' ? fullImgW / fullImgBoxH : undefined,
         );
       }
     } catch {
@@ -576,6 +659,20 @@ export async function exportToPptx(
         });
       }
 
+      // ── 右栏节奏（0.9.0）────────────────────────────────────────────
+      // 标题下 0.12in、块与块之间固定 0.18in、段内行距 1.35。
+      // 以前间距在 0.13~0.34in 之间随剩余高度伸缩，同一本画册里相邻两页的
+      // 疏密能差一倍，翻页时右栏像在「跳」；行距 1.24 对中文长段也偏紧。
+      const GAP_BASE = 0.18;
+      const GAP_MAX = 0.2;
+      const LINE_BODY = 1.35;
+      const LINE_TITLE = 1.16;
+      // 量出来的行高比放映软件实际排出来的乐观一点（中文断行位置各家差一两个字，
+      // 行距 1.35 时最后一行容易挤到下一块上，0.9.0 实测 5% 不够、10% 才不再压字）。
+      // 留 10% 余量：量的时候只用到 95% 的高度，摆的时候按量出来高度的 110% 往下走。
+      const MEASURE_SLACK = 0.95;
+      const PLACE_SLACK = 1.1;
+
       // 文字按「栏」流式堆叠（0.8.10）
       //
       // 画布的格子是给纸定的，落到 16:9 上经常「一格比内容高」：照格子摆，块与块
@@ -609,9 +706,9 @@ export async function exportToPptx(
         // 矮格（一行高）把标签与内容压在同一行，省掉标签行
         const inline = box.h < 0.42 || box.inline === true || !label;
         const labelH = inline ? 0 : 0.17;
-        const room = Math.max(0.16, box.h - labelH - 0.02);
+        const room = Math.max(0.16, box.h - labelH - 0.02) * MEASURE_SLACK;
         const baseSize = isTitle ? Math.min(box.fontPt, 30) : Math.min(box.fontPt, 11);
-        const fitted = fitBlock(text, baseSize, boxW, room, 6.5, isTitle ? 1.14 : 1.24);
+        const fitted = fitBlock(text, baseSize, boxW, room, 6.5, isTitle ? LINE_TITLE : LINE_BODY);
         if (!fitted.text) continue;
         items.push({ id: box.id, x: box.x, y: box.y, w: box.w, h: box.h, text, label, isTitle, boxW, inline, labelH, baseSize, fitted });
       }
@@ -625,22 +722,26 @@ export async function exportToPptx(
         else columns.set(key, [item]);
       }
 
-      const GAP_BASE = 0.13;
-      const GAP_MAX = 0.34;
+      // 0.9.0：右栏改成固定节奏 —— 标题下 0.12in、块与块之间 0.18in，
+      // 段落行距统一 1.35。以前间距在 0.13~0.34in 之间随剩余空间伸缩，
+      // 同一本画册里相邻两页的疏密能差一倍，翻页时右栏像在「跳」。
+      const GAP_AFTER_TITLE = 0.12;
       for (const list of columns.values()) {
         list.sort((a, b) => a.y - b.y);
         const first = list[0];
         const last = list[list.length - 1];
         const budget = last.y + last.h - first.y;
-        const heightOf = (item: TextItem) => (item.inline ? 0 : item.labelH) + Math.max(0.12, item.fitted.height);
+        const heightOf = (item: TextItem) =>
+          (item.inline ? 0 : item.labelH) + Math.max(0.12, item.fitted.height * PLACE_SLACK);
         let sum = list.reduce((acc, item) => acc + heightOf(item), 0);
         const gaps = Math.max(0, list.length - 1);
-        // 装不下就按比例缩（先压间距，再退回重收字号），绝不漫到下一栏或页外
+        // 0.9.0：剩余高度只允许间距微涨 0.02in（0.18 → 0.20），多半塞给段首留白，
+        // 不再让每块之间拉出 0.3in 的空洞；装不下就收字号，绝不出栏。
         if (sum + GAP_BASE * gaps > budget) {
           const scale = Math.max(0.55, (budget - GAP_BASE * gaps) / Math.max(0.01, sum));
           for (const item of list) {
             const room = Math.max(0.12, item.fitted.height * scale);
-            item.fitted = fitBlock(item.text, item.baseSize, item.boxW, room, 6.2, item.isTitle ? 1.14 : 1.24);
+            item.fitted = fitBlock(item.text, item.baseSize, item.boxW, room, 6.2, item.isTitle ? LINE_TITLE : LINE_BODY);
           }
           sum = list.reduce((acc, item) => acc + heightOf(item), 0);
         }
@@ -650,7 +751,7 @@ export async function exportToPptx(
         let cursor = first.y;
         for (const item of list) {
           const labelH = item.inline ? 0 : item.labelH;
-          const blockH = Math.max(0.12, item.fitted.height);
+          const blockH = Math.max(0.12, item.fitted.height * PLACE_SLACK);
           if (!item.inline && item.label) {
             slide.addText(item.label, {
               x: item.x,
@@ -662,6 +763,9 @@ export async function exportToPptx(
               fontFace: FACES.body,
               charSpacing: 0.6,
               valign: 'top',
+              // 0.9.0：内边距清零。默认文字框左右各留 0.1in，量宽度时却没扣掉，
+              // 于是纸面上比量出来多折一行 —— 正文最后一行会挤到下一个标签上。
+              margin: 0,
             });
           }
           slide.addText(item.inline && item.label ? item.label + '　' + item.fitted.text : item.fitted.text, {
@@ -674,9 +778,11 @@ export async function exportToPptx(
             color: item.isTitle ? ink.strong : item.id === 'story' ? ink.body : ink.soft,
             fontFace: item.isTitle ? FACES.head : FACES.body,
             valign: 'top',
-            lineSpacingMultiple: item.isTitle ? 1.14 : 1.24,
+            lineSpacingMultiple: item.isTitle ? LINE_TITLE : LINE_BODY,
+            margin: 0,
           });
-          cursor += labelH + blockH + gap;
+          // 标题下面留 0.12in，和下面各块 0.18in 的间距区分开，层级才立得住
+          cursor += labelH + blockH + (item.isTitle ? GAP_AFTER_TITLE : gap);
         }
       }
     } else if (layoutId === 'split') {
@@ -877,7 +983,9 @@ export async function exportToPptx(
       }
     } else {
       // ── 满版大图 + 纸色说明带（画册跨页）────────────────────────────
-      const imgBox = { x: MARGIN, y: MARGIN, w: fullImgW, h: fullImgH };
+      // 0.9.0：说明带高度由 planFullBand 现算，图片区跟着变 —— 标题不再被截成省略号。
+      const band = fullBand ?? planFullBand(titleText, storyText || tagLine, fontScale, SLIDE_W - MARGIN * 2);
+      const imgBox = { x: MARGIN, y: MARGIN, w: fullImgW, h: fullImgBoxH };
       if (encoded) {
         // encoded 已按图片区的比例裁好，直接铺满，不留 letterbox
         slide.addImage({
@@ -896,8 +1004,7 @@ export async function exportToPptx(
 
       const metaW = bandW * 0.42;
       const titleW = bandW - metaW - 0.3;
-      const titleRoom = Math.min(FULL_BAND_H - 0.42, 0.72);
-      const title = fitBlock(titleText, 21 * fontScale, titleW, titleRoom, 13, 1.1);
+      const title = band.titleFitted;
       if (title.text) {
         slide.addText(title.text, {
           x: bandX,
@@ -955,7 +1062,13 @@ export async function exportToPptx(
     onProgress?.(done, photos.length);
   }
 
-  const fileName = '照片故事_' + Date.now() + '.pptx';
+  // 0.9.0：文件名走统一模板 —— 以前是「照片故事_1699999999999.pptx」，导完根本认不出是哪次
+  const fileName = renderFileName({
+    template: settings?.fileNameTemplate,
+    projectName: project.name,
+    format: 'pptx',
+    photoCount: photos.length,
+  });
   const blob = (await pptx.write({ outputType: 'blob' })) as Blob;
   const saved = await saveDocument(blob, fileName, params.outputDir);
 
@@ -969,5 +1082,11 @@ export async function exportToPptx(
     notes: endSlideAudit(),
   });
 
-  return { fileName, bytes: blob.size, filePath: saved.filePath, report };
+  return {
+    fileName,
+    bytes: blob.size,
+    filePath: saved.filePath,
+    failedReason: saved.failedReason,
+    report,
+  };
 }

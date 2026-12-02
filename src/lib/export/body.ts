@@ -145,7 +145,9 @@ function fontOf(ctx: BlockContext, spec: WordFontSpec): WordFontSpec {
 
 /** 0.8.6：紧凑模式下的行距（twips） */
 function lineOf(ctx: BlockContext, twips: number): number {
-  return ctx.compact ? Math.round(twips * 0.84) : twips;
+  // 0.9.0：×0.84 太紧 —— 10.5pt 正文压到 14.9pt 行高，中文密排几乎贴在一起，
+  // Word 打印出来像说明书。改成 ×0.92（≈17pt 行高），仍在「一页装得下」的范围内。
+  return ctx.compact ? Math.round(twips * 0.92) : twips;
 }
 
 /** 段落通用外壳：居中/左对齐 + 粘合 + 可选「另起一页」 */

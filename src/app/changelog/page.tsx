@@ -11,6 +11,7 @@ import { useMemo, useState } from 'react';
 import { ChevronDown, Search, X } from 'lucide-react';
 
 import { AppShell } from '@/components/app-shell';
+import { PageHero } from '@/components/page-hero';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { APP_VERSION } from '@/config/app';
@@ -158,14 +159,15 @@ export default function ChangelogPage() {
 
   return (
     <AppShell>
-      <div className="mx-auto w-full max-w-3xl px-5 py-9 md:px-8">
-        <header className="mb-5">
-          <p className="ps-eyebrow">Changelog</p>
-          <h1 className="ps-page-title mt-2">更新日志</h1>
-          <p className="ps-page-desc mt-2">
-            当前版本 v{APP_VERSION} · 共 {versions.length} 个版本、{totalItems} 条改动
-          </p>
-        </header>
+      <div className="ps-page ps-page-narrow">
+        <PageHero
+          size="compact"
+          eyebrow="Changelog"
+          title="更新日志"
+          description={`当前版本 v${APP_VERSION} · 共 ${versions.length} 个版本、${totalItems} 条改动`}
+          divider={false}
+          className="mb-5"
+        />
 
         {/* 搜索 + 只看要点 */}
         <div className="sticky top-0 z-10 -mx-1 mb-1 flex flex-col gap-2 bg-paper/85 px-1 py-2 backdrop-blur-sm sm:flex-row sm:items-center">

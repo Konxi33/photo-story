@@ -1,4 +1,4 @@
-﻿// src/lib/export/pdf-design.ts
+// src/lib/export/pdf-design.ts
 // 0.6.5：PDF 竖排照片页 —— 一条统一左边线、字号层级固定、图注贴图片左边线、
 // 页码永远在页脚外侧，绝不裁字。
 //
@@ -430,9 +430,21 @@ export function renderFigurePage(input: FigureInput): string {
   }
 
   html.push(`</div>`);
-  if (s.showFolio) html.push(`<p class="pg-folio">${input.pageNo}</p>`);
+  if (s.showFolio) html.push(`<p class="pg-folio">${folioText(input.pageNo)}</p>`);
   html.push(`</section>`);
   return html.join('');
+}
+
+/**
+ * 0.9.0：页脚「总页数」占位符。
+ * PDF 是整份 HTML 一次拼出来的，页数只有拼完才知道 —— 页脚先写占位符，
+ * 收尾时统一回填，每一页于是都能印成统一的「N / 总页数」。
+ */
+export const FOLIO_TOTAL_TOKEN = '__TOTAL__';
+
+/** 页脚文字：统一口径「N / 总页数」（封面不印）。用细空格，数字与斜线不粘在一起 */
+export function folioText(pageNo: number): string {
+  return `${pageNo}\u2009/\u2009${FOLIO_TOTAL_TOKEN}`;
 }
 
 /**
@@ -440,7 +452,19 @@ export function renderFigurePage(input: FigureInput): string {
  * 上半页留白、下半页也留白 —— 画册的章扉从来不是「标题居中放中间」，
  * 而是让眼睛先歇一下，再翻到照片。
  */
-export function renderChapterPage(_env: PageEnv, chapter: { no: number; title: string; note?: string }): string {
+export function renderChapterPage(
+  _env: PageEnv,
+  chapter: {
+    no: number;
+    title: string;
+    note?: string;
+    /** 0.9.0：本章第一张照片的缩略图（data URL），扉页上给一小张，让章「有照片」 */
+    photo?: string;
+    /** 0.9.0：「共 N 张 · 日期区间」这一行 */
+    meta?: string;
+  },
+  pageNo?: number,
+): string {
   // 0.8.5：章名就是章号时不再印上面那行小字章号（否则「第 01 章 / 第 1 章」重复）
   const showIndex = !looksLikeChapterNumber(chapter.title);
   return `<section class="pg pg-chapter-page">
@@ -449,7 +473,16 @@ export function renderChapterPage(_env: PageEnv, chapter: { no: number; title: s
     <h2 class="cp-title">${escapeHtml(chapter.title)}</h2>
     <div class="cp-rule"></div>
     ${chapter.note ? `<p class="pg-chapter-note">${escapeHtml(chapter.note)}</p>` : ''}
+    ${
+      chapter.photo
+        ? `<figure class="cp-figure"><img src="${chapter.photo}" alt=""></figure>
+    ${chapter.meta ? `<p class="cp-meta">${escapeHtml(chapter.meta)}</p>` : ''}`
+        : chapter.meta
+          ? `<p class="cp-meta">${escapeHtml(chapter.meta)}</p>`
+          : ''
+    }
   </div>
+  ${pageNo ? `<p class="pg-folio">${folioText(pageNo)}</p>` : ''}
 </section>`;
 }
 
@@ -507,13 +540,23 @@ export function designCss(env: PageEnv): string {
   .pg-tech-row { display: flex; gap: 3mm; break-inside: avoid; }
   .pg-tech-row span { flex: 0 0 14mm; color: ${env.tint.inkSoft}; ${t(s.specText)} }
   .pg-tech-row p { margin: 0; color: ${env.tint.ink}; ${t(s.specText)} }
-  /* 页码：贴版心底线（不是页面底边），数字等宽，与正文之间留 SAFE_BOTTOM_MM */
-  .pg-folio { position: absolute; bottom: 0; right: 0; margin: 0; height: ${FOLIO_H_MM}mm;
-    line-height: ${FOLIO_H_MM}mm; color: ${color(s.folio.color)};
+  /* 0.9.0 页码统一：所有页（总览/章扉/照片页/卷首语）都印在**页脚**同一个位置 ——
+     距纸底 8mm、贴着版心外口（右）边线，8pt、--ink-soft、数字等宽。
+     0.8.x 的页码有时贴在版心底线、有时压到纸边，翻页时数字上下跳，是最出戏的一处。 */
+  .pg-folio { position: absolute; bottom: 8mm; right: var(--m-right, 22mm); margin: 0;
+    height: ${FOLIO_H_MM}mm; line-height: ${FOLIO_H_MM}mm; text-align: right; white-space: nowrap;
+    color: ${color(s.folio.color)};
     ${t(s.folio)} font-variant-numeric: tabular-nums; }
   .pg-chapter-page { padding-top: calc(var(--m-top, 22mm) + 62mm); }
   .cp-block { max-width: 120mm; }
   .cp-title { margin: 3mm 0 0; color: ${env.tint.ink}; ${t(s.chapterTitle)} }
   .cp-rule { width: 28mm; height: 0.4pt; background: ${env.tint.line}; margin: 7mm 0; }
+  /* 0.9.0：扉页的照片小图。3:2、圆角 1mm，宽度压到 62mm —— 是「引子」不是「正片」，
+     不能抢了后面大图的位置；图下那行「共 N 张 · 日期」用 8pt 的 soft 色，读起来是说明不是标题。 */
+  .cp-figure { margin: 8mm 0 3mm; width: 62mm; }
+  .cp-figure img { display: block; width: 62mm; aspect-ratio: 3 / 2; object-fit: cover;
+    border-radius: 1mm; background: ${env.tint.line}; }
+  .cp-meta { margin: 0; color: ${env.tint.inkSoft}; font-size: 8pt; line-height: 1.6;
+    letter-spacing: 0.04em; font-variant-numeric: tabular-nums; }
   `;
 }

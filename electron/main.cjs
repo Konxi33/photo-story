@@ -35,6 +35,8 @@ const PREFERRED_PORT = Number(process.env.PHOTO_STORY_PORT) || 3939;
 const PORT_SCAN_RANGE = 40;
 let PORT = PREFERRED_PORT;
 let APP_URL = 'http://' + HOST + ':' + PORT;
+// 0.9.0：如果没能用回默认端口，记下来告诉渲染进程（数据按 origin 隔离，换端口 = 换库）。
+let portFallback = null;
 
 /** 在 [start, start+range) 里找一个能 listen 的空闲端口 */
 function findFreePort(start, range) {
@@ -457,7 +459,7 @@ let updateCheckCache = null; // { at: number, payload: object }
  * 否则已经装了同版本旧包的人永远得到「已是最新」。
  * 每次重新打包都要改这里，并且 Release 正文里写同值的 <!-- build:20261128b -->。
  */
-const BUILD_STAMP = '20261202d';
+const BUILD_STAMP = '20261202e';
 
 const {
   parseVersionParts,
@@ -492,6 +494,14 @@ function sendToRenderer(channel, payload) {
 }
 
 function registerIpc() {
+  // 0.9.0：告诉渲染进程「本地数据是按端口存的那一个库」以及这次有没有换过端口。
+  ipcMain.handle('app:storageInfo', () => ({
+    origin: APP_URL,
+    port: PORT,
+    preferredPort: PREFERRED_PORT,
+    fallbackPort: portFallback ? portFallback.actual : null,
+    userData: app.getPath('userData'),
+  })),
   ipcMain.handle('app:paths', () => ({
     userData: app.getPath('userData'),
     dataDir: path.join(app.getPath('userData'), 'data'),
@@ -950,7 +960,19 @@ if (!gotLock) {
         createWindow();
         return;
       }
+      // 0.9.0：数据是按 origin 存在 IndexedDB 里的（http://127.0.0.1:<端口>）。
+      // 3939 被别的程序（开发服务器等）占用时，以前会静默换到 3940、3941……，
+      // 用户打开后看到的是一个空库，还以为项目丢了。这里至少要说清楚发生了什么。
+      const wasTaken = await new Promise((resolve) => {
+        const probe = net.createServer();
+        probe.once('error', (err) => resolve(err && err.code === 'EADDRINUSE'));
+        probe.listen(PREFERRED_PORT, HOST, () => probe.close(() => resolve(false)));
+      });
       PORT = (await findFreePort(PREFERRED_PORT, PORT_SCAN_RANGE)) || PREFERRED_PORT;
+      if (wasTaken && PORT !== PREFERRED_PORT) {
+        portFallback = { preferred: PREFERRED_PORT, actual: PORT };
+        console.warn('[photo-story] ' + PREFERRED_PORT + ' 被占用，改用 ' + PORT + '（本地数据按端口隔离，可能看不到原来的项目）');
+      }
       APP_URL = 'http://' + HOST + ':' + PORT;
       startServer();
       await waitForServer(40000);

@@ -61,6 +61,8 @@ export interface AuditTotals {
   dropped: number;
   /** 偏空的照片页数（fill < 0.55） */
   sparse: number;
+  /** 挤得太满的照片页数（fill > 1.02）：字贴到版心边线，印出来像没排完 */
+  overfull: number;
   /** 空页数 */
   empty: number;
 }
@@ -160,7 +162,16 @@ const clamp = (value: number, min: number, max: number): number =>
   value < min ? min : value > max ? max : value;
 
 function emptyTotals(): AuditTotals {
-  return { outside: 0, overflowMm: 0, clipped: 0, overlaps: 0, dropped: 0, sparse: 0, empty: 0 };
+  return {
+    outside: 0,
+    overflowMm: 0,
+    clipped: 0,
+    overlaps: 0,
+    dropped: 0,
+    sparse: 0,
+    overfull: 0,
+    empty: 0,
+  };
 }
 
 export function buildDocxReport(input: {
@@ -322,6 +333,9 @@ export function buildPdfReport(input: {
     totals.overlaps += measured.overlaps;
     totals.overflowMm = Math.max(totals.overflowMm, measured.overflowMm);
     if (kind === 'figure' && measured.fill < 0.55) totals.sparse += 1;
+    // 0.9.0：另一头也报 —— 排得太满时字几乎贴到版心边线，印出来会像「没排完」，
+    // 而以前只有「太松」这一侧有提示，太挤的页反而是静默通过的。
+    if (kind === 'figure' && measured.fill > 1.02) totals.overfull += 1;
     if (measured.blocks === 0 && kind !== 'blank') totals.empty += 1;
     return {
       page: index + 1,
@@ -397,6 +411,15 @@ export function collectLocalIssues(report: ExportAuditReport): AuditIssue[] {
     issues.push({
       level: 'warn',
       message: '有 ' + t.sparse + ' 页版心只用了不到一半，翻起来会显得空',
+    });
+  }
+
+  // 0.9.0：另一头也提示一次。以前只查「太空」，排到贴边的页静默通过，
+  // 但那种页印出来字压着版心边线，翻起来像排坏了。
+  if (t.overfull > 0 && report.photoCount > 0) {
+    issues.push({
+      level: 'warn',
+      message: '有 ' + t.overfull + ' 页内容接近撑满版心，建议留一点空白',
     });
   }
 

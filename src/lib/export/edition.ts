@@ -341,15 +341,24 @@ export function normalizeBookEdition(value: unknown, format: EditionFormat = 'pd
   };
 }
 
-/** 版心尺寸（cm）：PPT 横版按画幅算，A4 按纸张与装订线算 */
-export function editionContentCm(edition: BookEdition, format: EditionFormat): { w: number; h: number } {
+/**
+ * 版心尺寸（cm）：PPT 横版按画幅算，纸张按实际开本与装订线算。
+ * 0.9.0：以前无论选什么纸都按 A4 的 21×29.7 算，纸型换成 A5 时版心比纸还宽；
+ * 现在纸张尺寸跟着 paperSize 走（不传则仍是 A4，老调用点行为不变）。
+ */
+export function editionContentCm(
+  edition: BookEdition,
+  format: EditionFormat,
+  paperSize: 'a4' | 'a5' = 'a4',
+): { w: number; h: number } {
   if (format === 'ppt') {
     const w = (13.333 - edition.marginCm / 2.54 * 2) * 2.54;
     const h = (7.5 - edition.marginCm / 2.54 * 2) * 2.54;
     return { w, h };
   }
-  const w = 21 - edition.marginCm * 2;
-  const h = 29.7 - edition.marginCm * 2;
+  const [paperW, paperH] = paperSize === 'a5' ? [14.8, 21] : [21, 29.7];
+  const w = paperW - edition.marginCm * 2;
+  const h = paperH - edition.marginCm * 2;
   return { w, h };
 }
 

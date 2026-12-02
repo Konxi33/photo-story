@@ -3,6 +3,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowUp,
   Bug,
   Check,
   Download,
@@ -141,6 +142,9 @@ const NAV_ITEMS: ReadonlyArray<readonly [string, string]> = [
 export default function SettingsPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  // 0.9.0：保存的就地反馈（页面标题旁的小状态），2.6 秒后回到「已是最新」
+  const [saveState, setSaveState] = useState<'idle' | 'saved' | 'failed'>('idle');
+  const pageTopRef = useRef<HTMLDivElement | null>(null);
 
   // AI
   const [provider, setProvider] = useState<AiProvider>('deepseek');
@@ -521,7 +525,9 @@ export default function SettingsPage() {
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
   }, [dirty]);
 
-  const handleSave = async (): Promise<void> => {    setSaving(true);
+  const handleSave = async (): Promise<void> => {
+    setSaving(true);
+    setSaveState('idle');
     try {
       const body: SettingsUpdateRequest = {
         provider,
@@ -619,9 +625,11 @@ export default function SettingsPage() {
       setApiKey('');
 
       toast.success('设置已保存', { description: '风格与外观立即生效' });
+      setSaveState('saved');
       // 清空基线，等下一次渲染按新值重新打点（apiKey 输入框会被清空，直接比对会一直 dirty）
       baselineRef.current = null;
     } catch (error) {
+      setSaveState('failed');
       toast.error('保存失败', { description: (error as Error).message });
     } finally {
       setSaving(false);
@@ -708,6 +716,13 @@ export default function SettingsPage() {
   // ok 且有 info 时抽出「当前展示的更新信息」，避免 JSX 里反复写 updateResult?.info
   const pendingInfo = updateResult?.ok ? updateResult.info : undefined;
 
+  // 0.9.0：保存成功的小状态停留 2.6 秒后收回，避免一直挂着「已保存」
+  useEffect(() => {
+    if (saveState !== 'saved') return;
+    const timer = window.setTimeout(() => setSaveState('idle'), 2600);
+    return () => window.clearTimeout(timer);
+  }, [saveState]);
+
   return (
     <AppShell
       actions={
@@ -730,12 +745,49 @@ export default function SettingsPage() {
         </div>
       }
     >
-      <div className="mx-auto w-full max-w-5xl px-5 py-9 md:px-8">
-        <p className="ps-eyebrow">Settings</p>
-        <h1 className="ps-page-title mt-2">设置</h1>
-        <p className="ps-page-desc mt-2">
-          {APP_NAME} v{APP_VERSION} · 所有配置只保存在本机
-        </p>
+      <div className="ps-page" ref={pageTopRef}>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0">
+            <p className="ps-eyebrow">Settings</p>
+            <h1 className="ps-page-title-compact mt-2">设置</h1>
+            <p className="ps-page-desc mt-2">
+              {APP_NAME} v{APP_VERSION} · 所有配置只保存在本机
+            </p>
+          </div>
+          {/* 0.9.0：保存反馈不再只有右上角那个按钮 —— 页面标题旁也给一个就地状态，
+              保存成功后停留 2.6 秒，失败则一直挂着等用户处理。 */}
+          <div className="flex shrink-0 items-center gap-2 pt-1" aria-live="polite">
+            {saving ? (
+              <span className="ps-chip h-7 gap-1.5">
+                <Loader2 className="h-3 w-3 animate-spin" />
+                保存中…
+              </span>
+            ) : saveState === 'saved' ? (
+              <span className="ps-chip h-7 gap-1.5 border-copper/40 text-copper">
+                <Check className="h-3 w-3" />
+                已保存
+              </span>
+            ) : dirty ? (
+              <span className="ps-chip h-7 gap-1.5 border-amber-500/40 text-amber-700 dark:text-amber-400">
+                <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-current" />
+                有改动未保存
+              </span>
+            ) : (
+              <span className="ps-chip h-7 gap-1.5 text-ink-faint">
+                <Check className="h-3 w-3" />
+                已是最新
+              </span>
+            )}
+            <Button
+              size="sm"
+              className="ps-pressable h-7 rounded-full px-3 text-[11.5px]"
+              onClick={() => void handleSave()}
+              disabled={saving || loading || !dirty}
+            >
+              保存
+            </Button>
+          </div>
+        </div>
 
         {/* 二级菜单：跳到对应分组。
             0.3.5：不用 href="#id"——改 hash 会让浏览器做一次锚点滚动，
@@ -765,8 +817,8 @@ export default function SettingsPage() {
         {/* 0.7.3：宽屏把分组导航搬到左边常驻，右侧正文变宽，滚动时也知道自己在哪一节 */}
         <div className="mt-5 grid gap-8 lg:grid-cols-[176px_minmax(0,1fr)]">
           <nav className="hidden lg:block" aria-label="设置分组">
-            <div className="sticky top-6 flex flex-col border-l border-line/60 pl-3">
-              {NAV_ITEMS.map(([id, label]) => (
+            <div className="sticky top-6 flex flex-col gap-0.5 border-l border-line/60 pl-3">
+              {NAV_ITEMS.map(([id, label], index) => (
                 <button
                   key={id}
                   type="button"
@@ -776,15 +828,35 @@ export default function SettingsPage() {
                   }}
                   aria-current={activeSection === id ? 'true' : undefined}
                   className={cn(
-                    '-ml-3 rounded-r-md border-l-2 py-1.5 pr-2 pl-3 text-left text-[12.5px] transition-colors duration-200',
+                    'group -ml-3 flex items-baseline gap-2 rounded-r-md border-l-2 py-1.5 pr-2 pl-3 text-left text-[12.5px] transition-colors duration-200',
                     activeSection === id
                       ? 'border-copper font-medium text-ink'
                       : 'border-transparent text-ink-faint hover:text-ink',
                   )}
                 >
+                  <span
+                    aria-hidden
+                    className={cn(
+                      'ps-num text-[9.5px] tabular-nums',
+                      activeSection === id ? 'text-copper' : 'text-ink-faint/60',
+                    )}
+                  >
+                    {String(index + 1).padStart(2, '0')}
+                  </span>
                   {label}
                 </button>
               ))}
+              {/* 0.9.0：设置页很长，左栏最下面给一个明确的回到顶部 */}
+              <button
+                type="button"
+                onClick={() => {
+                  pageTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }}
+                className="ps-pressable -ml-3 mt-2 flex items-center gap-1.5 rounded-r-md border-l-2 border-transparent py-1.5 pr-2 pl-3 text-left text-[11.5px] text-ink-faint transition-colors hover:text-ink"
+              >
+                <ArrowUp className="h-3 w-3" strokeWidth={1.8} />
+                回到顶部
+              </button>
             </div>
           </nav>
 

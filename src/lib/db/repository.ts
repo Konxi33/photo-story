@@ -1,6 +1,7 @@
 // src/lib/db/repository.ts
 // 所有 IndexedDB 读写的唯一入口。写操作先落库，UI 由调用方在 await 之后更新。
 
+import { removeBook } from '@/lib/book/store';
 import { ORDER_STEP } from '@/config/app';
 import type { AssetRecord, AssetVariant, Photo, Project, ProjectSummary } from '@/types/domain';
 
@@ -13,6 +14,25 @@ const STORES = {
   assets: 'assets',
   kv: 'kv',
 } as const;
+
+/** nextOrder 的顺序计数器（放在 kv 里，和照片写入共享同一事务才能真正原子） */
+const ORDER_COUNTER_PREFIX = 'ps:order:';
+const orderCounterKey = (projectId: string): string => ORDER_COUNTER_PREFIX + projectId;
+
+/**
+ * 照片排序比较器：order 升序；order 相同时按 createdAt → updatedAt → id 兜底。
+ *
+ * 为什么需要兜底：nextOrder 虽然在事务里算了，但「算 order」和「写照片」不在同一事务中
+ * （上传流水线先算 order 再 create），并发导入两批时理论上有极小概率拿到同一个 order。
+ * 只要排序处用这个比较器，冲突时的顺序也是稳定、可复现的，不会出现同一批照片
+ * 每次刷新顺序都不一样（手动排序看起来「乱跳」）。
+ */
+export function comparePhotoOrder(a: Photo, b: Photo): number {
+  if (a.order !== b.order) return a.order - b.order;
+  if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
+  if (a.updatedAt !== b.updatedAt) return a.updatedAt - b.updatedAt;
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
 
 function wrap(error: unknown, fallback = '数据库操作失败'): DbError {
   if (error instanceof DbError) return error;
@@ -90,7 +110,10 @@ export const ProjectRepository = {
   async delete(id: string): Promise<void> {
     try {
       const db = await getDB();
-      const tx = db.transaction([STORES.projects, STORES.photos, STORES.assets], 'readwrite');
+      const tx = db.transaction(
+        [STORES.projects, STORES.photos, STORES.assets, STORES.kv],
+        'readwrite',
+      );
       const photos = await tx.objectStore(STORES.photos).index(IDX.photosByProject).getAll(id);
 
       for (const photo of photos) {
@@ -105,9 +128,22 @@ export const ProjectRepository = {
       }
 
       await tx.objectStore(STORES.projects).delete(id);
+      // 顺序计数器不再需要，一并清掉，避免 kv 里越攒越多
+      await tx.objectStore(STORES.kv).delete(orderCounterKey(id));
       await tx.done;
     } catch (error) {
       throw wrap(error, '删除项目失败');
+    }
+
+    // 章节编排存在 kv 的 ps:book 里（一个 key 存所有项目），不在刚提交的事务范围内。
+    // 以前这里不清理：删掉的项目会在 kv 里永久残留章节（含已删照片 id），
+    // readAllBooks 越读越大，导入同名备份时还可能把旧章节翻出来。
+    try {
+      await removeBook(id);
+    } catch (error) {
+      // 项目/照片已经删掉，章节残留不致命（导出时会按有效照片 id 清洗），
+      // 所以只记日志，不让「删除成功」变成一句报错。
+      console.warn('[db] 清理项目章节失败', error);
     }
   },
 };
@@ -138,7 +174,9 @@ export const PhotoRepository = {
       const db = await getDB();
       const range = IDBKeyRange.bound([projectId, -Infinity], [projectId, Infinity]);
       const rows = await db.getAllFromIndex(STORES.photos, IDX.photosByProjectOrder, range);
-      return options?.includeDeleted ? rows : rows.filter((row) => !row.deletedAt);
+      // 索引只按 order 排；order 相同的记录用比较器兜底，保证顺序稳定
+      const list = rows.filter((row) => options?.includeDeleted || !row.deletedAt);
+      return list.sort(comparePhotoOrder);
     } catch (error) {
       throw wrap(error, '读取照片列表失败');
     }
@@ -184,18 +222,66 @@ export const PhotoRepository = {
     await tx.done;
   },
 
-  /** 0.5.6：彻底删除（连素材一起删，不可恢复） */
+  /**
+   * 0.5.6：彻底删除（连素材一起删，不可恢复）。
+   *
+   * 0.9.0：assets 与 photo 必须在同一个 readwrite 事务里删。
+   * 以前是「先 AssetRepository.deleteByPhoto，再 PhotoRepository.delete」两次事务：
+   * 中途失败会留下「assets 已删、photo 还在」的半截数据——回收站里点开是破图，
+   * 而且无法恢复。现在任何一步失败整笔事务回滚，照片与素材要么都在、要么都不在。
+   */
   async purge(ids: string[]): Promise<void> {
-    for (const id of ids) {
-      await AssetRepository.deleteByPhoto(id);
-      await PhotoRepository.delete(id);
+    if (ids.length === 0) return;
+    try {
+      const db = await getDB();
+      const tx = db.transaction([STORES.photos, STORES.assets], 'readwrite');
+      const photoStore = tx.objectStore(STORES.photos);
+      const assetIndex = tx.objectStore(STORES.assets).index(IDX.assetsByPhoto);
+
+      for (const id of ids) {
+        const keys = await assetIndex.getAllKeys(id);
+        for (const key of keys) {
+          await tx.objectStore(STORES.assets).delete(key);
+        }
+        await photoStore.delete(id);
+      }
+
+      await tx.done;
+    } catch (error) {
+      throw wrap(error, '彻底删除照片失败');
     }
   },
 
+  /**
+   * 下一个可用的 order。
+   *
+   * 0.9.0：读最大值 + 写计数器放在同一个 readwrite 事务里（计数器在 kv）。
+   * 以前是「读最后一张的 order 再 +1000」：同时导入两批照片时，两个调用都读到
+   * 同一个最大值，于是两批拿到相同的 order（手动排序不稳定）。
+   * 现在同一项目上的两次调用会在 kv 上串行化，后一次一定看到前一次写入的计数器。
+   */
   async nextOrder(projectId: string): Promise<number> {
-    const photos = await PhotoRepository.listByProject(projectId);
-    const last = photos.at(-1);
-    return (last?.order ?? 0) + ORDER_STEP;
+    try {
+      const db = await getDB();
+      const tx = db.transaction([STORES.photos, STORES.kv], 'readwrite');
+      const range = IDBKeyRange.bound([projectId, -Infinity], [projectId, Infinity]);
+      const cursor = await tx
+        .objectStore(STORES.photos)
+        .index(IDX.photosByProjectOrder)
+        .openCursor(range, 'prev');
+      const maxOrder = cursor?.value?.order ?? 0;
+
+      const counterKey = orderCounterKey(projectId);
+      const record = (await tx.objectStore(STORES.kv).get(counterKey)) as KvRecord | undefined;
+      const counter = typeof record?.value === 'number' ? record.value : 0;
+
+      const next = Math.max(maxOrder, counter) + ORDER_STEP;
+      await tx.objectStore(STORES.kv).put({ key: counterKey, value: next } satisfies KvRecord);
+      await tx.done;
+      return next;
+    } catch (error) {
+      throw wrap(error, '计算照片顺序失败');
+    }
   },
 
   async update(id: string, patch: Partial<Omit<Photo, 'id' | 'projectId'>>): Promise<Photo> {

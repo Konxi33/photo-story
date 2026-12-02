@@ -356,7 +356,7 @@ export default function GalleryPage() {
       {/* 0.7.2：照片库改成「满屏工作台」——整页不滚，墙面吃满剩余高度。
           以前这一页是普通文档流：页首 + 说明书 + 分类 + 排序把墙推下去，
           墙面只有 198–509px 露在屏幕里，看起来就像「照片墙是空的」。 */}
-      <div className="flex h-[calc(100dvh-var(--header-h))] min-h-0 flex-col px-5 pt-4 pb-4 md:px-8">
+      <div className="flex h-[calc(100dvh-var(--header-h))] min-h-0 flex-col px-[var(--page-pad-x)] pt-4 pb-4">
         {/* 紧凑页首：一行说完「这是什么 + 有几张」 */}
         <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
           <div className="min-w-0">
@@ -509,26 +509,42 @@ export default function GalleryPage() {
             </div>
           </div>
         ) : visible.length === 0 ? (
-          <div className="ps-enter flex flex-col items-center justify-center rounded-[14px] border border-dashed border-line/80 bg-surface-2/40 px-6 py-20 text-center">
-            <span className="mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-surface-2 text-ink-faint">
-              <Images className="h-5 w-5" strokeWidth={1.4} />
-            </span>
-            <p className="text-[15px] font-medium text-ink">
-              {items.length === 0 ? '这里还没有照片' : '没有符合条件的照片'}
-            </p>
-            <p className="mt-1.5 text-[12.5px] text-ink-faint">
-              {items.length === 0
-                ? '去项目里上传照片后，它们会出现在这里。'
-                : '换个分类或缩短搜索词试试（支持只打几个字）。'}
-            </p>
-            {items.length === 0 && (
-              <Link
-                href={ROUTES.projects}
-                className="ps-pressable mt-5 rounded-full bg-ink px-4 py-1.5 text-[12px] text-paper"
-              >
-                去项目列表
-              </Link>
-            )}
+          // 0.9.0：空态不再是一块虚线大白居中两行字 —— 左边说清楚照片从哪来，
+          // 右边给一排灰阶的「照片砖」占位，让人知道这面墙将来是满的。
+          <div className="ps-empty ps-content-in flex-1">
+            <div className="ps-empty-inner">
+              <div className="flex min-w-0 gap-3">
+                <span className="ps-empty-mark">
+                  <Images className="h-4 w-4" strokeWidth={1.6} />
+                </span>
+                <div className="min-w-0">
+                  <p className="ps-empty-title">
+                    {items.length === 0 ? '照片墙还是空的' : '没有符合条件的照片'}
+                  </p>
+                  <p className="ps-empty-desc mt-1">
+                    {items.length === 0
+                      ? '照片在项目里管理：在项目中导入照片并生成之后，这里会按时间铺满整面墙，可以缩放、拖动、双击看大图。'
+                      : '换个分类、清掉搜索词，或者切回「全部」试试 —— 搜索支持只打几个字。'}
+                  </p>
+                  {items.length === 0 && (
+                    <Link href={ROUTES.projects} className="mt-3 inline-flex">
+                      <span className="ps-chip h-8 gap-1.5 border-transparent bg-ink px-3.5 text-[11.5px] text-paper transition-opacity hover:opacity-90">
+                        去项目里导入照片
+                      </span>
+                    </Link>
+                  )}
+                </div>
+              </div>
+              <div aria-hidden className="hidden w-[248px] shrink-0 flex-wrap gap-1.5 sm:flex">
+                {[1, 1.4, 0.8, 1.1, 0.9, 1.3].map((ratio, index) => (
+                  <span
+                    key={index}
+                    className="ps-skeleton rounded-[7px]"
+                    style={{ width: 74 * ratio, height: 74 * ratio }}
+                  />
+                ))}
+              </div>
+            </div>
           </div>
         ) : view === 'wall' ? (
           <div className="relative min-h-0 flex-1">

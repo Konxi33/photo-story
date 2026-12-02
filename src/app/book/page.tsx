@@ -9,6 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   ArrowDown,
+  ArrowRight,
   ArrowUp,
   BookOpen,
   BookOpenCheck,
@@ -41,6 +42,7 @@ import { toast } from 'sonner';
 
 import { AppShell } from '@/components/app-shell';
 import { ModuleGuide } from '@/components/module-guide';
+import { PageHero } from '@/components/page-hero';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { FadeImg } from '@/components/ui/fade-img';
@@ -341,33 +343,34 @@ export default function BookPage() {
         </div>
       }
     >
-      <div className="px-5 py-8 md:px-8">
-        <header className="mb-6 flex flex-wrap items-end justify-between gap-4">
-          <div>
-            <p className="ps-eyebrow">Book</p>
-            <h1 className="ps-page-title mt-2">编排</h1>
-            <p className="ps-page-desc mt-2">
-              把入选照片分进章节、排好先后、写一句题记。导出的 Word 会按这个结构走：章节页 → 照片页。
-            </p>
-          </div>
-          {projects && projects.length > 0 && (
-            <Select value={projectId} onValueChange={setProjectId}>
-              <SelectTrigger className="h-8 w-48 rounded-full text-[12.5px]">
-                <SelectValue placeholder="选择项目" />
-              </SelectTrigger>
-              <SelectContent>
-                {projects.map((p) => (
-                  <SelectItem key={p.id} value={p.id}>
-                    {p.name}（{p.successCount}/{p.photoCount}）
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          )}
-        </header>
+      <div className="ps-page">
+        <PageHero
+          size="compact"
+          eyebrow="Book"
+          title="编排"
+          description="把入选照片分进章节、排好先后、写一句题记。导出的 Word 会按这个结构走：章节页 → 照片页。"
+          divider={false}
+          className="mb-6"
+          actions={
+            projects && projects.length > 0 ? (
+              <Select value={projectId} onValueChange={setProjectId}>
+                <SelectTrigger className="h-8 w-48 rounded-full text-[12.5px]">
+                  <SelectValue placeholder="选择项目" />
+                </SelectTrigger>
+                <SelectContent>
+                  {projects.map((p) => (
+                    <SelectItem key={p.id} value={p.id}>
+                      {p.name}（{p.successCount}/{p.photoCount}）
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            ) : null
+          }
+        />
 
-        {/* 0.5.5：第一次进来先告诉用户这个模块是干什么用的 */}
-        <ModuleGuide moduleId="book" className="mb-5" />
+        {/* 0.5.5：第一次进来先告诉用户这个模块是干什么用的（0.9.0：默认收成一行） */}
+        <ModuleGuide moduleId="book" className="mb-4" />
 
         {loading ? (
           <div className="flex items-center gap-2 py-16 text-[13px] text-ink-faint">
@@ -411,27 +414,62 @@ export default function BookPage() {
               </div>
 
               {emptyBook ? (
-                <div className="rounded-[14px] border border-dashed border-line/80 bg-surface-2/40 px-6 py-14 text-center">
-                  <span className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-full bg-surface-2">
-                    <BookOpen className="h-5 w-5 text-ink-faint" strokeWidth={1.5} />
-                  </span>
-                  <p className="text-[14px] font-medium text-ink">还没有章节</p>
-                  <p className="mt-1.5 text-[12.5px] text-ink-faint">
-                    点右上「自动分章」按拍摄日期切，或者手动加一章。
-                  </p>
-                  <div className="mt-4 flex justify-center gap-2">
-                    <Button size="sm" className="h-8 rounded-full" onClick={handleAuto}>
-                      <Sparkles className="mr-1.5 h-3.5 w-3.5" />
-                      自动分章
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      className="h-8 rounded-full"
-                      onClick={handleAddChapter}
-                    >
-                      手动加一章
-                    </Button>
+                // 0.9.0：空态不再是「一块虚线大框 + 两行字」。
+                // 先摆三张章节卡骨架，让人看见这本书会分成什么样，再给主按钮。
+                <div className="ps-empty ps-content-in">
+                  <div className="ps-empty-inner block">
+                    <div className="flex flex-wrap items-start justify-between gap-4">
+                      <div className="flex min-w-0 gap-3">
+                        <span className="ps-empty-mark">
+                          <BookOpen className="h-4 w-4" strokeWidth={1.6} />
+                        </span>
+                        <div className="min-w-0">
+                          <p className="ps-empty-title">还没有章节</p>
+                          <p className="ps-empty-desc mt-1">
+                            自动分章会按拍摄日期切：同一天的照片归到一章，章名先取日期，之后随时能改。
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <Button size="sm" className="h-8 rounded-full" onClick={handleAuto}>
+                          <Sparkles className="mr-1.5 h-3.5 w-3.5" />
+                          自动分章
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-8 rounded-full"
+                          onClick={handleAddChapter}
+                        >
+                          手动加一章
+                        </Button>
+                      </div>
+                    </div>
+
+                    <div className="ps-empty-sample mt-5 grid gap-2">
+                      {['第一章 · 出发那天', '第二章 · 山里的两场雨', '第三章 · 回程'].map(
+                        (label, index) => (
+                          <div
+                            key={label}
+                            className="flex items-center gap-3 rounded-xl border border-dashed border-line/70 px-3.5 py-2.5"
+                          >
+                            <span className="ps-index-mark">{String(index + 1).padStart(2, '0')}</span>
+                            <span className="w-40 shrink-0 truncate text-[12.5px] text-ink-mid">
+                              {label}
+                            </span>
+                            <span className="flex gap-1.5">
+                              {[0, 1, 2, 3].map((n) => (
+                                <span
+                                  key={n}
+                                  className="h-[22px] w-[30px] rounded-[4px] bg-ink/6"
+                                />
+                              ))}
+                            </span>
+                            <span className="ml-auto text-[11px] text-ink-faint">待分照片</span>
+                          </div>
+                        ),
+                      )}
+                    </div>
                   </div>
                 </div>
               ) : (
@@ -757,17 +795,24 @@ function EmptyState({
   cta: string;
 }) {
   return (
-    <div className="rounded-[16px] border border-dashed border-line/80 bg-surface-2/30 px-6 py-20 text-center">
-      <span className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-surface-2">
-        <BookOpen className="h-5 w-5 text-ink-faint" strokeWidth={1.4} />
-      </span>
-      <p className="text-[15px] font-medium text-ink">{title}</p>
-      <p className="mt-1.5 text-[12.5px] text-ink-faint">{hint}</p>
-      <Link href={href}>
-        <Button size="sm" className="mt-5 h-8 rounded-full px-4">
-          {cta}
-        </Button>
-      </Link>
+    <div className="ps-empty ps-content-in">
+      <div className="ps-empty-inner">
+        <div className="flex min-w-0 gap-3">
+          <span className="ps-empty-mark">
+            <BookOpen className="h-4 w-4" strokeWidth={1.6} />
+          </span>
+          <div className="min-w-0">
+            <p className="ps-empty-title">{title}</p>
+            <p className="ps-empty-desc mt-1">{hint}</p>
+          </div>
+        </div>
+        <Link href={href} className="shrink-0">
+          <Button size="sm" className="h-8 rounded-full px-4">
+            {cta}
+            <ArrowRight className="ml-1.5 h-3.5 w-3.5" />
+          </Button>
+        </Link>
+      </div>
     </div>
   );
 }

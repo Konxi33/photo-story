@@ -538,12 +538,23 @@ export interface NeedInput {
   index: number;
 }
 
+/**
+ * 0.9.0：照片页标题的最终磅值（量高度与渲染共用这一个口径）。
+ *
+ * 以前量高度用 `fontPt + 6`、渲染用 `fontPt × 1.45`，两个数不成比 —— 10.5pt 正文下
+ * 量的是 16.5pt、印的是 15.2pt，标题看着比正文只大一点点，层级立不起来。
+ * 现在两侧都取 `fontPt + 6`（上限 18pt）：10.5pt 正文 → 16.5pt 标题，
+ * 与「标题 ≈ 正文 × 1.6」的常规书刊比例一致，同时不会再出现量得比印得小。
+ */
+export function titlePtOf(fontPt: number): number {
+  return Math.min(fontPt + 6, 18);
+}
+
 export function blockNeedCm(input: NeedInput): number {
   const { id, widthCm, photo, settings, fontPt } = input;
   const analysis = photo.status === 'success' ? photo.analysis : undefined;
   const lineH = fontPt * PT_TO_CM * 1.6;
   const twoCol = widthCm > 7.5;
-
   switch (id) {
     case 'image':
       return 0;
@@ -571,7 +582,7 @@ export function blockNeedCm(input: NeedInput): number {
     }
     case 'title': {
       const text = analysis?.title || photo.fileName;
-      return measureTextCm(text, widthCm, Math.min(fontPt + 6, 18), 1.35).needCm + 0.3;
+      return measureTextCm(text, widthCm, titlePtOf(fontPt), 1.35).needCm + 0.3;
     }
     case 'story': {
       const text = analysis?.story?.trim() ?? '';

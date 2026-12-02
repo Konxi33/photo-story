@@ -316,6 +316,12 @@ export interface ExportSettings {
    * 不填时由 `resolveEdition(settings, format)` 从老设置推一份，老项目升级后版面不变。
    */
   editions?: Partial<Record<'pdf' | 'word' | 'ppt', import('@/lib/export/edition').BookEdition>>;
+  /**
+   * 0.9.0：导出文件名模板，支持 {项目名} {日期} {格式} {张数}。
+   * 不填用默认「{项目名}_{日期}」（见 src/lib/export/file-name.ts）。
+   * 放在设置里而不是 app:settings，是为了「方案」能各自带一套命名习惯。
+   */
+  fileNameTemplate?: string;
 }
 
 /** 相框样式 */
@@ -603,6 +609,11 @@ export interface ExportResult {
   downgraded?: boolean;
   /** 0.5.4：固定导出目录下保存的完整路径（Desktop 才有） */
   filePath?: string;
+  /**
+   * 0.9.0：指定目录写失败、回退成浏览器下载时的原因。
+   * 非空就意味着文件不在用户选的那个文件夹里 —— 对话框必须说清楚它落在哪。
+   */
+  failedReason?: string;
   error?: ExportError;
 }
 

@@ -5,6 +5,7 @@
 // 0.4.0：侧栏改为固定贴视口左侧，任何窗口宽度都不会偏移；新增折叠与滑动指示条。
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import {
@@ -43,13 +44,13 @@ import {
   resolveDark,
   type Appearance,
 } from '@/lib/appearance';
-import { KvRepository } from '@/lib/db';
+import { KvRepository, ProjectRepository } from '@/lib/db';
 import { applyMotion, motionEnabled, motionScale, normalizeMotion, readStoredMotion } from '@/lib/motion-prefs';
 import { veilIn, veilOut } from '@/lib/page-veil';
 import { resolveGlobalShortcut } from '@/lib/shortcuts';
 import { checkForUpdate, clearPendingUpdate, readPendingUpdate } from '@/lib/updater';
 import { cn, formatBytes, withTimeout } from '@/lib/utils';
-import type { AppSettings, StorageUsage, ThemeMode } from '@/types/domain';
+import type { AppSettings, ProjectSummary, StorageUsage, ThemeMode } from '@/types/domain';
 
 interface AppShellProps {
   children: React.ReactNode;
@@ -130,6 +131,16 @@ let lastIndicatorValue: (IndicatorPos & { compact: boolean }) | null = null;
  * 重挂载后由 SidebarContent 在测量之前恢复。
  */
 let lastSidebarScroll = 0;
+
+/**
+ * 0.9.0：侧栏「最近项目」缓存。
+ *
+ * 侧栏在每个页面都会重建，而 ProjectRepository.list() 要扫一遍照片表 ——
+ * 每次导航都重读太贵。这里按路由（pathname）记一份，另外靠 `ps:projects-changed`
+ * 事件（项目增删改时派发）来失效；读不到就整组不显示，不占坑位。
+ */
+let recentCache: { key: string; items: ProjectSummary[] } | null = null;
+const RECENT_EVENT = 'ps:projects-changed';
 
 function readLastIndicator(compact: boolean): IndicatorPos | null {
   if (!lastIndicatorValue) return null;
@@ -824,6 +835,7 @@ export function AppShell({ children, actions, showTopBar = true }: AppShellProps
               collapseDisabled
               onToggleCollapse={() => undefined}
               onNavigate={closeHoverSidebar}
+              overlayer
             />
           </aside>
         </>
@@ -839,6 +851,7 @@ export function AppShell({ children, actions, showTopBar = true }: AppShellProps
             usage={usage}
             compact={compact}
             collapseDisabled={false}
+            overlayer={false}
             onToggleCollapse={() => {
               const next = !collapsed;
               setCollapsed(next);
@@ -1015,6 +1028,7 @@ function SidebarContent({
   collapseDisabled,
   onToggleCollapse,
   onNavigate,
+  overlayer = false,
 }: {
   pathname: string;
   usage: StorageUsage | null;
@@ -1022,12 +1036,58 @@ function SidebarContent({
   collapseDisabled: boolean;
   onToggleCollapse: () => void;
   onNavigate?: () => void;
+  /** 悬浮侧栏是覆盖在内容上的浮层，悬停说明不能直接挂在 rail 里 */
+  overlayer?: boolean;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const itemRefs = useRef(new Map<string, HTMLAnchorElement>());
   const barRef = useRef<HTMLSpanElement>(null);
   const prevPos = useRef<IndicatorPos | null>(readLastIndicator(compact));
+
+  // 0.9.0：折叠成 rail 时，图标旁边悬停出一条说明（原生 title 要等一秒，而且样式不能改）
+  const [tip, setTip] = useState<{ text: string; top: number; left: number } | null>(null);
+  const showTip = useCallback((el: HTMLElement, text: string) => {
+    const rect = el.getBoundingClientRect();
+    setTip({ text, top: rect.top + rect.height / 2, left: rect.right + 10 });
+  }, []);
+  const hideTip = useCallback(() => setTip(null), []);
+  useEffect(() => {
+    if (!tip) return;
+    const clear = (): void => setTip(null);
+    window.addEventListener('scroll', clear, true);
+    window.addEventListener('resize', clear);
+    return () => {
+      window.removeEventListener('scroll', clear, true);
+      window.removeEventListener('resize', clear);
+    };
+  }, [tip]);
+
+  // 0.9.0：最近项目。读不到 / 还没有项目时什么都不渲染，不留空标题。
+  const [recent, setRecent] = useState<ProjectSummary[]>(recentCache?.items ?? []);
+  useEffect(() => {
+    let cancelled = false;
+    const load = async (force: boolean): Promise<void> => {
+      if (!force && recentCache?.key === pathname) {
+        setRecent(recentCache.items);
+        return;
+      }
+      const list = await withTimeout(ProjectRepository.list(), 2000, null);
+      if (cancelled || !Array.isArray(list)) return;
+      recentCache = { key: pathname, items: list };
+      setRecent(list);
+    };
+    void load(false);
+    const onChange = (): void => {
+      void load(true);
+    };
+    window.addEventListener(RECENT_EVENT, onChange);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(RECENT_EVENT, onChange);
+    };
+  }, [pathname]);
+  const recentTop = recent.slice(0, 3);
 
   const activeHref =
     [...FLAT, SETTINGS_ITEM].find(
@@ -1362,7 +1422,7 @@ function SidebarContent({
       />
 
       {/* 顶部：品牌 + 折叠按钮 */}
-      <div className={cn('mb-5 flex items-center gap-2.5', compact ? 'justify-center' : 'px-1')}>
+      <div className={cn('mb-4 flex items-center gap-2.5', compact ? 'justify-center' : 'px-1')}>
         <Link
           href="/home"
           onClick={onNavigate}
@@ -1432,12 +1492,15 @@ function SidebarContent({
       <div
         ref={scrollRef}
         data-sidebar-scroll
-        className="ps-scroll-thin relative grid min-h-0 flex-1 gap-3 overflow-y-auto pr-1 pl-[7px]"
+        className="ps-scroll-thin ps-rail-scroll relative grid min-h-0 flex-1 gap-[7px] overflow-y-auto pr-1 pl-[7px]"
       >
-        {GROUPS.map((group) => (
-          <div key={group.title} className="grid gap-0">
+        {GROUPS.map((group, groupIndex) => (
+          <div
+            key={group.title}
+            className={cn('ps-navgroup grid gap-0', groupIndex === 0 && 'ps-navgroup-first')}
+          >
             {!compact && (
-              <p data-sidebar-label className="ps-cap px-2.5 pb-1.5">
+              <p data-sidebar-label className="ps-navgroup-title">
                 {group.title}
               </p>
             )}
@@ -1448,15 +1511,93 @@ function SidebarContent({
                 active={pathname === item.href || pathname.startsWith(item.href + '/')}
                 compact={compact}
                 onNavigate={onNavigate}
+                onTip={showTip}
+                onTipEnd={hideTip}
+                overlayer={overlayer}
                 register={(el) => {
                   if (el) itemRefs.current.set(item.href, el);
                   else itemRefs.current.delete(item.href);
                 }}
               />
             ))}
+            {/* 0.9.0：工作区组后面跟三条「最近项目」。
+                有项目才出现；读不到 IndexedDB 就整块不渲染，不留一行空标题。 */}
+            {groupIndex === 0 && recentTop.length > 0 && (
+              <div className="mt-1 grid gap-0.5" aria-label="最近项目">
+                {!compact ? (
+                  <>
+                    <p data-sidebar-label className="ps-recent-label">
+                      最近
+                    </p>
+                    {recentTop.map((project) => {
+                      const href = `${ROUTES.projects}/${project.id}`;
+                      const active = pathname.startsWith(href);
+                      return (
+                        <Link
+                          key={project.id}
+                          href={href}
+                          onClick={onNavigate}
+                          title={project.name}
+                          data-active={active ? 'true' : 'false'}
+                          className="ps-recent-item ps-pressable"
+                        >
+                          <span aria-hidden className="ps-recent-dot" />
+                          <span className="min-w-0 flex-1 truncate">{project.name}</span>
+                          <span className="shrink-0 text-[10px] tabular-nums text-ink-faint">
+                            {project.photoCount}
+                          </span>
+                        </Link>
+                      );
+                    })}
+                    <Link
+                      href={ROUTES.projects}
+                      onClick={onNavigate}
+                      className="ps-recent-more ps-pressable"
+                    >
+                      全部 {recent.length} 个项目
+                      <ChevronRight className="h-3 w-3" />
+                    </Link>
+                  </>
+                ) : (
+                  recentTop.map((project) => {
+                    const href = `${ROUTES.projects}/${project.id}`;
+                    const active = pathname.startsWith(href);
+                    return (
+                      <Link
+                        key={project.id}
+                        href={href}
+                        onClick={onNavigate}
+                        aria-label={project.name}
+                        data-active={active ? 'true' : 'false'}
+                        className="ps-recent-item h-9 justify-center px-0"
+                        onMouseEnter={(event) => showTip(event.currentTarget, project.name)}
+                        onMouseLeave={hideTip}
+                        onFocus={(event) => showTip(event.currentTarget, project.name)}
+                        onBlur={hideTip}
+                      >
+                        <span aria-hidden className="ps-recent-dot" />
+                      </Link>
+                    );
+                  })
+                )}
+              </div>
+            )}
           </div>
         ))}
       </div>
+
+      {/* 折叠 rail 的悬停说明：portal 到 body，避开门窗/侧栏的 overflow 裁剪 */}
+      {compact && tip && typeof document !== 'undefined' ? createPortal(
+        <span
+          className="ps-rail-tip"
+          style={{ top: tip.top, left: tip.left }}
+          role="tooltip"
+          aria-hidden
+        >
+          {tip.text}
+        </span>,
+        document.body,
+      ) : null}
 
       {/* 底部：设置 + 存储 + 版本
           0.8.1：「设置」这一项被铜色指示条压住了左边半个圆角 —— 上面那组导航在
@@ -1543,12 +1684,18 @@ function NavLink({
   compact,
   onNavigate,
   register,
+  onTip,
+  onTipEnd,
+  overlayer = false,
 }: {
   item: NavItem;
   active: boolean;
   compact: boolean;
   onNavigate?: () => void;
   register: (el: HTMLAnchorElement | null) => void;
+  onTip?: (el: HTMLElement, text: string) => void;
+  onTipEnd?: () => void;
+  overlayer?: boolean;
 }) {
   const Icon = item.icon;
   // 0.5.5：悬停就告诉用户这个模块是干什么用的（收起态只显示图标时尤其需要）
@@ -1561,6 +1708,19 @@ function NavLink({
       data-active={active ? 'true' : 'false'}
       title={hint ? (compact ? `${item.label} — ${hint}` : hint) : compact ? item.label : undefined}
       aria-label={hint ? `${item.label}：${hint}` : item.label}
+      // 0.9.0：折叠成 rail 时，悬停 / 键盘聚焦都出一枚说明气泡
+      onMouseEnter={
+        compact && onTip
+          ? (event) => onTip(event.currentTarget, overlayer ? item.label : `${item.label}${hint ? ` · ${hint}` : ''}`)
+          : undefined
+      }
+      onMouseLeave={compact ? onTipEnd : undefined}
+      onFocus={
+        compact && onTip
+          ? (event) => onTip(event.currentTarget, overlayer ? item.label : `${item.label}${hint ? ` · ${hint}` : ''}`)
+          : undefined
+      }
+      onBlur={compact ? onTipEnd : undefined}
       className={cn(
         'ps-navlink ps-pressable group/nav',
         compact ? 'h-10 justify-center px-0' : 'gap-2.5',

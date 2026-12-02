@@ -42,11 +42,24 @@ export interface AnalyzeImageResult {
   responseFormat: ResponseFormatMode;
 }
 
-export function createClient(config: AiConfigInternal): OpenAI {
+/**
+ * SDK 侧兜底超时（毫秒）。
+ *
+ * 真正的超时由 analyzeImage 每次请求传入的 AbortSignal.timeout(timeoutMs) 决定，
+ * 这里只防止请求永远挂着。以前写死 30000：用户在设置里调到 60/90/180 秒，
+ * 30 秒仍会被 SDK 掐断并报 AI_TIMEOUT，随后按重试再跑一遍（双计费）。
+ * 因此 SDK 超时必须不小于业务超时，取 Math.max(timeoutMs, 180000)。
+ */
+const SDK_FALLBACK_TIMEOUT_MS = 180_000;
+
+export function createClient(
+  config: AiConfigInternal,
+  timeoutMs: number = SDK_FALLBACK_TIMEOUT_MS,
+): OpenAI {
   return new OpenAI({
     apiKey: config.apiKey,
     baseURL: config.baseURL,
-    timeout: 30000,
+    timeout: Math.max(timeoutMs, SDK_FALLBACK_TIMEOUT_MS),
     maxRetries: 0,
   });
 }
@@ -162,7 +175,7 @@ export async function analyzeImage(params: AnalyzeImageParams): Promise<AnalyzeI
       ]
     : [{ type: 'text', text: promptText }];
 
-  const client = createClient(config);
+  const client = createClient(config, timeoutMs);
   const modes: ResponseFormatMode[] = ['json_schema', 'json_object', 'text'];
   const startedAt = Date.now();
 

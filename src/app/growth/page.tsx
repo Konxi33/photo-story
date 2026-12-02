@@ -11,6 +11,7 @@ import { Aperture, Camera, ChartLine, Clock3, Loader2, Mountain, Sparkles } from
 
 import { AppShell } from '@/components/app-shell';
 import { ModuleGuide } from '@/components/module-guide';
+import { PageHero } from '@/components/page-hero';
 import { Button } from '@/components/ui/button';
 import { ROUTES } from '@/config/app';
 import {
@@ -59,17 +60,18 @@ export default function GrowthPage() {
 
   return (
     <AppShell>
-      <div className="px-5 py-8 md:px-8">
-        <header className="mb-6">
-          <p className="ps-eyebrow">Archive</p>
-          <h1 className="ps-page-title mt-2">摄影档案</h1>
-          <p className="ps-page-desc mt-2">
-            所有项目里的照片都汇总在这里：拍得多不多、什么时候拍、用什么器材、分数怎么走。用来回看自己的习惯。
-          </p>
-        </header>
+      <div className="ps-page">
+        <PageHero
+          size="compact"
+          eyebrow="Archive"
+          title="摄影档案"
+          description="所有项目里的照片都汇总在这里：拍得多不多、什么时候拍、用什么器材、分数怎么走。用来回看自己的习惯。"
+          divider={false}
+          className="mb-6"
+        />
 
-        {/* 0.5.5：第一次进来先告诉用户这个模块是干什么用的 */}
-        <ModuleGuide moduleId="growth" className="mb-5" />
+        {/* 0.5.5：第一次进来先告诉用户这个模块是干什么用的（0.9.0：默认收成一行） */}
+        <ModuleGuide moduleId="growth" className="mb-4" />
 
         {photos === null ? (
           <div className="flex items-center gap-2 py-20 text-[13px] text-ink-faint">
@@ -79,19 +81,35 @@ export default function GrowthPage() {
         ) : error ? (
           <Hint title={error} hint="刷新页面再试一次。" />
         ) : !stats || stats.total === 0 ? (
-          <div className="rounded-[16px] border border-dashed border-line/80 bg-surface-2/30 px-6 py-20 text-center">
-            <span className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-surface-2">
-              <ChartLine className="h-5 w-5 text-ink-faint" strokeWidth={1.4} />
-            </span>
-            <p className="text-[15px] font-medium text-ink">还没有照片可以统计</p>
-            <p className="mt-1.5 text-[12.5px] text-ink-faint">
-              先建一个项目、导入照片，档案会自动长出来。
-            </p>
-            <Link href={ROUTES.projects}>
-              <Button size="sm" className="mt-5 h-8 rounded-full px-4">
-                去建项目
-              </Button>
-            </Link>
+          // 0.9.0：空态先给一条「会统计什么」的虚线刻度尺 + 四个读数位，
+          // 比一块大白加两行字更像「这里将来会有东西」。
+          <div className="ps-empty ps-content-in">
+            <div className="ps-empty-inner block">
+              <div className="flex min-w-0 gap-3">
+                <span className="ps-empty-mark">
+                  <ChartLine className="h-4 w-4" strokeWidth={1.6} />
+                </span>
+                <div className="min-w-0">
+                  <p className="ps-empty-title">还没有照片可以统计</p>
+                  <p className="ps-empty-desc mt-1">
+                    档案只读本机数据：建一个项目、导入照片，照片总数、平均分、拍摄天数、器材分布就会自己长出来。
+                  </p>
+                  <Link href={ROUTES.projects}>
+                    <Button size="sm" className="mt-3 h-8 rounded-full px-4">
+                      去建项目
+                    </Button>
+                  </Link>
+                </div>
+              </div>
+              <div className="ps-empty-sample mt-5 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                {['照片总数', '平均分', '拍摄天数', '最常拍时段'].map((label) => (
+                  <div key={label} className="ps-sample-card">
+                    <p className="text-[10px] tracking-[0.12em] text-ink-faint">{label}</p>
+                    <span className="mt-2 block h-[10px] w-8 rounded bg-ink/10" />
+                  </div>
+                ))}
+              </div>
+            </div>
           </div>
         ) : (
           <div className="grid gap-4">

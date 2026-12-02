@@ -405,16 +405,16 @@ function buildSection(params: {
   const footer = new Footer({
     children: [
       new Paragraph({
-        alignment: AlignmentType.CENTER,
+        // 0.9.0：页脚统一到外侧（右），口径「N / 总页数」，与 PDF 的 .pg-folio 同一套。
+        // 以前是居中「第 N 页」，既和 PDF 的位置不一致，也不知道全书到底几页。
+        alignment: AlignmentType.RIGHT,
         spacing: { before: 0, after: 0, line: WORD_FOOTER.lineTwips, lineRule: 'auto' },
         children: [
           new TextRun({
             ...buildRunStyle(WORD_FONTS.footer, {
               color: toDocxColor(WORD_FOOTER.color),
             }),
-            // 0.5.4：只印「第 N 页」。NUMPAGES 在 LibreOffice/Word 里会把末尾的空节
-            // 也算进去（实测 27 页的稿子印出「共 28 页」），印错数字比不印更难看。
-            children: ['第 ', PageNumber.CURRENT, ' 页'],
+            children: [PageNumber.CURRENT, ' / ', PageNumber.TOTAL_PAGES],
           }),
         ],
       }),
@@ -459,8 +459,10 @@ function buildSection(params: {
           header: WORD_PAGE.headerDistanceTwips,
           footer: WORD_PAGE.footerDistanceTwips,
         },
-        // 只在正文节重排页码，封面节保持默认（不显示页码所以无所谓）
-        pageNumbers: isCover ? undefined : { start: 1 },
+        // 0.9.0：正文节不再把页码重置成 1 —— 页脚口径是「第几张纸 / 一共几张纸」，
+        // 封面算第 1 张（只是不印页脚），所以第一张正文页是 2。这样 TOTAL_PAGES
+        // 和肉眼数出来的页数一致，不会出现「23 / 22」这种印错的数字。
+
       },
     },
     // 封面节：干净的一张封面，不要页眉页脚

@@ -5,6 +5,7 @@ import { RotateCcw, Trash2, Undo2 } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { AppShell } from '@/components/app-shell';
+import { PageHero } from '@/components/page-hero';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -140,14 +141,15 @@ export default function TrashPage() {
         ) : null
       }
     >
-      <div className="mx-auto grid w-full max-w-5xl gap-5 px-5 py-8 md:px-8">
-        <header className="grid gap-1.5">
-          <h1 className="ps-page-title">回收站</h1>
-          <p className="ps-page-desc">
-            删除的照片会先来这里，随时能恢复。确认不要了再彻底删除——
-            那一步才真的把图片从磁盘上抹掉。
-          </p>
-        </header>
+      <div className="ps-page grid gap-5">
+        <PageHero
+          size="compact"
+          eyebrow="Trash"
+          title="回收站"
+          description="删除的照片会先来这里，随时能恢复。确认不要了再彻底删除——那一步才真的把图片从磁盘上抹掉。"
+          divider={false}
+          className="mb-0"
+        />
 
         {loading ? (
           <div className="grid gap-3">
@@ -156,12 +158,28 @@ export default function TrashPage() {
             ))}
           </div>
         ) : rows.length === 0 ? (
-          <div className="grid justify-items-center gap-3 rounded-2xl border border-line/60 bg-surface/40 px-6 py-16 text-center">
-            <Trash2 className="size-7 text-ink-faint" />
-            <p className="text-[13px] text-ink-soft">回收站是空的。</p>
-            <p className="text-[11.5px] text-ink-faint">
-              在项目里删照片时，它们会先落到这里，8 秒内还能一键撤销。
-            </p>
+          <div className="ps-empty ps-content-in">
+            <div className="ps-empty-inner">
+              <div className="flex min-w-0 gap-3">
+                <span className="ps-empty-mark">
+                  <Trash2 className="h-4 w-4" strokeWidth={1.6} />
+                </span>
+                <div className="min-w-0">
+                  <p className="ps-empty-title">回收站是空的</p>
+                  <p className="ps-empty-desc mt-1">
+                    在项目里删照片时，它们会先落到这里，8 秒内还能撤销；超过 8 秒也仍可恢复，
+                    只有点「彻底删除」才会真的从磁盘上抹掉。
+                  </p>
+                </div>
+              </div>
+              <div className="ps-empty-sample hidden w-[224px] shrink-0 grid-cols-[1fr_auto_1fr_auto_1fr] items-center gap-1.5 text-[10px] text-ink-faint sm:grid">
+                <span className="ps-sample-card py-2 text-center">删除</span>
+                <span aria-hidden>→</span>
+                <span className="ps-sample-card py-2 text-center">可撤销</span>
+                <span aria-hidden>→</span>
+                <span className="ps-sample-card py-2 text-center">回收站</span>
+              </div>
+            </div>
           </div>
         ) : (
           <>
@@ -172,13 +190,10 @@ export default function TrashPage() {
               <span className="text-ink-faint">· 恢复后会回到原来项目的原位置</span>
             </div>
 
-            <ul className="grid gap-2">
+            <ul className="ps-list ps-content-in">
               {rows.map((row) => (
-                <li
-                  className="flex items-center gap-4 rounded-2xl border border-line/60 bg-surface/40 p-3 transition-colors duration-200 hover:bg-surface/70"
-                  key={row.photo.id}
-                >
-                  <div className="grid size-16 shrink-0 place-items-center overflow-hidden rounded-xl bg-ink/6">
+                <li className="ps-list-row gap-4" data-interactive="true" key={row.photo.id}>
+                  <div className="grid size-14 shrink-0 place-items-center overflow-hidden rounded-[10px] bg-ink/6">
                     {row.url ? (
                       // eslint-disable-next-line @next/next/no-img-element
                       <img

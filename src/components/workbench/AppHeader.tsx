@@ -5,10 +5,12 @@
 'use client';
 
 import { useState } from 'react';
-import { ArrowLeft, Download, PenLine, Settings } from 'lucide-react';
+import { ArrowLeft, Download, Keyboard, PenLine, Settings } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+
+import { ShortcutSheet } from './ShortcutSheet';
 
 interface AppHeaderProps {
   projectName: string;
@@ -30,6 +32,8 @@ export function AppHeader({
 }: AppHeaderProps) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(projectName);
+  // 0.9.0：工作台键位说明书
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
   const startEditing = (): void => {
     setDraft(projectName);
@@ -86,6 +90,15 @@ export function AppHeader({
         )}
 
         <div className="ml-auto flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setShortcutsOpen(true)}
+            aria-label="查看工作台快捷键"
+            title="工作台快捷键"
+            className="ps-pressable hidden h-8 w-8 items-center justify-center rounded-full text-ink-mid transition-colors duration-200 hover:bg-ink/6 hover:text-ink sm:flex"
+          >
+            <Keyboard className="h-4 w-4" />
+          </button>
           {/* 0.7.7：改「怎么写」不必再退回全局设置页 */}
           <Button
             variant="ghost"
@@ -118,6 +131,8 @@ export function AppHeader({
           </Button>
         </div>
       </div>
+
+      <ShortcutSheet open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
     </header>
   );
 }

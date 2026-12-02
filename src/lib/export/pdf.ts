@@ -24,6 +24,7 @@ import type { ExportSettings, Photo, Project, Technique } from '@/types/domain';
 
 import { resolveBlocks } from './blocks';
 import { applyFrame } from './frame';
+import { renderFileName } from './file-name';
 import { encodeImageForDocx } from './image-encode';
 import { tidyParam } from './params';
 import { GRID_HEADING_RESERVE_CM, buildGridPhotoPage } from './pdf-grid';
@@ -31,7 +32,14 @@ import { exportContentCm, exportContentHeightCm, exportMarginCm } from './metric
 import { HEAD_FONT_CSS, bodyFontOption, headFontOption, normalizeExportSettings, paperTintOption } from './bookStyle';
 import { withEdition } from './edition';
 import { buildPdfReport, type ExportAuditReport } from './audit';
-import { type PageEnv, designCss, renderChapterPage, renderFigurePage } from './pdf-design';
+import {
+  FOLIO_TOTAL_TOKEN,
+  folioText,
+  type PageEnv,
+  designCss,
+  renderChapterPage,
+  renderFigurePage,
+} from './pdf-design';
 import { makeFont, measureLines, singleLineWidthMm, PT_TO_MM } from './text-measure';
 import { looksLikeChapterNumber, pageStyle } from './typography';
 
@@ -272,8 +280,18 @@ export async function buildAlbumHtml(params: ExportPdfParams): Promise<string> {
     serifCss: bodyFont.css,
     sansCss: headFont.css,
   };
-  /** 书籍内连续页码：只数正文页（封面不编号） */
-  let folioSeq = 0;
+  /**
+   * 0.9.0：页码改成「N / 总页数」，编号按**物理顺序**走 —— 封面算第 1 张（只是不印
+   * 页脚），总览第 2 张，卷首语接着数，照片页紧随其后。
+   * 以前只有照片页有编号、从 1 开始，总览和卷首语是空的，翻到中间数字就对不上；
+   * 也不能「封面不计、正文从 1 起」却把总数算上封面，那样最后一页会印成 21 / 22。
+   */
+  const hasOverviewPage = Boolean(settings.includeOverview);
+  const hasPrefacePage = Boolean(settings.preface && settings.preface.trim());
+  const frontPages = (hasOverviewPage ? 1 : 0) + (hasPrefacePage ? 1 : 0);
+  const coverCount = settings.includeCover ? 1 : 0;
+  /** 书籍内连续页码：第一张照片页 = 封面 + 前置页数 + 1 */
+  let folioSeq = coverCount + frontPages;
 
   const photoSection = (
     { photo, dataUrl }: Candidate,
@@ -385,9 +403,41 @@ export async function buildAlbumHtml(params: ExportPdfParams): Promise<string> {
     // 而 .page 自带 break-before —— 每一章就独占一页，整页只剩「第 01 章 7月15日」。
     // 用户的原话是「我都没勾日期，它就是把日期单独做出了一页」。积木版的画面完全由
     // 画布决定（planCanvasPage 直接照抄排版台的格子），章头插进来只会打断它，所以不印。
+    // 0.9.0：扉页不再是「章号 + 章名 + 一条细线」三样东西。
+    // 带一张本章第一张照片的小图（就用总览那批 400px 3:2 缩略图，不再重复嵌图），
+    // 图下标「共 N 张 · 起止日期」。翻到这一页就知道接下来要看什么、一共多少、哪天拍的。
+    const leadPhoto = chapter.photos[0];
+    const leadThumb = leadPhoto ? (thumbs.get(leadPhoto.id) ?? undefined) : undefined;
+    const stamped = chapter.photos
+      .map((p) => p.takenAt)
+      .filter((t): t is number => typeof t === 'number' && t > 0)
+      .sort((a, b) => a - b);
+    const dayOf = (ms: number) => {
+      const d = new Date(ms);
+      return `${d.getFullYear()}.${String(d.getMonth() + 1).padStart(2, '0')}.${String(d.getDate()).padStart(2, '0')}`;
+    };
+    const dateRange =
+      stamped.length === 0
+        ? ''
+        : stamped.length === 1 || dayOf(stamped[0] as number) === dayOf(stamped[stamped.length - 1] as number)
+          ? dayOf(stamped[0] as number)
+          : `${dayOf(stamped[0] as number)} — ${dayOf(stamped[stamped.length - 1] as number)}`;
+    const chapterMeta = [
+      `共 ${chapter.photos.length} 张`,
+      dateRange,
+    ]
+      .filter(Boolean)
+      .join('　·　');
     if (!useGrid && !single) {
-      // 0.6.4：章扉单独一页（左对齐、上半页留白、不编页码），照片页再从新的一页开始
-      bodyParts.push(renderChapterPage(env, chapterInfo));
+      // 0.6.4：章扉单独一页（左对齐、上半页留白），照片页再从新的一页开始
+      folioSeq += 1;
+      bodyParts.push(
+        renderChapterPage(
+          env,
+          { ...chapterInfo, photo: leadThumb, meta: chapterMeta },
+          folioSeq,
+        ),
+      );
     }
     // 章节标题就是日期（用户把章节按拍摄日命名）时，连内联章头也不印：
     // 那种「第 01 章 7月15日」的横线在每一页顶上重复出现，读起来就是一道日期分割线。
@@ -417,7 +467,7 @@ export async function buildAlbumHtml(params: ExportPdfParams): Promise<string> {
 
   // 0.6.3：卷首语与后记。翻开封面的第一段文字决定了读者还看不看下去，
   // 所以只放一个标签、一行标题、一段话，其余全留白。
-  const prosePage = (label: string, title: string, body: string): string => {
+  const prosePage = (label: string, title: string, body: string, pageNo?: number): string => {
     const paras = body
       .replace(/\r\n/g, '\n')
       .split(/\n+/)
@@ -429,61 +479,77 @@ export async function buildAlbumHtml(params: ExportPdfParams): Promise<string> {
       <p class="p-label">${escapeHtml(label)}</p>
       <h2>${escapeHtml(title)}</h2>
       <div class="p-rule"></div>
-      ${paras}
+      <div class="p-body">${paras}</div>
+      ${pageNo ? `<p class="pg-folio">${folioText(pageNo)}</p>` : ''}
     </section>`;
   };
 
   if (settings.preface && settings.preface.trim()) {
-    bodyParts.unshift(prosePage('写在前面', settings.prefaceTitle?.trim() || '写在前面', settings.preface));
+    // 卷首语排在总览之后，页码接着总览数下去
+    bodyParts.unshift(
+      prosePage(
+        '写在前面',
+        settings.prefaceTitle?.trim() || '写在前面',
+        settings.preface,
+        coverCount + (hasOverviewPage ? 2 : 1),
+      ),
+    );
   }
   if (settings.afterword && settings.afterword.trim()) {
-    bodyParts.push(prosePage('后记', '后记', settings.afterword));
+    folioSeq += 1;
+    bodyParts.push(prosePage('后记', '后记', settings.afterword, folioSeq));
   }
 
   // 总览页：缩略图墙。列数按张数走（0.8.4）：四张以内用两列大图，
   // 否则三列（以前固定 3 列，两张照片时右半页全空，像没排完）。
   const ovCount = items(photos).length;
   const ovCols = ovCount <= 4 ? 2 : ovCount > 12 ? 4 : 3;
+  // 列距与行距用同一把尺：0.9.0 之前列距写死 4mm、行距却被撑到 20mm，
+  // 20 张时横着挤成一条、竖着稀成一片，是总览页「略密又略空」的根子。
+  const OV_COL_GAP_MM = 4.5;
   // 缩略图下面的标题按真实字宽先量再缩（列宽 = (版心 - 列间距) / 列数）
-  const ovCellW = (layout.contentW - (ovCols - 1) * 4) / ovCols;
-  const ovTitleW = Math.max(10, ovCellW - 3.2);
+  const ovCellW = (layout.contentW - (ovCols - 1) * OV_COL_GAP_MM) / ovCols;
+  // 图注 = 「序号 + 短标题」：序号占 6mm，剩下的宽度才给标题，超长一律省略成一行
+  const ovTitleW = Math.max(8, ovCellW - 7.5);
   // 0.8.9：缩略图墙不能一坨堆在页面顶上、底下空半页（用户原话「半成品的感觉」，
   // 导出体检也量到总览页底部空 57mm、版心只填了 78%）。按张数把行距撑开，
-  // 撑到 20mm 还留空就把整面墙往下沉一半，让上下留白对称。
+  // 剩下的余量再把整面墙往下沉一半，让上下留白对称。
   const ovRows = Math.max(1, Math.ceil(ovCount / ovCols));
-  const ovCellH = ovCellW / 1.5 + 7.6; // 3:2 图 + 图注一行（1.8mm 间距 + 8.5pt 行高）
+  const ovCellH = ovCellW / 1.5 + 7.4; // 3:2 图 + 图注一行（1.8mm 间距 + 8.5pt 行高）
   const ovHeadH = 20; // CONTENTS / 总览 / 张数 那一行 + 分隔线
   const ovAvailH = layout.contentH - ovHeadH;
   const ovWall = ovRows * ovCellH;
-  const ovGapMm =
-    ovRows > 1 ? Math.max(5, Math.min(20, (ovAvailH - ovWall) / (ovRows - 1))) : 5;
+  // 行距最多放到 9mm：行与行靠呼吸感分开，而不是靠一大块空。
+  const ovGapMm = ovRows > 1 ? Math.min(9, Math.max(5, (ovAvailH - ovWall) / (ovRows - 1))) : 5;
   const ovWallH = ovWall + (ovRows - 1) * ovGapMm;
   const ovSlack = ovAvailH - ovWallH;
-  // 只剩十几毫米就当没有，装得很体面的画册不会为这点空隙刻意下沉。
-  const ovTopPadMm = ovSlack > 26 ? Math.min(40, Math.round(ovSlack * 0.5)) : 0;
-  const overview = settings.includeOverview
+  // 剩下的余量整块居中（以前只有余量 >26mm 才下沉，于是小书贴着页头、大书悬在中间）
+  const ovTopPadMm = ovSlack > 8 ? Math.min(46, Math.round(ovSlack * 0.5)) : 0;
+  const overview = hasOverviewPage
     ? `<section class="page break ov">
          <div class="ov-head">
            <span class="ov-kicker">CONTENTS</span>
            <h2 class="ov-title">总览</h2>
            <span class="ov-count">${items(photos).length} 张</span>
          </div>
-         <div class="ov-grid cols-${ovCols}" style="row-gap:${ovGapMm.toFixed(1)}mm;margin-top:calc(3mm + ${ovTopPadMm}mm)">
+         <div class="ov-grid cols-${ovCols}" style="column-gap:${OV_COL_GAP_MM}mm;row-gap:${ovGapMm.toFixed(1)}mm;margin-top:calc(3mm + ${ovTopPadMm}mm)">
            ${items(photos)
              .map(
-               ({ photo }) => {
+               ({ photo }, i) => {
                  const small = thumbs.get(photo.id) ?? null;
                  const ovTitle = fitOneLine(photo.analysis?.title || photo.fileName, ovTitleW, bodyFont.css, 8.5);
+                 // 图注只留「序号 + 短标题」，超长省略 —— 总览是索引，不是正文
+                 const no = String(i + 1).padStart(2, '0');
                  return `
              <figure class="ov-cell">
                ${small ? `<img src="${small}" alt="">` : '<div class="ov-ph"></div>'}
-               
-                <figcaption>${escapeHtml(ovTitle)}</figcaption>
+               <figcaption><b>${no}</b>${escapeHtml(ovTitle)}</figcaption>
              </figure>`;
                },
              )
              .join('')}
          </div>
+         <p class="pg-folio">${folioText(coverCount + 1)}</p>
        </section>`
     : '';
 
@@ -538,7 +604,7 @@ export async function buildAlbumHtml(params: ExportPdfParams): Promise<string> {
   const mSide = `${layout.marginMm}mm`;
   const mLeft = `${layout.marginMm + layout.gutterMm}mm`;
 
-  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+  return withFolioTotal(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <title>${escapeHtml(project.name)}</title>
 <style>
   /* 0.6.3：纸色与墨色集中成变量，正文/图注/分隔线全部跟着走。
@@ -572,7 +638,7 @@ export async function buildAlbumHtml(params: ExportPdfParams): Promise<string> {
     font-family: ${bodyFont.css};
     font-size: 11pt; line-height: 1.7; -webkit-print-color-adjust: exact; }
   /* 每一页 = 一张纸：铺满整张纸、内缩页边距、纸色打底 */
-  .page { width: var(--paper-w); height: var(--paper-h);
+  .page { position: relative; width: var(--paper-w); height: var(--paper-h);
     padding: var(--m-top) var(--m-right) var(--m-bottom) var(--m-left);
     background: var(--paper); break-inside: auto; orphans: 2; widows: 2; }
   /* 0.5.7：一张照片和它的全部文字必须落在同一页，不许被拆成两页 */
@@ -748,18 +814,40 @@ export async function buildAlbumHtml(params: ExportPdfParams): Promise<string> {
   .story, .gitem .story { font-family: ${bodyFont.css}; }
   .idx, .cap, .exif, .score-num, .chapter-no, .gcap, .gscore-num { font-variant-numeric: tabular-nums; }
 
-  /* 卷首语 / 后记：只有字的一页 */
+  /* 卷首语 / 后记：只有字的一页。
+     0.9.0：正文改成书刊行宽（126mm≈每行 32 字，满版 156mm 一行五十多字读不下去），
+     首字下沉两行半，段间留 4mm —— 一页字要像一页字，而不是一段说明文。 */
   .prose { break-before: page; }  .prose .p-label { margin: 0; font-size: 9.5pt; letter-spacing: .28em; color: var(--ink-soft); }
-  .prose h2 { margin: 8mm 0 4mm; font-size: 20pt; text-align: left; }
-  .prose .p-rule { width: 26mm; height: 1px; background: var(--line); margin: 0 0 6mm; }
-  .prose p { margin: 0 0 4mm; text-indent: 2em; text-align: justify; font-size: 11pt; line-height: 1.9; }
+  .prose h2 { margin: 8mm 0 4mm; font-size: 20pt; text-align: left; line-height: 1.25; }
+  .prose .p-rule { width: 26mm; height: 0.5pt; background: var(--hairline); margin: 0 0 7mm; }
+  .prose .p-body { max-width: 126mm; }
+  .prose p { margin: 0 0 4mm; text-indent: 2em; text-align: justify; font-size: 11pt; line-height: 1.85; }
+  .prose p:first-child { text-indent: 0; }
+  .prose p:first-child::first-letter { float: left; font-size: 2.9em; line-height: .92; font-weight: 600;
+    margin: .1em .14em 0 0; color: var(--ink); }
   ${designCss(env)}
 </style></head><body>
 ${settings.includeCover ? cover : ''}
 ${overview}
 ${bodyParts.join('\n')}
 ${padPages}
-</body></html>`;
+</body></html>`);
+}
+
+/**
+ * 0.9.0：把页脚里的「总页数」占位符换成真实页数。
+ * 一本书的页数要等所有页都拼完才知道，所以页脚先生成占位符，这里统一回填。
+ * 数的是**纸的张数**（封面算一张，只是不印页脚），末尾补的空白页不算 ——
+ * 于是最后一页一定印成「N / N」，不会出现「22 / 21」这种自相矛盾的数字。
+ */
+function withFolioTotal(html: string): string {
+  let sheets = 0;
+  for (const m of html.matchAll(/<section class="([^"]*)"/g)) {
+    const cls = m[1] ?? '';
+    if (/\bblank\b/.test(cls)) continue;
+    sheets += 1;
+  }
+  return html.split(FOLIO_TOTAL_TOKEN).join(String(Math.max(1, sheets)));
 }
 
 export interface PdfResult {
@@ -768,13 +856,21 @@ export interface PdfResult {
   canceled?: boolean;
   fallback?: boolean;
   error?: string;
+  /** 指定目录写失败、已回退成下载时的原因（0.9.0；pdf 主进程直接报错，一般用不到） */
+  failedReason?: string;
   /** 0.8.9：导出体检单 */
   report?: ExportAuditReport;
 }
 
 export async function exportToPdf(params: ExportPdfParams): Promise<PdfResult> {
   const html = await buildAlbumHtml(params);
-  const defaultName = '照片故事_' + params.project.name + '.pdf';
+  // 0.9.0：文件名走统一模板（「2024/川西」这类项目名里的斜杠会被清洗，否则保存框直接失败）
+  const defaultName = renderFileName({
+    template: params.settings.fileNameTemplate,
+    projectName: params.project.name,
+    format: 'pdf',
+    photoCount: params.photos.length,
+  });
   const api = typeof window !== 'undefined' ? window.photoStory : undefined;
   const layout = resolveLayout(params.settings);
 

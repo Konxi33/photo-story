@@ -1,7 +1,7 @@
 // src/app/projects/[projectId]/page.tsx
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { AlertCircle, Loader2 } from 'lucide-react';
 
@@ -23,12 +23,17 @@ import { AppHeader } from '@/components/workbench/AppHeader';
 import { Button } from '@/components/ui/button';
 import { BatchToolbar, type PhotoFilter, type PhotoView } from '@/components/workbench/BatchToolbar';
 import { BatchTagsDialog } from '@/components/workbench/BatchTagsDialog';
+import { ChapterAssignDialog } from '@/components/workbench/ChapterAssignDialog';
+import { ChapterMenu } from '@/components/workbench/ChapterMenu';
 import { ExportDialog } from '@/components/workbench/ExportDialog';
+import { FilterSheet } from '@/components/workbench/FilterSheet';
 import { GenStyleSheet } from '@/components/workbench/GenStyleSheet';
 import { PhotoEditorSheet } from '@/components/workbench/PhotoEditorSheet';
 import { PhotoGrid } from '@/components/workbench/PhotoGrid';
 import { SettingsDialog } from '@/components/workbench/SettingsDialog';
+import { ShortcutSheet } from '@/components/workbench/ShortcutSheet';
 import { StatusBar } from '@/components/workbench/StatusBar';
+import { TitleClinicDialog } from '@/components/workbench/TitleClinicDialog';
 import { UploadDropzone } from '@/components/workbench/UploadDropzone';
 import {
   API_ROUTES,
@@ -49,18 +54,51 @@ import { loadAnalyzeStyle } from '@/lib/ai/analyze-style';
 import { deriveSceneTitle, isPropLabelTitle } from '@/lib/ai/polish';
 import { pageHint } from '@/lib/export/blocks';
 import { scorePhoto } from '@/lib/score/dispatch';
+import { isTextEntryTarget } from '@/lib/shortcuts';
 import { AssetRepository, KvRepository, PhotoRepository, ProjectRepository } from '@/lib/db';
+import { isRegenerable, repairStuckPhotos } from '@/lib/db/repair';
 import { recallProject, rememberProject } from '@/lib/db/session-cache';
 import { veilIn, veilOut } from '@/lib/page-veil';
 import {
   describeRegenerateConfirm,
   formatSelectionSummary,
   planRegenerateAll,
+  planRetryFailed,
   planSelectedRegenerate,
   summarizeSelection,
-  visiblePhotoIds,
   type RegeneratePlan,
 } from '@/lib/workbench/batch-select';
+import {
+  assignPhotos,
+  chapterLabel,
+  chapterMap,
+  createChapterWithPhotos,
+  describeMove,
+  pruneChapters,
+  removePhotos,
+  summarizeChapters,
+  type ChapterSummary,
+} from '@/lib/workbench/chapter-ops';
+import { resolveWorkbenchShortcut, stepIndex } from '@/lib/workbench/keyboard';
+import {
+  EMPTY_FILTER,
+  DEFAULT_SORT_ID,
+  collectTags,
+  countActiveFilters,
+  filterPhotos,
+  formatFilterCount,
+  loadView,
+  saveView,
+  sortPhotos,
+  type WorkbenchFilter,
+} from '@/lib/workbench/photo-filter';
+import {
+  buildAdoption,
+  diagnoseTitles,
+  quickTitleWarnings,
+  type TitleClinicResult,
+} from '@/lib/workbench/title-clinic';
+import { createChapter, readBook, writeBook, type BookChapter } from '@/lib/book/store';
 import type {
   AiConfigPublic,
   AppSettings,
@@ -129,6 +167,34 @@ export default function WorkbenchPage() {
   const stopRef = useRef(false);
   /** 0.8.8：页面是否还挂在树上。批量生成跑起来要几十秒，用户很可能已经走了。 */
   const mountedRef = useRef(true);
+
+  // ---- 0.9.0：工作台的视图层 --------------------------------------------------
+  // 筛选与排序是「看的方式」，不进数据库：排序绝不改写 photo.order，筛选绝不改 selected。
+  const [workFilter, setWorkFilter] = useState<WorkbenchFilter>(EMPTY_FILTER);
+  const [sortId, setSortId] = useState<string>(DEFAULT_SORT_ID);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [chapters, setChapters] = useState<BookChapter[]>([]);
+  /** 章节移入对话框：null 关闭；count 是要移的张数 */
+  const [chapterMove, setChapterMove] = useState<{ mode: 'list' | 'create'; count: number } | null>(null);
+  const [clinic, setClinic] = useState<TitleClinicResult | null>(null);
+  const [clinicBusy, setClinicBusy] = useState(false);
+  /** 键盘光标：J/K 移动的那张。和「选中」是两件事，光标只是看。 */
+  const [activePhotoId, setActivePhotoId] = useState<string | null>(null);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  /**
+   * 0.9.0：批量生成 / 重新生成 / 批量补评分的互斥闸门。
+   * 以前两条循环各自只看自己的 state，能同时开跑同一批照片 —— AI 请求翻倍、
+   * 停止时两边一起停、最终状态由最后写入者决定（可能把成功的写回失败）。
+   */
+  const busyRef = useRef<'batch' | 'regen' | 'score' | null>(null);
+  /** 视图偏好只恢复一次，之后由用户的选择说了算 */
+  const viewRestoredRef = useRef(false);
+  /**
+   * 键盘流要读到「当前看到的那一屏」（筛选 + 排序之后）和光标那一张，
+   * 但它们在组件下半部分才算得出来。用一个每次渲染刷新的引用桥接，
+   * 免得把整段键盘逻辑挪到文件末尾、离状态声明太远。
+   */
+  const kbRef = useRef<{ list: Photo[]; active: Photo | null }>({ list: [], active: null });
 
   /**
    * 0.8.1：从书架点进来时，列表页先盖了一层帷幕（见 lib/page-veil）。
@@ -228,6 +294,56 @@ export default function WorkbenchPage() {
     void KvRepository.set('ui:workbenchView', { view: next, columns }).catch(() => undefined);
   };
 
+  /**
+   * 0.9.0：筛选与排序偏好按项目存在 localStorage。
+   * 刷新页面后「只看 80 分以上、带『夜景』标签」还在，不用重新点一遍。
+   */
+  useEffect(() => {
+    if (viewRestoredRef.current) return;
+    viewRestoredRef.current = true;
+    const saved = loadView(projectId);
+    if (!saved) return;
+    setWorkFilter(saved.filter);
+    setSortId(saved.sortId);
+  }, [projectId]);
+
+  useEffect(() => {
+    saveView(projectId, { filter: workFilter, sortId, columns });
+  }, [projectId, workFilter, sortId, columns]);
+
+  const resetWorkFilter = (): void => {
+    setWorkFilter({ ...EMPTY_FILTER });
+    setSortId(DEFAULT_SORT_ID);
+  };
+
+  /** 0.9.0：章节归属存在 ps:book 里（成书编排用的同一份数据），工作台只是另一个入口。 */
+  const reloadChapters = useCallback(async (): Promise<void> => {
+    try {
+      const book = await readBook(projectId);
+      setChapters(book?.chapters ?? []);
+    } catch {
+      setChapters([]);
+    }
+  }, [projectId]);
+
+  useEffect(() => {
+    void reloadChapters();
+  }, [reloadChapters]);
+
+  const persistChapters = useCallback(
+    async (next: BookChapter[]): Promise<void> => {
+      const cleaned = pruneChapters(next, new Set(photos.map((photo) => photo.id)));
+      setChapters(cleaned);
+      try {
+        await writeBook({ projectId, chapters: cleaned, updatedAt: Date.now() });
+      } catch {
+        toast.error('章节没存上，请再试一次');
+        void reloadChapters();
+      }
+    },
+    [photos, projectId, reloadChapters],
+  );
+
   const changeColumns = (next: number): void => {
     setColumns(next);
     void KvRepository.set('ui:workbenchView', { view, columns: next }).catch(() => undefined);
@@ -256,18 +372,139 @@ export default function WorkbenchPage() {
     void loadGenSettings();
   }, []);
 
-  /* Ctrl/Cmd + Enter 触发批量生成 */
+  /**
+   * 0.9.0：工作台键盘流（Ctrl+Enter 也在这里，一起收口）。
+   *
+   * 老版本这里只有 Ctrl+Enter，而且不看事件来源 —— 照片编辑器开着、在故事框里按
+   * Ctrl+Enter 会悄悄开跑批量生成并覆盖正在编辑的内容。现在统一走
+   * `resolveWorkbenchShortcut`（排除输入框、AltGr、输入法组字、修饰键组合），
+   * 弹窗/面板打开时只保留 Esc，避免在确认框里按 X 把背后的照片取消选中。
+   */
+  const overlayOpen =
+    editingPhotoId !== null ||
+    settingsOpen ||
+    styleOpen ||
+    exportOpen ||
+    batchTagsOpen ||
+    filterOpen ||
+    chapterMove !== null ||
+    clinic !== null ||
+    preflightOpen ||
+    deleteMode !== null ||
+    regenConfirm !== null ||
+    shortcutsOpen;
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
-      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+      // Ctrl/Cmd + Enter：批量生成（输入框里的组合键留给输入框，例如编辑器里保存）
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key === 'Enter') {
+        if (isTextEntryTarget(e.target) || e.isComposing || overlayOpen) return;
         e.preventDefault();
         void handleBatchGenerate();
+        return;
+      }
+
+      const action = resolveWorkbenchShortcut(e, { overlayOpen });
+      if (!action) return;
+
+      const { list, active } = kbRef.current;
+
+      const step = (delta: number): void => {
+        if (list.length === 0) return;
+        const current = activePhotoId
+          ? list.findIndex((photo) => photo.id === activePhotoId)
+          : -1;
+        const next = stepIndex(current, delta, list.length);
+        if (next >= 0) setActivePhotoId(list[next].id);
+      };
+
+      switch (action) {
+        case 'next-photo':
+          e.preventDefault();
+          step(1);
+          return;
+        case 'prev-photo':
+          e.preventDefault();
+          step(-1);
+          return;
+        case 'open-editor': {
+          e.preventDefault();
+          const target =
+            (activePhotoId && photos.find((photo) => photo.id === activePhotoId)) ??
+            list[0] ??
+            photos[0];
+          if (target) setEditingPhotoId(target.id);
+          return;
+        }
+        case 'toggle-select': {
+          e.preventDefault();
+          const target = active ?? list[0] ?? photos[0];
+          if (target) void handleToggleSelect(target.id);
+          return;
+        }
+        case 'select-all':
+          e.preventDefault();
+          void handleSelectAllVisible();
+          return;
+        case 'delete-selected': {
+          e.preventDefault();
+          if (!photos.some((photo) => photo.selected)) {
+            toast('还没有选中照片', { description: '按 X 勾选，或 Shift + A 全选' });
+            return;
+          }
+          setDeleteMode('selected');
+          return;
+        }
+        case 'batch-generate':
+          e.preventDefault();
+          void handleBatchGenerate();
+          return;
+        case 'help-shortcuts':
+          e.preventDefault();
+          setShortcutsOpen(true);
+          return;
+        case 'escape': {
+          // Esc 只关最上面那一层；都关着才取消选择
+          if (filterOpen) setFilterOpen(false);
+          else if (chapterMove !== null) setChapterMove(null);
+          else if (clinic !== null) setClinic(null);
+          else if (shortcutsOpen) setShortcutsOpen(false);
+          else if (deleteMode !== null) setDeleteMode(null);
+          else if (preflightOpen) setPreflightOpen(false);
+          else if (regenConfirm !== null) setRegenConfirm(null);
+          else if (editingPhotoId !== null) setEditingPhotoId(null);
+          else if (settingsOpen) setSettingsOpen(false);
+          else if (styleOpen) setStyleOpen(false);
+          else if (batchTagsOpen) setBatchTagsOpen(false);
+          else if (photos.some((photo) => photo.selected)) void handleClearSelection();
+          return;
+        }
+        default:
+          return;
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [photos, batchStatus.status, genSettings]);
+  }, [
+    photos,
+    activePhotoId,
+    overlayOpen,
+    filterOpen,
+    chapterMove,
+    clinic,
+    shortcutsOpen,
+    deleteMode,
+    preflightOpen,
+    regenConfirm,
+    editingPhotoId,
+    settingsOpen,
+    styleOpen,
+    batchTagsOpen,
+    exportOpen,
+    batchStatus.status,
+    genSettings,
+  ]);
 
   /* 0.5.6：命令面板搜到某张照片会带 ?photo=<id> 过来，直接把这页详情打开 */
   useEffect(() => {
@@ -348,6 +585,18 @@ export default function WorkbenchPage() {
         }
       };
       await loadPhotos();
+
+      // 0.9.0：上次批量中途崩溃/强退会在库里留下「永远处理中」的照片。
+      // 首页加载时会兜底修，但用户直接进工作台（或一直不关这个页面）就没人修；
+      // 这些照片既不会显示完成，也不会被批量生成挑中。这里修一次，修好了几张就重读列表。
+      void repairStuckPhotos(projectId).then((n) => {
+        if (cancelled || n === 0) return;
+        void PhotoRepository.listByProject(projectId)
+          .then((list) => {
+            if (!cancelled) setPhotos(list);
+          })
+          .catch(() => undefined);
+      });
     })();
 
     return () => {
@@ -566,7 +815,8 @@ export default function WorkbenchPage() {
    * 看不见的二十张也勾上——尤其是紧接着要「重新生成所选」，看不见的会被一起重跑。
    */
   const handleSelectAllVisible = async (): Promise<void> => {
-    const ids = visiblePhotoIds(photos, filter, keyword);
+    // 0.9.0：跟着「当前看到的那一屏」走 —— 筛选面板里的条件与排序都算在内
+    const ids = filteredPhotos.map((photo) => photo.id);
     if (ids.length === 0) {
       toast('当前没有可勾选的照片', { description: '换一个筛选条件或清空搜索' });
       return;
@@ -578,7 +828,8 @@ export default function WorkbenchPage() {
         prev.map((p) => (checked.has(p.id) ? { ...p, selected: true } : p)),
       );
       toast.success(`已勾选 ${ids.length} 张`, {
-        description: keyword.trim() || filter !== 'all' ? '只含当前筛选里的照片' : undefined,
+        description:
+          activeFilterCount > 0 ? '只含当前筛出来的照片' : undefined,
       });
     } catch (error) {
       toast.error('批量更新失败', { description: (error as Error).message });
@@ -668,16 +919,20 @@ export default function WorkbenchPage() {
 
   const handleBatchGenerate = async (): Promise<void> => {
     if (batchStatus.status === 'running' || batchStatus.status === 'stopping') return;
+    // 0.9.0：和「重新生成」「批量补评分」共用一把闸门，绝不两条循环同时写同一批照片
+    if (busyRef.current && busyRef.current !== 'batch') {
+      toast('正在生成，先等这一批跑完', { description: '同时跑两批会让 AI 请求翻倍，也更难停' });
+      return;
+    }
 
-    const targets = photos.filter(
-      (p) => p.selected && (p.status === 'idle' || p.status === 'failed'),
-    );
+    const targets = photos.filter((p) => p.selected && isRegenerable(p));
 
     if (targets.length === 0) {
       toast('没有待处理的照片', { description: '请先选择未处理或失败的照片' });
       return;
     }
 
+    busyRef.current = 'batch';
     stopRef.current = false;
     setBatchStatus({ status: 'running', done: 0, total: targets.length });
 
@@ -742,6 +997,8 @@ export default function WorkbenchPage() {
       if (!mountedRef.current) return;
       setBatchStatus({ status: 'idle', done: 0, total: 0 });
       toast.error('批量生成失败', { description: (error as Error).message });
+    } finally {
+      if (busyRef.current === 'batch') busyRef.current = null;
     }
   };
 
@@ -846,13 +1103,20 @@ export default function WorkbenchPage() {
         return false;
       }
 
+      // 0.9.0 修复：批量补评分是串行的（每张一次网络往返，可能跑几分钟），
+      // 期间用户可能已经编辑了这一张（改了标题/故事、isEdited=true）。
+      // 以前用 render 时的闭包快照 `target.analysis` 整体覆盖 —— 会把用户刚写的
+      // 内容静默还原。现在重读一次，只补 score / scoreAdvice。
+      const fresh = await PhotoRepository.get(id);
+      const base = fresh?.analysis ?? target.analysis;
       const updated = await PhotoRepository.update(id, {
         analysis: {
-          ...target.analysis,
+          ...base,
           score: result.score,
           scoreAdvice: result.scoreAdvice,
         },
       });
+      if (!mountedRef.current) return true;
       setPhotos((prev) => prev.map((p) => (p.id === id ? updated : p)));
       return true;
     } catch (error) {
@@ -861,23 +1125,52 @@ export default function WorkbenchPage() {
     }
   };
 
-  /** 批量补评分：只处理已成功但没有 score 的照片 */
+  /**
+   * 批量补评分：只处理已成功但没有 score 的照片。
+   * 0.9.0：接入统一闸门与停止机制 —— 以前是裸 for 循环，既停不下来，
+   * 卸载后还会继续发请求、继续 setState。
+   */
   const handleBatchScore = async (): Promise<void> => {
+    if (busyRef.current && busyRef.current !== 'score') {
+      toast('正在生成，先等这一批跑完', { description: '评分和生成同时跑会把 API 配额挤爆' });
+      return;
+    }
     const targets = photos.filter((p) => p.status === 'success' && p.analysis && !p.analysis.score);
     if (targets.length === 0) {
       toast('没有需要评分的照片', { description: '已生成的照片都已有评分' });
       return;
     }
 
+    busyRef.current = 'score';
+    stopRef.current = false;
     setScoring(true);
     let done = 0;
-    for (const photo of targets) {
-      const ok = await handleScore(photo.id);
-      done += 1;
-      if (ok) toast.success('评分 ' + done + '/' + targets.length, { description: photo.fileName });
+    let scored = 0;
+    let stopped = false;
+    try {
+      for (const photo of targets) {
+        if (stopRef.current || !mountedRef.current) {
+          stopped = true;
+          break;
+        }
+        const ok = await handleScore(photo.id);
+        if (!mountedRef.current) return;
+        done += 1;
+        if (ok) {
+          scored += 1;
+          toast.success('评分 ' + done + '/' + targets.length, { description: photo.fileName });
+        }
+      }
+      if (!mountedRef.current) return;
+      if (stopped) {
+        toast('已停止评分', { description: `已补 ${scored} 张，剩下的 ${targets.length - done} 张没动` });
+      } else {
+        toast.success('评分完成', { description: '共处理 ' + done + ' 张，成功 ' + scored + ' 张' });
+      }
+    } finally {
+      if (busyRef.current === 'score') busyRef.current = null;
+      if (mountedRef.current) setScoring(false);
     }
-    setScoring(false);
-    toast.success('评分完成', { description: '共处理 ' + done + ' 张' });
   };
 
   /**
@@ -930,7 +1223,13 @@ export default function WorkbenchPage() {
   const runRegenerate = async (plan: RegeneratePlan): Promise<void> => {
     if (plan.targets.length === 0) return;
     if (regenerating) return;
+    // 0.9.0：与批量生成共用一把闸门
+    if (busyRef.current && busyRef.current !== 'regen') {
+      toast('正在生成，先等这一批跑完', { description: '同时跑两批会让 AI 请求翻倍，也更难停' });
+      return;
+    }
 
+    busyRef.current = 'regen';
     setRegenerating(true);
     setRegenStopping(false);
     setRegenConfirm(null);
@@ -999,6 +1298,7 @@ export default function WorkbenchPage() {
     } catch (error) {
       if (mountedRef.current) toast.error('重生成失败', { description: (error as Error).message });
     } finally {
+      if (busyRef.current === 'regen') busyRef.current = null;
       if (mountedRef.current) {
         setRegenerating(false);
         setRegenStopping(false);
@@ -1040,12 +1340,39 @@ export default function WorkbenchPage() {
    * 对所有已成功 / 失败的照片重跑整篇识别，文字与评分一起刷新。
    */
   const handleRegenerateAll = async (): Promise<void> => {
+    if (regenerating || batchStatus.status === 'running' || batchStatus.status === 'stopping') {
+      toast('正在生成，先等这一批跑完', { description: '等它结束，或先停止' });
+      return;
+    }
     const plan = planRegenerateAll(photos);
     if (plan.targets.length === 0) {
       toast('没有可重生成的照片', { description: '先批量生成，再用这里重跑' });
       return;
     }
     await runRegenerate(plan);
+  };
+
+  /**
+   * 0.9.0：一键重试失败项。
+   * 只挑 status === 'failed' 的照片，已成功的一张都不碰 —— 用户点「重试」时
+   * 想要的是补齐，不是把跑好的二十张再跑一遍。
+   */
+  const handleRetryFailed = (): void => {
+    const plan = planRetryFailed(photos);
+    if (plan.targets.length === 0) {
+      toast('没有失败的照片', { description: '全部照片都处理完了' });
+      return;
+    }
+    if (regenerating || batchStatus.status === 'running' || batchStatus.status === 'stopping') {
+      toast('正在生成，先等这一批跑完', { description: '等它结束，或先停止' });
+      return;
+    }
+    const copy = describeRegenerateConfirm(plan);
+    if (copy.needed) {
+      setRegenConfirm(plan);
+      return;
+    }
+    void runRegenerate(plan);
   };
 
   /** 0.4.1：把全部文案复制成纯文本 */
@@ -1077,22 +1404,69 @@ export default function WorkbenchPage() {
     }
   };
 
-  const filteredPhotos = useMemo(() => {
-    const kw = keyword.trim().toLowerCase();
-    if (!kw) return photos;
-    return photos.filter((photo) => {
-      const a = photo.analysis;
-      const hay = [
-        a?.title ?? '',
-        a?.story ?? '',
-        photo.fileName,
-        ...(a?.tags ?? []),
-      ]
-        .join(' ')
-        .toLowerCase();
-      return hay.includes(kw);
+  /**
+   * 0.9.0：旧的关键词输入框（工具栏搜索框）与新的筛选对象并存。
+   * 工具栏里的搜索框写 `keyword`，筛选面板写 `workFilter.keyword`，两个都要能用：
+   * 面板里填的优先，没填才回落到搜索框。
+   */
+  const effectiveFilter = useMemo<WorkbenchFilter>(() => {
+    const kw = keyword.trim();
+    if (!kw || workFilter.keyword.trim()) return workFilter;
+    return { ...workFilter, keyword: kw };
+  }, [workFilter, keyword]);
+
+  const chapterOf = useMemo(() => chapterMap(chapters), [chapters]);
+
+  const presetFilter = useMemo<WorkbenchFilter>(
+    () => ({ ...effectiveFilter, preset: filter }),
+    [effectiveFilter, filter],
+  );
+
+  /** 生效中的筛选条数（徽标）：preset 单独算一条，它来自工具栏的分段选择 */
+  const activeFilterCount = useMemo(
+    () => countActiveFilters(effectiveFilter) + (filter === 'all' ? 0 : 1),
+    [effectiveFilter, filter],
+  );
+
+  /**
+   * 排序是视图层：`sortPhotos` 在「手动顺序」时直接返回原数组引用，
+   * 所以拖拽排序看到的永远是 photo.order，不会被别的排序覆盖持久化顺序。
+   */
+  const filteredPhotos = useMemo(
+    () => sortPhotos(filterPhotos(photos, presetFilter, { chapterOf }), sortId),
+    [photos, presetFilter, chapterOf, sortId],
+  );
+
+  const chapterSummaries = useMemo<ChapterSummary[]>(() => summarizeChapters(chapters), [chapters]);
+
+  /** 照片 → 章节名（卡片上的小标签）。同名章节取第一次出现。 */
+  const chapterNameOf = useMemo(() => {
+    const map = new Map<string, string>();
+    chapters.forEach((chapter, index) => {
+      const label = chapterLabel(chapter.title, index);
+      for (const id of chapter.photoIds) {
+        if (!map.has(id)) map.set(id, label);
+      }
     });
-  }, [photos, keyword]);
+    return map;
+  }, [chapters]);
+
+  /** 卡片右上角的「小三角」：轻量诊断，不开药（开药在标题诊所里做） */
+  const titleWarnings = useMemo(
+    () => quickTitleWarnings(photos, genSettings.titleRange),
+    [photos, genSettings.titleRange],
+  );
+
+  /** 筛选面板里的标签 chips：项目里出现过的标签，按张数降序 */
+  const projectTags = useMemo(() => collectTags(photos), [photos]);
+
+  /** 键盘光标所在的那张（J/K 移动）。光标和「选中」是两件事。 */
+  const activePhoto = useMemo(
+    () => (activePhotoId ? filteredPhotos.find((photo) => photo.id === activePhotoId) ?? null : null),
+    [activePhotoId, filteredPhotos],
+  );
+  // 每次渲染把「当前视野」交给键盘流的监听器（见上面的 kbRef）
+  kbRef.current = { list: filteredPhotos, active: activePhoto };
 
   /** 0.4.2：导出前体检——把「缺文案 / 没评分 / 没封面」摆出来，避免导出一份残缺的册子 */
   const preflight = useMemo(() => {
@@ -1137,10 +1511,11 @@ export default function WorkbenchPage() {
 
   const handleReorder = async (orderedIds: string[]): Promise<void> => {
     const byId = new Map(photos.map((p) => [p.id, p]));
-    const next = orderedIds
-      .map((id) => byId.get(id))
-      .filter((p): p is Photo => Boolean(p));
-    setPhotos(next);
+    const moved = orderedIds.map((id) => byId.get(id)).filter((p): p is Photo => Boolean(p));
+    // 0.9.0：万一传进来的是子集（筛选没关干净），没提到的照片接在后面而不是消失
+    const seen = new Set(orderedIds);
+    const rest = photos.filter((p) => !seen.has(p.id));
+    setPhotos([...moved, ...rest]);
 
     try {
       await PhotoRepository.reorder(orderedIds);
@@ -1158,6 +1533,110 @@ export default function WorkbenchPage() {
       toast.success('已设为封面');
     } catch (error) {
       toast.error('设置封面失败', { description: (error as Error).message });
+    }
+  };
+
+  // ---- 0.9.0：章节 -----------------------------------------------------------
+
+  /** 请求把「本张」或「选中的 N 张」移入章节 */
+  const requestChapterMove = (mode: 'current' | 'selected', open: 'list' | 'create' = 'list'): void => {
+    const selectedIds = photos.filter((p) => p.selected).map((p) => p.id);
+    const targets = mode === 'selected' ? selectedIds : activePhoto ? [activePhoto.id] : [];
+    if (targets.length === 0) {
+      toast(mode === 'selected' ? '还没有选中照片' : '先把光标停在一张照片上', {
+        description:
+          mode === 'selected' ? '按 X 勾选，或 Shift + A 全选' : '按 J / K 移动光标',
+      });
+      return;
+    }
+    setChapterMove({ mode: open, count: targets.length });
+  };
+
+  const handleMoveIntoChapter = async (chapterId: string): Promise<void> => {
+    const ids = photos.filter((p) => p.selected).map((p) => p.id);
+    const targets = ids.length > 0 ? ids : activePhoto ? [activePhoto.id] : [];
+    if (targets.length === 0) return;
+    const next = assignPhotos(chapters, chapterId, targets);
+    setChapterMove(null);
+    await persistChapters(next);
+    const chapter = next.find((c) => c.id === chapterId);
+    const label = chapter ? chapterLabel(chapter.title, next.indexOf(chapter)) : '章节';
+    toast.success(describeMove(targets.length, label));
+  };
+
+  const handleCreateChapter = async (title: string): Promise<void> => {
+    const ids = photos.filter((p) => p.selected).map((p) => p.id);
+    const targets = ids.length > 0 ? ids : activePhoto ? [activePhoto.id] : [];
+    if (targets.length === 0) return;
+    const { chapters: created, id } = createChapterWithPhotos(chapters, title, targets, createChapter);
+    setChapterMove(null);
+    await persistChapters(created);
+    const chapter = created.find((c) => c.id === id);
+    const label = chapter ? chapterLabel(chapter.title, created.indexOf(chapter)) : title.trim();
+    toast.success(`已新建「${label}」并移入 ${targets.length} 张`);
+  };
+
+  const handleClearChapter = async (): Promise<void> => {
+    const targets = new Set(
+      photos.filter((p) => p.selected).map((p) => p.id).length > 0
+        ? photos.filter((p) => p.selected).map((p) => p.id)
+        : activePhoto
+          ? [activePhoto.id]
+          : [],
+    );
+    if (targets.size === 0) return;
+    const next = removePhotos(chapters, targets);
+    await persistChapters(next);
+    toast.success(targets.size === 1 ? '已取消章节归属' : `已取消 ${targets.size} 张的章节归属`);
+  };
+
+  // ---- 0.9.0：标题诊所 -------------------------------------------------------
+
+  /** 扫描全项目已生成的标题，本地开药（零成本，不调 AI） */
+  const handleOpenTitleClinic = (): void => {
+    setClinicBusy(true);
+    try {
+      const result = diagnoseTitles(photos, {
+        range: genSettings.titleRange,
+        style: genSettings.titleStyle,
+      });
+      setClinic(result);
+    } finally {
+      setClinicBusy(false);
+    }
+  };
+
+  const handleAdoptTitles = async (photoIds: string[]): Promise<void> => {
+    if (!clinic) return;
+    const patches = buildAdoption(photoIds, clinic);
+    if (patches.length === 0) {
+      setClinic(null);
+      return;
+    }
+    setClinicBusy(true);
+    try {
+      const byId = new Map(photos.map((p) => [p.id, p]));
+      const updated = new Map<string, Photo>();
+      for (const patch of patches) {
+        const base = byId.get(patch.photoId);
+        if (!base?.analysis) continue;
+        const row = await PhotoRepository.update(patch.photoId, {
+          analysis: { ...base.analysis, title: patch.title },
+          isEdited: true,
+        });
+        updated.set(patch.photoId, row);
+      }
+      if (!mountedRef.current) return;
+      if (updated.size > 0) {
+        setPhotos((prev) => prev.map((p) => updated.get(p.id) ?? p));
+      }
+      toast.success(`已改好 ${updated.size} 条标题`, { description: '原来的标题可以再跑一次标题诊所找回' });
+      setClinic(null);
+    } catch (error) {
+      toast.error('标题没存上', { description: (error as Error).message });
+      void reloadChapters();
+    } finally {
+      if (mountedRef.current) setClinicBusy(false);
     }
   };
 
@@ -1327,9 +1806,34 @@ export default function WorkbenchPage() {
           propTitleCount={
             photos.filter((p) => p.analysis?.title && isPropLabelTitle(p.analysis.title)).length
           }
-            onOpenBook={() => router.push(ROUTES.book)}
-            onOpenFlip={() => router.push(ROUTES.flip)}
-            onBatchTags={() => setBatchTagsOpen(true)}
+          onOpenBook={() => router.push(ROUTES.book)}
+          onOpenFlip={() => router.push(ROUTES.flip)}
+          onBatchTags={() => setBatchTagsOpen(true)}
+          /* ---- 0.9.0 新增 ---- */
+          filterCount={activeFilterCount}
+          matchText={
+            activeFilterCount > 0 || sortId !== DEFAULT_SORT_ID
+              ? formatFilterCount(filteredPhotos.length, photos.length)
+              : undefined
+          }
+          onOpenFilter={() => setFilterOpen(true)}
+          sortId={sortId}
+          onSortChange={setSortId}
+          onOpenTitleClinic={handleOpenTitleClinic}
+          titleIssueCount={titleWarnings.size}
+          chapterMenu={
+            <ChapterMenu
+              chapters={chapterSummaries}
+              currentChapterLabel={activePhotoId ? chapterNameOf.get(activePhotoId) ?? null : null}
+              hasCurrent={Boolean(activePhotoId)}
+              selectedCount={photos.filter((p) => p.selected).length}
+              disabled={batchStatus.status === 'running' || batchStatus.status === 'stopping' || regenerating}
+              onRequestMove={(target) => requestChapterMove(target)}
+              onRequestCreate={(target) => requestChapterMove(target, 'create')}
+              onClearChapter={() => void handleClearChapter()}
+              onFilterChapter={(chapterId) => setWorkFilter((prev) => ({ ...prev, chapterId }))}
+            />
+          }
         />
 
         <PhotoGrid
@@ -1340,9 +1844,15 @@ export default function WorkbenchPage() {
           coverPhotoId={project.coverPhotoId}
           view={view}
           columns={columns}
+          activePhotoId={activePhotoId}
+          chapterNameOf={chapterNameOf}
+          warningOf={titleWarnings}
+          sortableEnabled={sortId === DEFAULT_SORT_ID && filter === 'all'}
+          onResetFilter={resetWorkFilter}
           onToggleSelect={(id) => void handleToggleSelect(id)}
           onEdit={(id) => setEditingPhotoId(id)}
           onRetry={(id) => void handleRetry(id)}
+          onRegenerate={(id) => void handleRetry(id)}
           onDelete={(id) => void handleDelete(id)}
           onSetCover={(id) => void handleSetCover(id)}
           onReorder={(ids) => void handleReorder(ids)}
@@ -1358,6 +1868,10 @@ export default function WorkbenchPage() {
         selected={stats.selected}
         progressValue={batchStatus.total > 0 ? (batchStatus.done / batchStatus.total) * 100 : 0}
         pending={photosPending}
+        onRetryFailed={() => handleRetryFailed()}
+        retryFailedDisabled={
+          regenerating || batchStatus.status === 'running' || batchStatus.status === 'stopping'
+        }
       />
 
       <SettingsDialog
@@ -1367,6 +1881,45 @@ export default function WorkbenchPage() {
           if (!open) void loadGenSettings();
         }}
       />
+
+      {/* ---- 0.9.0：筛选面板 / 标题诊所 / 章节移入 / 快捷键说明 ---- */}
+      <FilterSheet
+        open={filterOpen}
+        onOpenChange={setFilterOpen}
+        filter={workFilter}
+        onChange={setWorkFilter}
+        chapters={chapterSummaries}
+        tags={projectTags}
+        shown={filteredPhotos.length}
+        total={photos.length}
+        onSelectShown={() => void handleSelectAllVisible()}
+      />
+
+      {clinic && (
+        <TitleClinicDialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setClinic(null);
+          }}
+          result={clinic}
+          busy={clinicBusy}
+          onAdopt={(ids) => void handleAdoptTitles(ids)}
+        />
+      )}
+
+      <ChapterAssignDialog
+        open={chapterMove !== null}
+        onOpenChange={(open) => {
+          if (!open) setChapterMove(null);
+        }}
+        count={chapterMove?.count ?? 1}
+        initialMode={chapterMove?.mode ?? 'list'}
+        chapters={chapterSummaries}
+        onMoveInto={(chapterId) => void handleMoveIntoChapter(chapterId)}
+        onCreateAndMove={(title) => void handleCreateChapter(title)}
+      />
+
+      <ShortcutSheet open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
 
       <GenStyleSheet
         open={styleOpen}

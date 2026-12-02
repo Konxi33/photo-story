@@ -234,22 +234,10 @@ export default function HomePage() {
             </div>
           </section>
 
-          {/* ── 第二行：四枚读数 ───────────────────────────────── */}
-          <dl className="ps-enter mt-8 grid grid-cols-2 gap-px overflow-hidden rounded-[14px] border border-line/60 bg-line/40 sm:grid-cols-4">
-            <StatCell label="项目" value={cards === null ? null : totals.projects} delay={0} />
-            <StatCell label="照片" value={cards === null ? null : totals.photos} delay={40} />
-            <StatCell label="已评分" value={cards === null ? null : totals.scored} delay={80} />
-            <StatCell
-              label="平均分"
-              value={cards === null ? null : totals.average}
-              suffix=""
-              delay={120}
-              decimal
-            />
-          </dl>
-
-          {/* ── 第三行：书架 ───────────────────────────────────── */}
-          <section aria-label="书架" className="mt-10">
+          {/* ── 第二行：书架 ───────────────────────────────────── */}
+          {/* 0.9.0：把「你的项目」提到读数前面 —— 回首页的人多半是继续做上一本，
+              而不是来看四个数字的。读数降级成书架下面的一条细栏。 */}
+          <section aria-label="书架" className="mt-9">
             <div className="mb-3.5 flex items-end justify-between">
               <div>
                 <p className="ps-cap">书架</p>
@@ -281,13 +269,33 @@ export default function HomePage() {
                 ))}
               </ul>
             ) : cards.length === 0 ? (
-              <Link
-                href={ROUTES.projects}
-                className="group flex flex-col items-center justify-center gap-2 rounded-[14px] border border-dashed border-[var(--hairline)] py-14 text-[12px] text-ink-faint transition-colors duration-300 hover:border-copper/30 hover:text-ink"
-              >
-                <Camera className="h-5 w-5" strokeWidth={1.6} />
-                还没有项目 —— 点这里把第一卷照片放进来
-              </Link>
+              // 0.9.0：空态给三个「书脊」占位 + 主按钮 + 一句流程说明，
+              // 让第一次打开的人看见这里的将来长什么样，而不是一句提示加虚线框。
+              <div className="ps-empty ps-content-in">
+                <div className="ps-empty-inner">
+                  <div className="min-w-0">
+                    <p className="ps-empty-title">书架还是空的</p>
+                    <p className="ps-empty-desc mt-1.5">
+                      一个项目就是一本书：放入一次旅行的照片，AI 会写好标题和故事，再导出 PDF、Word 或 PPT。
+                    </p>
+                    <Link href={ROUTES.projects} className="mt-4 inline-flex">
+                      <span className="ps-chip h-9 gap-2 border-transparent bg-ink px-4 text-[12px] text-paper transition-opacity hover:opacity-90">
+                        <Plus className="h-3.5 w-3.5" strokeWidth={2} />
+                        放入第一卷照片
+                      </span>
+                    </Link>
+                  </div>
+                  <div aria-hidden className="hidden w-[268px] shrink-0 grid-cols-3 gap-2 sm:grid">
+                    {[0, 1, 2].map((index) => (
+                      <div key={index} className="ps-sample-card px-2 py-2.5">
+                        <span className="ps-skeleton block aspect-[3/4] w-full rounded-[6px]" />
+                        <span className="mt-2 block h-1.5 w-2/3 rounded bg-ink/10" />
+                        <span className="mt-1.5 block h-1.5 w-1/2 rounded bg-ink/6" />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
             ) : (
               <ul className="ps-reveal grid grid-cols-2 gap-3 md:grid-cols-4">
                 {cards.map((card, index) => (
@@ -311,6 +319,24 @@ export default function HomePage() {
               </ul>
             )}
           </section>
+
+          {/* ── 第三行：四枚读数（书架之后，作为补充信息） ──────── */}
+          <div className="mt-7 flex items-center gap-3">
+            <p className="ps-cap shrink-0">读数</p>
+            <span aria-hidden className="h-px flex-1 bg-line/60" />
+          </div>
+          <dl className="ps-enter mt-3 grid grid-cols-2 gap-px overflow-hidden rounded-[14px] border border-line/60 bg-line/40 sm:grid-cols-4">
+            <StatCell label="项目" value={cards === null ? null : totals.projects} delay={0} />
+            <StatCell label="照片" value={cards === null ? null : totals.photos} delay={40} />
+            <StatCell label="已评分" value={cards === null ? null : totals.scored} delay={80} />
+            <StatCell
+              label="平均分"
+              value={cards === null ? null : totals.average}
+              suffix=""
+              delay={120}
+              decimal
+            />
+          </dl>
 
           {/* ── 第四行：模式带 ─────────────────────────────────── */}
           <section aria-label="模式" className="mt-10">

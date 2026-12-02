@@ -4,6 +4,7 @@
 // 项目备份：把项目、照片元数据与全部图片档位打包成单个 JSON 文件下载；
 // 导入时生成全新 id，避免与现有项目冲突。
 
+import { cleanChapters, readBook, writeBook, type BookChapter } from '@/lib/book/store';
 import { DEFAULT_EXPORT_SETTINGS } from '@/config/app';
 import { AssetRepository, PhotoRepository, ProjectRepository } from '@/lib/db';
 import { formatDateTime, randomId } from '@/lib/utils';
@@ -17,6 +18,73 @@ import type {
 } from '@/types/domain';
 
 const VARIANTS: AssetVariant[] = ['original', 'preview', 'ai', 'doc'];
+
+/**
+ * 备份文件格式版本。
+ *   1 = 0.9.0 之前：只有 project + photos（+ assets）
+ *   2 = 0.9.0：多了 book（章节编排：章名、题记、照片归属、顺序）
+ *
+ * 导入时不做严格版本校验（老文件继续能读、新文件也不因为版本高就拒收），
+ * 缺 book 就当作「这本书没有编排」——旧用户的备份照样能恢复照片与项目。
+ */
+export const BACKUP_SCHEMA_VERSION = 2;
+
+/** 备份里携带的章节编排；旧文件没有这个字段 */
+export type BackupBook = { chapters: BookChapter[] };
+
+type BackupFile = ProjectBackup & {
+  book?: BackupBook | null;
+};
+
+const newChapterId = (): string =>
+  `ch_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+
+/**
+ * 校验并归一化备份里的 book 字段。
+ * 结构不认识（不是对象 / chapters 不是数组）时返回 null：不因为章节坏掉就拒绝整份备份。
+ */
+function readBackupChapters(raw: unknown): BookChapter[] | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const chapters = (raw as { chapters?: unknown }).chapters;
+  if (!Array.isArray(chapters)) return null;
+
+  const out: BookChapter[] = [];
+  for (const item of chapters) {
+    if (!item || typeof item !== 'object') continue;
+    const chapter = item as Partial<BookChapter>;
+    const photoIds = Array.isArray(chapter.photoIds)
+      ? chapter.photoIds.filter((id): id is string => typeof id === 'string')
+      : [];
+    out.push({
+      id: newChapterId(),
+      title: typeof chapter.title === 'string' ? chapter.title : '',
+      note: typeof chapter.note === 'string' ? chapter.note : '',
+      photoIds,
+    });
+  }
+  return out;
+}
+
+/**
+ * 把备份里的章节按「旧照片 id → 新照片 id」重映射。
+ *
+ * - 备份里引用了、但导入时并不存在的照片（用户删过、或那份备份本身就没有这张图）
+ *   → 只把该 id 剔掉，不报错；
+ * - 章节顺序、章名、题记原样保留，被剔空的章节也留着（用户只想改照片，不想丢章节结构）；
+ * - 同一张照片在多个章节里重复出现时只保留第一次（cleanChapters 的语义）。
+ */
+export function remapBackupChapters(
+  chapters: BookChapter[],
+  idMap: Map<string, string>,
+): BookChapter[] {
+  const remapped = chapters.map((chapter) => ({
+    ...chapter,
+    photoIds: chapter.photoIds
+      .map((oldId) => idMap.get(oldId))
+      .filter((id): id is string => typeof id === 'string'),
+  }));
+  return cleanChapters(remapped, new Set(idMap.values()));
+}
 
 function blobToDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -70,12 +138,18 @@ export async function exportProjectBackup(projectId: string): Promise<string | n
     entries.push({ photo, assets });
   }
 
-  const backup: ProjectBackup = {
+  // 章节编排存在 kv 的 ps:book 里，不在 projects/photos/assets 三张表内。
+  // 不带上它，用户换机/清库后照片都在、章节全丢，而且重新导出就变成无章节的一整本。
+  const book = await readBook(projectId);
+  const chapters = book?.chapters ?? [];
+
+  const backup: BackupFile = {
     kind: 'photo-story-backup',
-    schemaVersion: DOMAIN_SCHEMA_VERSION,
+    schemaVersion: Math.max(DOMAIN_SCHEMA_VERSION, BACKUP_SCHEMA_VERSION),
     exportedAt: Date.now(),
     project,
     photos: entries,
+    book: { chapters },
   };
 
   return JSON.stringify(backup);
@@ -98,9 +172,9 @@ export function downloadBackup(json: string, projectName: string): void {
 export async function importProjectBackup(
   json: string,
 ): Promise<{ projectId: string; photoCount: number }> {
-  let parsed: ProjectBackup;
+  let parsed: BackupFile;
   try {
-    parsed = JSON.parse(json) as ProjectBackup;
+    parsed = JSON.parse(json) as BackupFile;
   } catch {
     throw new Error('文件不是有效的 JSON');
   }
@@ -173,6 +247,19 @@ export async function importProjectBackup(
           height: size.height,
         });
       }
+    }
+
+    // 章节编排：按新的照片 id 重映射。备份里引用了「已删除 / 未导出」照片的章节，
+    // 只把这些 id 剔掉，章名、题记、章节顺序、剩余照片的先后都原样保留；
+    // 被剔空的章节也保留章名（用户可能只想改照片，不想丢章节结构）。
+    // 旧备份没有 book 字段 → readBackupChapters 返回 null → 跳过，不影响照片恢复。
+    const backupChapters = readBackupChapters(parsed.book);
+    if (backupChapters && backupChapters.length > 0) {
+      await writeBook({
+        projectId: newProjectId,
+        chapters: remapBackupChapters(backupChapters, idMap),
+        updatedAt: Date.now(),
+      });
     }
   } catch (error) {
     // 导入中途失败：删掉刚写入的项目（连带照片与图片资源），不留脏数据。

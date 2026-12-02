@@ -1,11 +1,26 @@
 // src/components/workbench/PhotoCard.tsx
-// 0.5.1：照片卡重做——图片按真实比例铺满、状态与操作改成悬浮时才浮现的玻璃控件，
-// 常态只留「图 + 标题」，视觉噪音降到最低；悬停时卡片轻抬、图片缓推。
+// 0.9.0：照片卡——常态只留「图 + 标题 + 评分 + 状态点」，悬停才浮出操作行。
+//
+// 这一版加的东西都克制地放在两处：
+//  · 图片上：评分徽标 + 状态点（常态可见），标题警告三角（有问题才出现）；
+//  · 文字区：章节名并入文件名那一行（悬停才显示），操作行在悬停/键盘聚焦时淡入。
+// 卡片被 memo 包了一层：网格里 60 张以上时，滚动与「勾选一张」都不该重画全部卡片。
 
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
-import { Images, Loader2, Pencil, RotateCcw, Star, Trash2, ZoomIn } from 'lucide-react';
+import { memo, useEffect, useRef, useState } from 'react';
+import {
+  BookMarked,
+  Images,
+  Loader2,
+  Pencil,
+  RefreshCw,
+  RotateCcw,
+  Star,
+  Trash2,
+  TriangleAlert,
+  ZoomIn,
+} from 'lucide-react';
 
 import {
   AlertDialog,
@@ -33,13 +48,21 @@ interface PhotoCardProps {
   variant?: PhotoCardVariant;
   /** 是否是当前项目封面 */
   isCover?: boolean;
+  /** 0.9.0：键盘光标所在的那张（J/K 移动），给一圈细描边 */
+  isActive?: boolean;
+  /** 0.9.0：所在章节名；null / undefined = 未归章 */
+  chapterName?: string | null;
+  /** 0.9.0：标题有问题的提示（「重复」「超长」…），有值才显示警告三角 */
+  warning?: string | null;
+  /** 0.8.9：0.9.0 起也在卡片操作行里出现（重新生成这一张） */
+  onRegenerate?: (id: string) => void;
   onToggleSelect: (id: string) => void;
   onEdit: (id: string) => void;
   onRetry: (id: string) => void;
   onDelete: (id: string) => void;
   onSetCover?: (id: string) => void;
   /** 点图片打开大图；把图片在屏幕上的位置带给预览层做 FLIP 放大 */
-  onPreview?: (rect: ScreenRect) => void;
+  onPreview?: (id: string, rect: ScreenRect) => void;
 }
 
 const STATUS_LABELS: Record<PhotoStatus, string> = {
@@ -56,12 +79,16 @@ const STATUS_DOT: Record<PhotoStatus, string> = {
   failed: 'bg-red-500',
 };
 
-export function PhotoCard({
+export const PhotoCard = memo(function PhotoCard({
   photo,
   index,
   previewUrl,
   variant = 'card',
   isCover = false,
+  isActive = false,
+  chapterName,
+  warning,
+  onRegenerate,
   onToggleSelect,
   onEdit,
   onRetry,
@@ -82,12 +109,21 @@ export function PhotoCard({
     if (el?.complete && el.naturalWidth > 0) setLoaded(true);
   }, [previewUrl]);
 
+  const subtitle = [chapterName ? `「${chapterName}」` : '', photo.fileName]
+    .filter(Boolean)
+    .join(' · ');
+
   return (
     <div
+      data-photo-id={photo.id}
+      // 0.9.0：超过 60 张时浏览器会跳过屏幕外卡片的布局与绘制。
+      // contain-intrinsic-size 给一个近似高度，避免滚动条乱跳。
+      style={{ contentVisibility: 'auto', containIntrinsicSize: isWall ? '320px' : '240px' }}
       className={cn(
         'group relative overflow-hidden rounded-[10px] border bg-surface transition-[transform,box-shadow,border-color] duration-[var(--dur-3)] ease-[var(--ease-out)]',
         'hover:-translate-y-[3px] hover:border-ink/15 hover:shadow-[var(--elev-hover)]',
         photo.selected ? 'border-ink/25' : 'border-line/55',
+        isActive && 'border-copper/40 shadow-[0_0_0_2px_color-mix(in_srgb,var(--copper)_28%,transparent)]',
         isWall && 'break-inside-avoid',
       )}
     >
@@ -101,7 +137,7 @@ export function PhotoCard({
             e.stopPropagation();
             const el = imgRef.current ?? e.currentTarget;
             const rect = el.getBoundingClientRect();
-            onPreview?.({ x: rect.x, y: rect.y, w: rect.width, h: rect.height });
+            onPreview?.(photo.id, { x: rect.x, y: rect.y, w: rect.width, h: rect.height });
           }}
           className="block h-full w-full cursor-zoom-in"
           aria-label={`查看 ${title} 大图`}
@@ -152,6 +188,26 @@ export function PhotoCard({
         <span className="pointer-events-none absolute top-2 left-2 rounded-[4px] bg-black/55 px-1.5 py-0.5 font-mono text-[9.5px] leading-none text-white/85">
           {String(index).padStart(2, '0')}
         </span>
+
+        {/* 0.9.0：常态可见的评分 + 状态点。悬停时让位给底部信息条，避免两条叠在一起 */}
+        <span className="pointer-events-none absolute bottom-1.5 left-1.5 flex items-center gap-1 rounded-full bg-black/55 px-1.5 py-0.5 text-[9.5px] leading-none text-white/90 transition-opacity duration-200 group-hover:opacity-0">
+          <i className={cn('h-1.5 w-1.5 shrink-0 rounded-full', STATUS_DOT[photo.status])} />
+          {typeof score === 'number' ? (
+            <span className="tabular-nums">{score.toFixed(1)}</span>
+          ) : (
+            <span className="opacity-70">{STATUS_LABELS[photo.status]}</span>
+          )}
+        </span>
+
+        {/* 0.9.0：标题有问题（重复 / 模板化 / 超长）时给一个小三角，悬停看原因 */}
+        {warning && (
+          <span
+            title={warning}
+            className="pointer-events-none absolute right-1.5 bottom-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-amber-400/95 text-white transition-opacity duration-200 group-hover:opacity-0"
+          >
+            <TriangleAlert className="h-3 w-3" />
+          </span>
+        )}
 
         {/* 悬浮才出现的右上角操作组：封面 / 选择 */}
         <div className="absolute top-1.5 right-1.5 flex items-center gap-1 opacity-0 transition-opacity duration-[240ms] group-hover:opacity-100 focus-within:opacity-100">
@@ -219,22 +275,31 @@ export function PhotoCard({
 
       <div className="flex items-center gap-2 px-2.5 pt-2 pb-2.5">
         <div className="min-w-0 flex-1">
-          <p className="truncate text-[12.5px] font-medium text-ink" title={title}>
-            {title}
+          <p className="flex items-center gap-1 truncate text-[12.5px] font-medium text-ink" title={title}>
+            {chapterName && (
+              <BookMarked
+                className="h-3 w-3 shrink-0 text-ink-faint"
+                strokeWidth={1.7}
+                aria-label={`所在章节：${chapterName}`}
+              />
+            )}
+            <span className="truncate">{title}</span>
           </p>
           {/* 0.6.2：有 AI 标题时文件名退成悬浮信息，卡片首屏只留一个标题，视觉更干净 */}
           <p
             className={cn(
               'mt-0.5 truncate text-[10.5px] text-ink-faint transition-opacity duration-200',
-              photo.analysis?.title?.trim() ? 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100' : '',
+              photo.analysis?.title?.trim()
+                ? 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
+                : '',
             )}
-            title={photo.fileName}
+            title={subtitle}
           >
-            {photo.fileName}
+            {subtitle}
           </p>
         </div>
 
-        {/* 操作：常态只有一个「编辑」入口，其余在悬浮时淡入 */}
+        {/* 操作：常态只有「编辑」入口，其余在悬浮时淡入（位置固定，不会让按钮跳动） */}
         <div className="flex shrink-0 items-center gap-0.5">
           <button
             type="button"
@@ -245,6 +310,18 @@ export function PhotoCard({
           >
             <Pencil className="h-3 w-3" />
           </button>
+
+          {onRegenerate && (
+            <button
+              type="button"
+              onClick={() => onRegenerate(photo.id)}
+              title="重新生成这一张"
+              aria-label={`重新生成 ${title}`}
+              className="ps-pressable flex h-6 w-6 items-center justify-center rounded-[6px] text-ink-faint opacity-0 transition-[color,background-color,opacity] duration-200 group-hover:opacity-100 hover:bg-ink/6 hover:text-ink focus-visible:opacity-100"
+            >
+              <RefreshCw className="h-3 w-3" />
+            </button>
+          )}
 
           {photo.status === 'failed' && (
             <button
@@ -264,7 +341,7 @@ export function PhotoCard({
                 type="button"
                 title="删除这张照片"
                 aria-label={`删除 ${title}`}
-                className="ps-pressable flex h-6 w-6 items-center justify-center rounded-[6px] text-ink-faint transition-colors hover:bg-destructive/10 hover:text-destructive"
+                className="ps-pressable flex h-6 w-6 items-center justify-center rounded-[6px] text-ink-faint opacity-0 transition-[color,background-color,opacity] duration-200 group-hover:opacity-100 hover:bg-destructive/10 hover:text-destructive focus-visible:opacity-100"
               >
                 <Trash2 className="h-3 w-3" />
               </button>
@@ -291,7 +368,7 @@ export function PhotoCard({
       </div>
     </div>
   );
-}
+});
 
 function getCardTitle(photo: Photo): string {
   if (photo.status === 'success' && photo.analysis?.title) return photo.analysis.title;

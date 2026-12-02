@@ -4,6 +4,8 @@
 
 'use client';
 
+import { RotateCcw } from 'lucide-react';
+
 import { cn, clamp } from '@/lib/utils';
 
 interface StatusBarProps {
@@ -16,6 +18,10 @@ interface StatusBarProps {
   /** 0.8.8：照片列表还没读完。这时不能说「还没有照片」——那是错话，
    *  而且会和读完之后「有照片」的状态互相打脸（用户看到的就是一闪一闪）。 */
   pending?: boolean;
+  /** 0.9.0：失败的照片 > 0 时给一个一键重试入口 */
+  onRetryFailed?: () => void;
+  /** 0.9.0：重试正在跑 / 已选无法重试时禁用 */
+  retryFailedDisabled?: boolean;
 }
 
 export function StatusBar({
@@ -26,6 +32,8 @@ export function StatusBar({
   selected,
   progressValue,
   pending = false,
+  onRetryFailed,
+  retryFailedDisabled = false,
 }: StatusBarProps) {
   const percent = Math.round(clamp(progressValue, 0, 100));
   const running = processing > 0;
@@ -41,15 +49,18 @@ export function StatusBar({
 
         <span className="h-3 w-px bg-line/80" />
 
-        <span className="inline-flex items-center gap-1">
+        <span className="inline-flex items-center gap-1" title={`已生成 ${success} 张`}>
           <i className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
           <span className="tabular-nums text-ink">{success}</span>
         </span>
-        <span className={cn('inline-flex items-center gap-1', failed > 0 && 'text-destructive')}>
+        <span
+          className={cn('inline-flex items-center gap-1', failed > 0 && 'text-destructive')}
+          title={`失败 ${failed} 张`}
+        >
           <i className={cn('h-1.5 w-1.5 rounded-full', failed > 0 ? 'bg-red-500' : 'bg-line')} />
           <span className="tabular-nums">{failed}</span>
         </span>
-        <span className="inline-flex items-center gap-1">
+        <span className="inline-flex items-center gap-1" title={`处理中 ${processing} 张`}>
           <i
             className={cn(
               'h-1.5 w-1.5 rounded-full',
@@ -64,6 +75,21 @@ export function StatusBar({
         <span className="text-ink-faint">
           已选 <b className="font-medium tabular-nums text-ink">{selected}</b>
         </span>
+
+        {/* 0.9.0：失败的照片不该只留一个红点让人自己去找 —— 一键重试 */}
+        {failed > 0 && onRetryFailed && (
+          <button
+            type="button"
+            onClick={onRetryFailed}
+            disabled={retryFailedDisabled}
+            title={`重试这 ${failed} 张失败的照片`}
+            className="ps-pressable -mr-1 inline-flex h-6 items-center gap-1 rounded-full border border-destructive/25 bg-destructive/8 px-2 text-[11px] font-medium text-destructive transition-colors hover:bg-destructive/14 disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            <RotateCcw className="h-3 w-3" />
+            重试失败
+            <span className="tabular-nums">{failed}</span>
+          </button>
+        )}
 
         {/* 0.5.0：空闲时不再挂一根 0% 的进度条，那看着像坏了 */}
         <span

@@ -90,6 +90,13 @@ export type EditorSavePhase = 'idle' | 'pending' | 'saving' | 'saved' | 'error';
 export interface EditorSaveState {
   phase: EditorSavePhase;
   savedAt: number | null;
+  /**
+   * 自动保存失败、正在退避重试。此时 phase 仍是 pending（内容还在手里，没丢），
+   * 界面可以显示「保存失败，正在重试…」而不是直接报错吓人。
+   */
+  retrying?: boolean;
+  /** 第几次重试（1 起） */
+  attempt?: number;
 }
 
 export interface EditorDraftSaverOptions<Result = void> {
@@ -120,6 +127,13 @@ export interface EditorDraftSaver<Result = void> {
 
 export const EDITOR_AUTOSAVE_DELAY_MS = 750;
 
+/**
+ * 自动保存失败后的退避节奏：750ms → 2s → 5s。
+ * IndexedDB 配额满 / 事务被中断 / 批量任务正占着库，都会让一次写入抛错；
+ * 这类失败大多是暂时的，立刻把内容丢掉（旧行为）等于用户这次编辑全白做。
+ */
+export const EDITOR_RETRY_DELAYS_MS = [750, 2000, 5000];
+
 export function createEditorDraftSaver<Result = void>(
   options: EditorDraftSaverOptions<Result>,
 ): EditorDraftSaver<Result> {
@@ -134,6 +148,10 @@ export function createEditorDraftSaver<Result = void>(
   let pendingKey: string | null = null;
   let pendingAnalysis: PhotoAnalysis | null = null;
   let inFlight: { key: string; promise: Promise<Result | undefined> } | null = null;
+  /** 写失败后等待重试的内容（不会丢，flush / 下一次 schedule 都会再试） */
+  let retryAnalysis: PhotoAnalysis | null = null;
+  let retryAttempt = 0;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
   /** 写任务结束时确认当前在写的还是不是这一份（异步期间可能已被替换） */
   const isCurrentWrite = (token: { key: string }): boolean => {
@@ -146,7 +164,22 @@ export function createEditorDraftSaver<Result = void>(
     if (!disposed) options.onStateChange?.(state);
   };
 
-  const write = (analysis: PhotoAnalysis, force: boolean): Promise<Result | undefined> => {
+  const clearRetry = (): void => {
+    if (retryTimer !== null) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+  };
+
+  /**
+   * `silentFailure`：自动保存用。失败时不要先报 error 再报「正在重试」，
+   * 由 autoWrite 统一决定界面状态；手动保存（persist）则如实抛给调用方。
+   */
+  const write = (
+    analysis: PhotoAnalysis,
+    force: boolean,
+    silentFailure = false,
+  ): Promise<Result | undefined> => {
     const key = analysisKey(analysis);
     const running: {
       key: string;
@@ -158,8 +191,8 @@ export function createEditorDraftSaver<Result = void>(
       if (running.key === key) return running.promise;
       // 正在写旧内容：等它结束再评估新内容（不丢最新一次改动）
       return running.promise.then(
-        () => write(analysis, force),
-        () => write(analysis, force),
+        () => write(analysis, force, silentFailure),
+        () => write(analysis, force, silentFailure),
       );
     }
 
@@ -173,10 +206,13 @@ export function createEditorDraftSaver<Result = void>(
         persistedKey = key;
         lastResult = result;
         savedAt = Date.now();
+        retryAttempt = 0;
+        retryAnalysis = null;
+        clearRetry();
         emit({ phase: 'saved', savedAt });
         return result;
       } catch (error) {
-        emit({ phase: 'error', savedAt });
+        if (!silentFailure) emit({ phase: 'error', savedAt });
         options.onError?.(error);
         throw error;
       } finally {
@@ -188,21 +224,65 @@ export function createEditorDraftSaver<Result = void>(
     return promise;
   };
 
+  /**
+   * 自动保存一次。失败时**把内容放回 pending** 并按 750ms→2s→5s 退避重试，
+   * 期间状态是 pending + retrying（界面显示「保存失败，正在重试」）。
+   * 三次都失败才把 phase 置 error，内容仍留在 retryAnalysis 里等下一次 flush/schedule。
+   */
+  const autoWrite = async (analysis: PhotoAnalysis): Promise<void> => {
+    pendingKey = null;
+    pendingAnalysis = null;
+    try {
+      await write(analysis, false, true);
+    } catch (error) {
+      if (disposed) return;
+      // 已经是库里的值（比如重试期间用户又改回去了）就不用再写
+      if (analysisKey(analysis) === persistedKey) {
+        retryAnalysis = null;
+        clearRetry();
+        emit({ phase: 'saved', savedAt });
+        return;
+      }
+      retryAnalysis = analysis;
+      const key = analysisKey(analysis);
+      pendingKey = key;
+      pendingAnalysis = analysis;
+
+      if (retryAttempt >= EDITOR_RETRY_DELAYS_MS.length) {
+        emit({ phase: 'error', savedAt, attempt: retryAttempt });
+        options.onError?.(error);
+        return;
+      }
+      const wait = EDITOR_RETRY_DELAYS_MS[retryAttempt];
+      retryAttempt += 1;
+      emit({ phase: 'pending', savedAt, retrying: true, attempt: retryAttempt });
+      clearRetry();
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        if (disposed) return;
+        const again = retryAnalysis;
+        if (again === null) return;
+        void autoWrite(again);
+      }, wait);
+    }
+  };
+
   const debounced: DebouncedSaver<PhotoAnalysis> = createDebouncedSaver({
     delayMs: delay,
     save: async (analysis) => {
-      pendingKey = null;
-      pendingAnalysis = null;
-      try {
-        await write(analysis, false);
-      } catch (error) {
-        // 静默保存失败不打断编辑：状态行会显示「自动保存失败」，下一次改动会重试
-        options.onError?.(error);
-      }
+      // 失败由 autoWrite 接管（放回 pending 并退避重试），这里不会再抛
+      await autoWrite(analysis);
     },
   });
 
   const flush = (): void => {
+    // 还有失败待重试的内容：flush 的意思就是「现在就再试一次」
+    if (retryAnalysis !== null) {
+      clearRetry();
+      const again = retryAnalysis;
+      void autoWrite(again);
+      return;
+    }
     debounced.flush();
   };
 
@@ -213,15 +293,24 @@ export function createEditorDraftSaver<Result = void>(
     if (inFlight !== null && inFlight.key === key) return;
     if (key === persistedKey) {
       // 改回了已落盘的值：撤掉待写任务，别把中间值写回去
-      if (pendingKey !== null) {
+      if (pendingKey !== null || retryAnalysis !== null) {
         debounced.cancel();
+        clearRetry();
         pendingKey = null;
         pendingAnalysis = null;
+        retryAnalysis = null;
         emit({ phase: savedAt ? 'saved' : 'idle', savedAt });
       }
       return;
     }
-    if (key === pendingKey) return;
+    if (key === pendingKey && retryAnalysis === null) return;
+
+    // 新内容进来：作废上一轮失败重试的内容与退避计数
+    if (retryAnalysis !== null) {
+      clearRetry();
+      retryAnalysis = null;
+      retryAttempt = 0;
+    }
 
     pendingKey = key;
     pendingAnalysis = analysis;
@@ -233,18 +322,23 @@ export function createEditorDraftSaver<Result = void>(
     analysis: PhotoAnalysis,
     persistOptions?: { force?: boolean },
   ): Promise<Result | undefined> => {
-    // 手动写入优先：丢掉排队中的自动保存，免得它稍后用旧内容回写
-    if (pendingKey !== null) {
-      debounced.cancel();
-      pendingKey = null;
-      pendingAnalysis = null;
-    }
+    // 手动写入优先：丢掉排队中的自动保存与重试，免得它稍后用旧内容回写
+    debounced.cancel();
+    clearRetry();
+    pendingKey = null;
+    pendingAnalysis = null;
+    retryAnalysis = null;
     return write(analysis, persistOptions?.force === true);
   };
 
   const dispose = (): void => {
     // 先 flush 再置 disposed：flush 之后才开始的那次写入不会再回调状态
+    clearRetry();
+    const retry = retryAnalysis;
+    retryAnalysis = null;
     debounced.flush();
+    // 关面板时手里还有一份没写进去的失败内容：再搏一次，成败都不再动 UI
+    if (retry !== null) void write(retry, true, true).catch(() => undefined);
     disposed = true;
     pendingKey = null;
     pendingAnalysis = null;
@@ -254,7 +348,7 @@ export function createEditorDraftSaver<Result = void>(
     schedule,
     persist,
     flush,
-    hasPending: () => pendingAnalysis !== null,
+    hasPending: () => pendingAnalysis !== null || retryAnalysis !== null,
     dispose,
     getState: () => state,
   };

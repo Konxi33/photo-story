@@ -6,14 +6,13 @@ import { Packer } from 'docx';
 import {
   COVER_IMAGE_EDGE,
   DOC_IMAGE_EDGES,
-  EXPORT_FILENAME_PREFIX,
   HARD_SIZE_LIMIT_MB,
   MB,
   OVERVIEW_THUMB_EDGE,
 } from '@/config/app';
 import { readBook } from '@/lib/book/store';
 import { AssetRepository } from '@/lib/db';
-import { formatBytes, formatDateTime } from '@/lib/utils';
+import { formatBytes } from '@/lib/utils';
 import type {
   ExportProgress,
   ExportResult,
@@ -36,6 +35,7 @@ import { exportContentCm, exportContentHeightCm } from './metrics';
 import { planOverviewGrid } from './overview';
 import { applyFrame } from './frame';
 import { clearImageCache, encodeImageForDocx, type EncodedImage } from './image-encode';
+import { renderFileName } from './file-name';
 import { saveDocument } from './output';
 
 export interface ExportToDocxParams {
@@ -256,7 +256,14 @@ export async function exportToDocx(
         };
       }
 
-      const fileName = EXPORT_FILENAME_PREFIX + '_' + formatDateTime(exportDate) + '.docx';
+      // 0.9.0：文件名走统一模板（项目名里的 / \ : * 等会被清洗，否则 Windows 保存框直接失败）
+      const fileName = renderFileName({
+        template: settings.fileNameTemplate,
+        projectName: project.name,
+        date: exportDate,
+        format: 'docx',
+        photoCount: photos.length,
+      });
       const saved = await saveDocument(blob, fileName, outputDir);
 
       onProgress?.({
@@ -274,6 +281,7 @@ export async function exportToDocx(
         durationMs: Date.now() - startedAt,
         downgraded,
         filePath: saved.filePath,
+        failedReason: saved.failedReason,
         report: buildDocxReport({
           fileName,
           photoCount: photos.length,

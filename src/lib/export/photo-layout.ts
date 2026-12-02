@@ -490,6 +490,28 @@ function arrange(input: PhotoFlowInput, pass: Pass): Layout {
   const rowGap = (a: RowPlan, b: RowPlan): number =>
     a.hasImage || b.hasImage ? FLOW_GAP_NEAR_IMAGE_CM : FLOW_GAP_CM;
 
+  // 0.9.0：横排文字（标题 / 图注 / 类别）的左边线必须与照片左边线严格对齐。
+  //
+  // 画布里标题常被「序号」挤到第二列起（realActual 的 title 在 col 1），算出来比照片
+  // 右缩 13mm —— 用户一眼看到的就是「标题没跟图片对齐」。序号块本身已经不再印（0.8.4），
+  // 那条缩进因此毫无意义。这里把这几条块的左边界拉回照片左边界，右边界同时拉到版心右侧；
+  // 宽度变大后按新宽度重新量一次高度（只会更矮，绝不会把字裁掉）。
+  const ALIGN_WITH_IMAGE = new Set<PhotoBlockId>(['title', 'caption', 'category']);
+  const imgUnit = rows.flatMap((r) => r.units).find((u) => u.id === 'image');
+  if (imgUnit) {
+    const alignLeft = imgUnit.leftCm;
+    const alignWidth = Math.max(MIN_UNIT_CM, contentCm - alignLeft);
+    for (const row of rows) {
+      if (row.units.length !== 1) continue;
+      const unit = row.units[0]!;
+      if (!ALIGN_WITH_IMAGE.has(unit.id)) continue;
+      if (unit.leftCm <= alignLeft + 0.01) continue;
+      const aligned = textUnit(unit.id, alignLeft, alignWidth);
+      row.units[0] = aligned;
+      row.heightCm = Math.max(aligned.heightCm, 0.1);
+    }
+  }
+
   const naturalBottom = (): number => {
     let h = 0;
     rows.forEach((row, i) => {

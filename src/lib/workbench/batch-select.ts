@@ -185,3 +185,20 @@ export function describeRegenerateConfirm(plan: RegeneratePlan): RegenerateConfi
     confirmLabel,
   };
 }
+
+/**
+ * 0.9.0：重试失败项——状态栏那颗「失败 N」旁边的一键修复。
+ * 只挑 status === 'failed'，成功与待处理一概不碰（用户点它是为了把红的变绿，不是重做全部）。
+ * 失败的照片往往还留着上一次的标题/正文，所以 generatedCount 会 >0，
+ * 这里沿用 planRegenerate 的口径，确认框照旧会说清楚会覆盖几张。
+ */
+export function planRetryFailed(photos: Photo[]): RegeneratePlan {
+  const ids = photos.filter((photo) => photo.status === 'failed').map((photo) => photo.id);
+  return planRegenerate(photos, ids);
+}
+
+/** 0.9.0：失败项在界面上的一句话，statusbar 与 toast 共用 */
+export function describeRetryFailed(count: number): string {
+  if (count <= 0) return '没有失败的照片';
+  return count === 1 ? '重试这 1 张失败的照片' : `重试这 ${count} 张失败的照片`;
+}

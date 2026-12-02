@@ -2,6 +2,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import {
   DndContext,
   PointerSensor,
@@ -28,7 +29,7 @@ import {
   Plus,
   Presentation,
   Printer,
-  Sparkles,
+
 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -86,13 +87,39 @@ import { planLayoutPage, type PageLayout } from '@/lib/export/layout';
 import Link from 'next/link';
 import { ROUTES } from '@/config/app';
 import { FRAME_PRESETS } from '@/lib/export/frame';
-import { listPresets, removePreset, savePreset, type ExportPreset } from '@/lib/export/presets';
+import {
+  applyPreset,
+  listPresets,
+  removePreset,
+  renamePreset,
+  savePreset,
+  togglePinPreset,
+  type ExportPreset,
+} from '@/lib/export/presets';
 import {
   readExportDir,
   readRevealAfterExport,
   revealFile,
   writeExportDir,
 } from '@/lib/export/output';
+// 0.9.0：导出体验四件事 —— 方案、预检、历史、文件名模板
+import { ExportPresetBar } from '@/components/workbench/ExportPresetBar';
+import { ExportPreflight } from '@/components/workbench/ExportPreflight';
+import { ExportHistoryList } from '@/components/workbench/ExportHistoryList';
+import {
+  DEFAULT_FILE_NAME_TEMPLATE,
+  FILE_NAME_TOKENS,
+  FORMAT_LABEL,
+  renderFileName,
+} from '@/lib/export/file-name';
+import {
+  appendHistory,
+  clearHistory,
+  readHistory,
+  type ExportHistoryEntry,
+} from '@/lib/export/history';
+import { blockHint, runPreflight, type PreflightItem } from '@/lib/export/preflight';
+import { FORMAT_TEXT, exportQueue, readLastChoice, writeLastChoice } from '@/lib/export/last-used';
 import { cn, formatBytes } from '@/lib/utils';
 import type {
   AppSettings,
@@ -116,6 +143,28 @@ const FORMATS: { id: Format; label: string; desc: string; icon: typeof FileText 
   { id: 'pdf', label: 'PDF', desc: '.pdf 适合打印', icon: Printer },
 ];
 
+/** 0.9.0：一次导出里某个格式的结果（多格式串行导出时逐条显示） */
+interface RunResult {
+  format: Format;
+  ok: boolean;
+  fileName: string;
+  /** 固定目录写入成功后的真实路径 */
+  filePath?: string;
+  /** 指定目录写不进去、回退成下载时的原因 */
+  failedReason?: string;
+  /** 回退成下载时文件真正落在的地方（下载目录 + 文件名） */
+  downloadPath?: string;
+  pages?: number;
+  bytes?: number;
+  error?: string;
+  /** 用户在保存框里点了取消 —— 不算失败，也不再继续下一个格式 */
+  canceled?: boolean;
+  /** 浏览器里没有桌面 PDF 能力时退回打印窗口 */
+  fallback?: boolean;
+  /** 这一项的体检单（只有 PDF 会在全部导完后弹） */
+  report?: ExportAuditReport;
+}
+
 interface ExportDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -131,6 +180,7 @@ export function ExportDialog({
   photos,
   selectedPhotos,
 }: ExportDialogProps) {
+  const router = useRouter();
   const [format, setFormat] = useState<Format>('docx');
 
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -192,6 +242,22 @@ export function ExportDialog({
   // 0.5.6：导出预设——把一整套排版选项存成「方案」，换项目也能一键套用
   const [presets, setPresets] = useState<ExportPreset[]>([]);
   const [presetId, setPresetId] = useState('');
+
+  // 0.9.0：同时导出（格式仍可单选，勾上就串行多导几个）
+  const [also, setAlso] = useState<Format[]>([]);
+  /** 0.9.0：文件名模板 —— 实时预览最终文件名 */
+  const [fileNameTemplate, setFileNameTemplate] = useState(DEFAULT_FILE_NAME_TEMPLATE);
+  /** 0.9.0：这一次导出里每个格式的结果，失败时留在面板上可重试 */
+  const [results, setResults] = useState<RunResult[]>([]);
+  const [history, setHistory] = useState<ExportHistoryEntry[]>([]);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [preflightOpen, setPreflightOpen] = useState(false);
+  /** 用户点过「忽略」的预检项（只对本次面板有效） */
+  const [ignoredChecks, setIgnoredChecks] = useState<string[]>([]);
+  /** 正在导出第几个（多格式串行时用来写「第 2/3 个」） */
+  const [runStep, setRunStep] = useState<{ index: number; total: number; format: Format } | null>(null);
+  /** 上次往当前导出目录写失败的原因（没有就说明没失败过） */
+  const [dirIssue, setDirIssue] = useState<string | null>(null);
 
   const [exporting, setExporting] = useState(false);
   const [progress, setProgress] = useState<ExportProgress | null>(null);
@@ -312,52 +378,82 @@ export function ExportDialog({
     applySettings(project.exportSettings);
     setProgress(null);
     setDetail(null);
-    // 记住上次选的格式：常印稿子的人每次都要重新点一下 PDF 很烦
+    setResults([]);
+    setRunStep(null);
+    setIgnoredChecks([]);
+    setPreflightOpen(false);
+    // 0.9.0：记住上次的选择（格式、同时导出组合、方案、文件名模板），
+    // 以前换个面板就全回默认，常导同一种格式的人每次都要重选一遍。
+    const last = readLastChoice();
+    setFormat(last.format);
+    setAlso(last.also);
+    setFileNameTemplate(last.fileNameTemplate || DEFAULT_FILE_NAME_TEMPLATE);
     try {
-      const saved = window.localStorage.getItem('ps:export-format');
-      if (saved === 'docx' || saved === 'pdf' || saved === 'pptx') setFormat(saved);
+      window.localStorage.setItem('ps:export-format', last.format);
     } catch {
-      /* 隐私模式下 localStorage 可能不可用，忽略 */
+      /* 忽略：存不下不影响这次导出 */
     }
   }, [open, project.exportSettings]);
 
   useEffect(() => {
     if (!open) return;
-    setPresetId('');
-    void (async () => setPresets(await listPresets()))();
+    void (async () => {
+      setPresets(await listPresets());
+      setPresetId(readLastChoice().presetId ?? '');
+      setHistory(await readHistory());
+      setHistoryOpen(false);
+    })();
   }, [open]);
 
   /** 预设的默认名字：一眼能认出这套方案是什么 */
-  const suggestPresetName = (): string => {
-    const paper = paperSize.toUpperCase();
-    const cols = bodyColumns === '2' ? '双栏' : '单栏';
-    const cap = captionUnderImage ? '带图注' : '无图注';
-    return `${paper} ${cols} · ${cap}`;
-  };
-
-  const handleSavePreset = async (): Promise<void> => {
+  const handleSavePreset = async (name: string): Promise<void> => {
     try {
-      const next = await savePreset(suggestPresetName(), buildSettings());
+      const next = await savePreset(name, buildSettings());
       setPresets(next);
-      setPresetId(next[0]?.id ?? '');
-      toast.success('已存为预设', { description: next[0]?.name });
+      const saved = next.find((row) => row.name === name.trim().slice(0, 24));
+      if (saved) {
+        setPresetId(saved.id);
+        writeLastChoice({ presetId: saved.id });
+      }
+      toast.success('已存为方案', { description: saved?.name ?? name });
     } catch (error) {
-      toast.error('保存预设失败', { description: (error as Error).message });
+      toast.error('保存方案失败', { description: (error as Error).message });
     }
   };
 
+  /** 套用方案：只换排版，不动封面照片、卷首语、排版台位置和「导出哪些照片」 */
   const handlePickPreset = (id: string): void => {
     setPresetId(id);
+    writeLastChoice({ presetId: id });
     const preset = presets.find((row) => row.id === id);
-    if (preset) applySettings(preset.settings);
+    if (!preset) return;
+    applySettings(applyPreset(buildSettings(), preset));
+    toast.info(`已套用「${preset.name}」`, {
+      description: preset.builtin ? '内置方案只改排版，不会动项目自己的内容。' : undefined,
+    });
   };
 
-  const handleRemovePreset = async (): Promise<void> => {
-    if (!presetId) return;
-    const next = await removePreset(presetId);
+  const handleRenamePreset = async (id: string, name: string): Promise<boolean> => {
+    const next = await renamePreset(id, name);
+    if (!next) {
+      toast.error('这个方案名已经有了');
+      return false;
+    }
     setPresets(next);
-    setPresetId('');
-    toast.success('预设已删除');
+    toast.success('方案已改名', { description: name });
+    return true;
+  };
+
+  const handleTogglePinPreset = async (id: string): Promise<void> => {
+    setPresets(await togglePinPreset(id));
+  };
+
+  const handleRemovePreset = async (id: string): Promise<void> => {
+    const next = await removePreset(id);
+    setPresets(next);
+    if (presetId === id) setPresetId('');
+    writeLastChoice({ presetId: undefined });
+    toast.success('方案已删除');
   };
 
   const disabled = selectedPhotos.length === 0 || exporting;
@@ -407,6 +503,8 @@ export function ExportDialog({
         // 0.8.7：PPT 版式随导出设置落库，下次打开对话框还是上次选的那一种
         pptLayout,
         pptAspect,
+        // 0.9.0：文件名模板跟着设置走，方案也能各带一套命名习惯
+        fileNameTemplate: fileNameTemplate.trim() || DEFAULT_FILE_NAME_TEMPLATE,
       },
       blocks,
     );
@@ -477,28 +575,314 @@ export function ExportDialog({
     const result = await api.chooseDirectory(outputDir);
     if (!result?.ok || !result.path) return;
     setOutputDir(result.path);
+    // 换了文件夹，「上次写不进去」这条就过期了
+    setDirIssue(null);
     await writeExportDir(result.path).catch(() => undefined);
     toast.success('导出位置已固定', { description: result.path });
   };
 
   const clearOutputDir = async (): Promise<void> => {
     setOutputDir('');
+    setDirIssue(null);
     await writeExportDir('').catch(() => undefined);
     toast.success('已改为每次导出时询问位置');
   };
 
-  const handleExport = async (): Promise<void> => {
-    if (disabled) return;
+  /** 0.9.0：这次要导哪些格式 —— 主格式在第一位，勾了「同时导出」就接着串行 */
+  const queue = useMemo<Format[]>(() => exportQueue({ format, also }), [format, also]);
+
+  /** 勾掉/取消「同时导出」里的某个格式；主格式不能重复出现在这一排里 */
+  const toggleAlso = (target: Format): void => {
+    setAlso((prev) =>
+      prev.includes(target) ? prev.filter((item) => item !== target) : [...prev, target],
+    );
+  };
+
+  /** 0.9.0：最终文件名实时预览（非法字符在这里就已经被替换掉了） */
+  const fileNamePreview = useMemo(
+    () =>
+      renderFileName({
+        template: fileNameTemplate,
+        projectName: project.name,
+        format,
+        photoCount: selectedPhotos.length,
+      }),
+    [fileNameTemplate, project.name, format, selectedPhotos.length],
+  );
+
+  /** 0.9.0：导出前预检 —— 只提醒，不阻断 */
+  const preflightItems = useMemo(
+    () =>
+      runPreflight({
+        photos: selectedPhotos,
+        coverPhotoId: project.coverPhotoId ?? null,
+        hasCoverPage: includeCover,
+        chapterCount,
+        outputDir,
+        // 上一次往这个目录写失败过，就当它写不进去 —— 桌面版没有「试写一下」这种接口，
+        // 与其假装能写、导到一半才失败，不如把上次的真实原因摆出来
+        dirError: dirIssue,
+        ignored: ignoredChecks,
+      }),
+    [
+      selectedPhotos,
+      project.coverPhotoId,
+      includeCover,
+      chapterCount,
+      outputDir,
+      dirIssue,
+      ignoredChecks,
+    ],
+  );
+
+  /** 有 bad 级问题时，导出按钮旁边那半句提醒 —— 只提醒，不阻断 */
+  const preflightHint = useMemo(() => blockHint(preflightItems), [preflightItems]);
+
+  const handleFixPreflight = async (item: PreflightItem): Promise<void> => {
+    // 「导出目录写不进去」不用跳页，在这儿换个位置就行
+    if (item.fix === 'dir') {
+      await pickOutputDir();
+      return;
+    }
+    onOpenChange(false);
+    router.push(item.fix === 'chapter' ? ROUTES.book : ROUTES.project(project.id));
+    toast.info(item.fix === 'chapter' ? '去「编排」分章' : '回项目里处理', { description: item.hint });
+  };
+
+  const handleIgnorePreflight = (item: PreflightItem): void => {
+    setIgnoredChecks((prev) => (prev.includes(item.id) ? prev : [...prev, item.id]));
+  };
+
+  /** 回退成浏览器下载时，文件其实落在「下载」文件夹 —— 记下真实位置 */
+  const downloadsFile = async (fileName: string): Promise<string | undefined> => {
+    const api = typeof window !== 'undefined' ? window.photoStory : undefined;
+    if (!api?.getPaths) return undefined;
+    try {
+      const paths = await api.getPaths();
+      const dir = paths?.downloads;
+      if (!dir || !fileName) return undefined;
+      const sep = dir.includes('\\') ? '\\' : '/';
+      return dir.replace(/[\\/]+$/, '') + sep + fileName;
+    } catch {
+      return undefined;
+    }
+  };
+
+  /** 跑完一个格式，把「成功/失败/回退下载」都收成一条结果 */
+  const runOneFormat = async (
+    target: Format,
+    settings: ExportSettings,
+    prefix: string,
+  ): Promise<RunResult> => {
+    const tag = FORMAT_TEXT[target];
+    try {
+      if (target === 'docx') {
+        const result = await exportToDocx({
+          project,
+          photos: selectedPhotos,
+          settings,
+          outputDir,
+          onProgress: (p) =>
+            setProgress({ ...p, message: prefix + (p.message ?? `${tag} 导出中…`) }),
+        });
+        if (!result.ok) {
+          return {
+            format: target,
+            ok: false,
+            fileName: result.fileName ?? '',
+            error: result.error?.message ?? '未知错误',
+          };
+        }
+        const downloadPath = result.failedReason
+          ? await downloadsFile(result.fileName ?? '')
+          : undefined;
+        return {
+          format: target,
+          ok: true,
+          fileName: result.fileName ?? '',
+          filePath: result.filePath,
+          failedReason: result.failedReason,
+          downloadPath,
+          bytes: result.bytes,
+          pages: result.report?.pageCount,
+          report: result.report,
+        };
+      }
+
+      if (target === 'pptx') {
+        const result = await exportToPptx({
+          project,
+          photos: selectedPhotos,
+          settings,
+          imageEdge: imageQuality === 'ultra' ? 2200 : imageQuality === 'high' ? 1600 : 1100,
+          outputDir,
+          onProgress: (done, total) =>
+            setProgress({
+              stage: 'rendering',
+              current: done,
+              total,
+              message: prefix + `正在生成第 ${done}/${total} 页…`,
+            }),
+        });
+        const downloadPath = result.failedReason
+          ? await downloadsFile(result.fileName)
+          : undefined;
+        return {
+          format: target,
+          ok: true,
+          fileName: result.fileName,
+          filePath: result.filePath,
+          failedReason: result.failedReason,
+          downloadPath,
+          bytes: result.bytes,
+          pages: result.report?.pageCount,
+          report: result.report,
+        };
+      }
+
+      const result = await exportToPdf({
+        project,
+        photos: selectedPhotos,
+        settings,
+        chapters,
+        outputDir,
+        onProgress: (done, total) =>
+          setProgress({
+            stage: 'encoding',
+            current: done,
+            total,
+            message: prefix + `正在准备第 ${done}/${total} 张…`,
+          }),
+      });
+      if (!result.ok) {
+        return {
+          format: target,
+          ok: false,
+          canceled: result.canceled,
+          fileName: result.report?.fileName ?? '',
+          error: result.error ?? (result.canceled ? '已取消保存' : '未知错误'),
+        };
+      }
+      return {
+        format: target,
+        ok: true,
+        fileName: result.report?.fileName ?? renderFileName({
+          template: settings.fileNameTemplate,
+          projectName: project.name,
+          format: 'pdf',
+          photoCount: selectedPhotos.length,
+        }),
+        filePath: result.filePath,
+        failedReason: result.failedReason,
+        pages: result.report?.pageCount,
+        report: result.report,
+        fallback: result.fallback,
+      };
+    } catch (error) {
+      return {
+        format: target,
+        ok: false,
+        fileName: '',
+        error: (error as Error).message || '未知错误',
+      };
+    }
+  };
+
+  /** 串行跑一串格式：逐项出结果，任何一项失败都留在面板上可以单独重试 */
+  const runQueue = async (
+    targets: Format[],
+    settings: ExportSettings,
+    auditOn: boolean,
+    reset: boolean,
+  ): Promise<void> => {
+    if (targets.length === 0) return;
     setExporting(true);
     setProgress(null);
     setDetail(null);
+    if (reset) setResults([]);
 
+    const collected: RunResult[] = [];
+    for (let index = 0; index < targets.length; index += 1) {
+      const target = targets[index];
+      const prefix =
+        targets.length > 1
+          ? `第 ${index + 1}/${targets.length} 个 · ${FORMAT_TEXT[target]} 导出中 · `
+          : '';
+      setRunStep({ index, total: targets.length, format: target });
+      const row = await runOneFormat(target, settings, prefix);
+      collected.push(row);
+      // 写不进选定目录是「位置的问题」，不是「这一次的问题」：记下来，预检会挂着这条，
+      // 用户换好文件夹（或取消固定目录）之前不必再用一次失败的导出去发现它
+      if (outputDir && row.failedReason) setDirIssue(row.failedReason);
+      if (outputDir && row.ok && !row.failedReason) setDirIssue(null);
+      setResults((prev) => [...prev.filter((item) => item.format !== target), row]);
+      if (row.canceled) break;
+      // 每个格式单独记一条历史；失败也记，下次知道哪次没成
+      const entry = await appendHistory({
+        projectId: project.id,
+        projectName: project.name,
+        format: target,
+        fileName: row.fileName || renderFileName({ template: settings.fileNameTemplate, projectName: project.name, format: target, photoCount: selectedPhotos.length }),
+        filePath: row.filePath ?? row.downloadPath,
+        pages: row.pages,
+        photoCount: selectedPhotos.length,
+        ok: row.ok,
+        error: row.error,
+        settings,
+      });
+      setHistory(entry);
+      if (row.ok && revealAfter && row.filePath) void revealFile(row.filePath);
+    }
+    setRunStep(null);
+
+    const failed = collected.filter((row) => !row.ok && !row.canceled);
+    const succeeded = collected.filter((row) => row.ok);
+
+    if (failed.length > 0) {
+      // 不静默关掉：成功的留着，失败的写真原因，可以单独重试
+      toast.error(
+        failed.length === 1 ? `${FORMAT_TEXT[failed[0].format]} 导出失败` : `有 ${failed.length} 个格式没导成`,
+        { description: failed[0].error ?? '未知错误' },
+      );
+    } else if (succeeded.length > 0) {
+      toast.success(
+        succeeded.length === 1
+          ? `已导出 ${FORMAT_TEXT[succeeded[0].format]}`
+          : `已导出 ${succeeded.length} 个格式`,
+        {
+          description: succeeded
+            .map((row) => row.filePath ?? row.downloadPath ?? row.fileName)
+            .join('\n'),
+        },
+      );
+    }
+
+    setExporting(false);
+    clearImageCache();
+
+    if (failed.length > 0) return;
+    if (collected.length === 0 || collected.every((row) => row.canceled)) return;
+
+    // 全部成功才关面板；体检只对 PDF 弹一次（三种格式都弹会连着抢焦点）
+    onOpenChange(false);
+    const pdf = succeeded.find((row) => row.format === 'pdf');
+    if (auditOn && pdf?.report) {
+      setAuditReport(pdf.report);
+      setAuditFileName(pdf.fileName || pdf.report.fileName);
+      setAuditFilePath(pdf.filePath);
+      setAuditOpen(true);
+    }
+  };
+
+  const handleExport = async (): Promise<void> => {
+    if (disabled) return;
     const settings = buildSettings();
     try {
       window.localStorage.setItem('ps:export-format', format);
     } catch {
       /* 忽略：存不下不影响这次导出 */
     }
+    writeLastChoice({ format, also, fileNameTemplate, presetId: presetId || undefined });
     // 保存到项目时永远保留排版台画布（哪怕这次临时关掉了），
     // 否则「关掉开关导一次」会把在排版台摆好的位置永久清掉。
     await ProjectRepository.update(project.id, {
@@ -511,103 +895,57 @@ export function ExportDialog({
     );
     const auditOn = appSettings?.exportAudit !== false;
     setAuditEnabled(auditOn);
-    /** 成功导出后要交给体检报告的东西 */
-    let auditPayload: { report?: ExportAuditReport; fileName?: string; filePath?: string } | null =
-      null;
+    await runQueue(queue, settings, auditOn, true);
+  };
 
-    try {
-      if (format === 'docx') {
-        const result = await exportToDocx({
-          project,
-          photos: selectedPhotos,
-          settings,
-          onProgress: setProgress,
-          outputDir,
-        });
-        if (!result.ok) {
-          toast.error('导出失败', { description: result.error?.message ?? '未知错误' });
-          return;
-        }
-        if (result.filePath) setDetail(result.filePath);
-        auditPayload = {
-          report: result.report,
-          fileName: result.fileName,
-          filePath: result.filePath,
-        };
-        toast.success('已导出 ' + formatBytes(result.bytes ?? 0), {
-          description: result.downgraded
-            ? '为控制体积已自动降低画质'
-            : (result.filePath ?? result.fileName ?? ''),
-        });
-        if (revealAfter && result.filePath) void revealFile(result.filePath);
-      } else if (format === 'pptx') {
-        const result = await exportToPptx({
-          project,
-          photos: selectedPhotos,
-          settings,
-          imageEdge: imageQuality === 'ultra' ? 2200 : imageQuality === 'high' ? 1600 : 1100,
-          outputDir,
-          onProgress: (done, total) =>
-            setProgress({
-              stage: 'rendering',
-              current: done,
-              total,
-              message: '正在生成第 ' + done + '/' + total + ' 页…',
-            }),
-        });
-        toast.success('已导出 PPT', { description: result.filePath ?? formatBytes(result.bytes) });
-        auditPayload = {
-          report: result.report,
-          fileName: result.fileName,
-          filePath: result.filePath,
-        };
-        if (revealAfter && result.filePath) void revealFile(result.filePath);
-      } else {
-        const result = await exportToPdf({
-          project,
-          photos: selectedPhotos,
-          settings,
-          chapters,
-          outputDir,
-          onProgress: (done, total) =>
-            setProgress({
-              stage: 'encoding',
-              current: done,
-              total,
-              message: '正在准备第 ' + done + '/' + total + ' 张…',
-            }),
-        });
-        if (!result.ok) {
-          if (result.canceled) return;
-          toast.error('导出 PDF 失败', { description: result.error ?? '未知错误' });
-          return;
-        }
-        setDetail(result.filePath ?? '已生成 PDF');
-        auditPayload = {
-          report: result.report,
-          fileName: result.report?.fileName,
-          filePath: result.filePath,
-        };
-        toast.success(result.fallback ? '已打开打印窗口' : 'PDF 已保存', {
-          description: result.fallback ? '在打印对话框里选择「另存为 PDF」' : result.filePath,
-        });
-        if (revealAfter && result.filePath) void revealFile(result.filePath);
-      }
+  /** 单个格式失败后的「重试这一项」 */
+  const handleRetryFormat = async (target: Format): Promise<void> => {
+    if (exporting) return;
+    await runQueue([target], buildSettings(), auditEnabled, false);
+  };
 
-      // 先关导出面板，再弹体检单：两张弹窗叠在一起会互相抢焦点。
-      onOpenChange(false);
-      if (auditOn && auditPayload?.report) {
-        setAuditReport(auditPayload.report);
-        setAuditFileName(auditPayload.fileName ?? auditPayload.report.fileName);
-        setAuditFilePath(auditPayload.filePath);
-        setAuditOpen(true);
-      }
-    } catch (error) {
-      toast.error('导出失败', { description: (error as Error).message });
-    } finally {
-      setExporting(false);
-      clearImageCache();
+  /**
+   * 用同一套设置再导一次：直接把历史里存的那份设置交给导出器，
+   * 不经过表单（表单里的开关可能已经被改过，那就不叫「同一套」了）。
+   */
+  const handleReuseHistory = (entry: ExportHistoryEntry): void => {
+    if (!entry.settings || exporting) return;
+    setFormat(entry.format);
+    setAlso([]);
+    applySettings(entry.settings);
+    setHistoryOpen(false);
+    void runQueue([entry.format], entry.settings, auditEnabled, false);
+  };
+
+  const handleOpenHistoryFile = async (entry: ExportHistoryEntry): Promise<void> => {
+    const api = typeof window !== 'undefined' ? window.photoStory : undefined;
+    const target = entry.filePath;
+    if (!target || !api?.openPath) {
+      toast.error('这个文件不在本机，或只能在桌面版里打开');
+      return;
     }
+    const result = await api.openPath(target);
+    if (!result?.ok) toast.error('打不开这个文件', { description: result?.message });
+  };
+
+  const handleRevealHistory = (entry: ExportHistoryEntry): void => {
+    void revealFile(entry.filePath);
+  };
+
+  const handleCopyHistoryPath = async (entry: ExportHistoryEntry): Promise<void> => {
+    const text = entry.filePath ?? entry.fileName;
+    try {
+      await navigator.clipboard.writeText(text);
+      toast.success('路径已复制', { description: text });
+    } catch {
+      toast.error('复制失败，可以手动选中路径复制');
+    }
+  };
+
+  const handleClearHistory = async (): Promise<void> => {
+    const next = await clearHistory();
+    setHistory(next);
+    setHistoryOpen(false);
   };
 
   const isWordLike = format !== 'pptx';
@@ -709,12 +1047,26 @@ export function ExportDialog({
           <DialogDescription>选择格式与排版，导出后自动下载或保存到本机</DialogDescription>
         </DialogHeader>
 
+        {/* 一段「导出什么」：主格式单选（保持原来的行为），下面一排是「顺带也导出来」 */}
+        <div className="flex items-baseline justify-between gap-3">
+          <p className="ps-eyebrow">导出什么</p>
+          <p className="text-[11.5px] text-ink-faint">
+            将导出 {selectedPhotos.length} 张
+          </p>
+        </div>
+
         {/* 格式：同一套分段控件，选中即切换下方选项，带药丸滑动 */}
         <Segmented
           block
           ariaLabel="导出格式"
           value={format}
-          onChange={(next) => setFormat(next as Format)}
+          onChange={(next) => {
+            const picked = next as Format;
+            setFormat(picked);
+            // 主格式换成了原来勾在「同时导出」里的那个，就从那一排里摘掉，
+            // 不然界面上看不见它、却仍然会连着导两次
+            setAlso((prev) => prev.filter((item) => item !== picked));
+          }}
           options={FORMATS.map((f) => {
             const Icon = f.icon;
             return {
@@ -730,96 +1082,57 @@ export function ExportDialog({
           })}
         />
 
-        <p className="-mt-1 text-[12px] text-ink-faint">
-          {FORMATS.find((f) => f.id === format)?.desc}
-        </p>
+        <div className="-mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+          <p className="text-[12px] text-ink-faint">
+            {FORMATS.find((f) => f.id === format)?.desc}
+          </p>
+          <span className="h-3 w-px bg-line/70" aria-hidden />
+          <span className="text-[12px] text-ink-soft">同时导出</span>
+          {FORMATS.filter((f) => f.id !== format).map((f) => {
+            const on = also.includes(f.id);
+            return (
+              <button
+                key={f.id}
+                type="button"
+                aria-pressed={on}
+                disabled={exporting}
+                onClick={() => toggleAlso(f.id)}
+                className={cn(
+                  'rounded-full border px-2 py-[1px] text-[11.5px] transition-colors duration-150 disabled:opacity-50',
+                  on
+                    ? 'border-ink/40 bg-ink/10 font-medium text-ink'
+                    : 'border-line text-ink-soft hover:border-ink/30 hover:text-ink',
+                )}
+              >
+                {on ? '✓ ' : '+ '}
+                {f.label}
+              </button>
+            );
+          })}
+          {also.length > 0 && (
+            <span className="text-[11.5px] text-ink-faint">
+              依次导出 {queue.length} 个，做完一起看结果
+            </span>
+          )}
+        </div>
 
         {/* 0.8.8：一列改两列 —— 左边是「印什么、怎么排」，右边是「存哪、怎么装、印前提醒」 */}
         <div className="grid min-h-0 flex-1 content-start gap-x-6 gap-y-3 overflow-y-auto overscroll-contain pr-1 lg:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]">
           <div className="grid content-start gap-2.5">
-        {isWordLike && (
-          <div className="flex items-center gap-2 rounded-xl border border-line/60 bg-surface-2/50 px-3 py-2">
-            <Sparkles className="h-4 w-4 shrink-0 text-ink-faint" />
-            <Select value={presetId} onValueChange={handlePickPreset}>
-              <SelectTrigger className="h-8 min-w-0 flex-1 border-0 bg-transparent px-1 text-[13px] shadow-none">
-                <SelectValue placeholder={presets.length > 0 ? '套用已保存的方案' : '还没有保存的方案'} />
-              </SelectTrigger>
-              <SelectContent>
-                {presets.map((preset) => (
-                  <SelectItem key={preset.id} value={preset.id}>
-                    {preset.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              className="h-8 shrink-0 px-2 text-[13px]"
-              onClick={() => void handleSavePreset()}
-            >
-              存为方案
-            </Button>
-            {presetId && (
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                className="h-8 shrink-0 px-2 text-[13px] text-ink-faint"
-                onClick={() => void handleRemovePreset()}
-              >
-                删除
-              </Button>
-            )}
-          </div>
-        )}
+        {/* 二段「怎么排」：方案在最上面 —— 先决定这本册子照哪套规矩排，再逐项微调 */}
+        <p className="ps-eyebrow -mb-0.5">怎么排</p>
+        <ExportPresetBar
+          presets={presets}
+          presetId={presetId}
+          onPick={handlePickPreset}
+          onSave={handleSavePreset}
+          onRename={handleRenamePreset}
+          onRemove={handleRemovePreset}
+          onTogglePin={handleTogglePinPreset}
+          disabled={exporting}
+        />
 
-        {/* 0.5.4：输出位置 —— 设一次就不再每次问 */}
-        <div className="flex items-center gap-3 rounded-xl border border-line/60 bg-surface-2/50 px-3 py-2.5">
-          <FolderOpen className="h-4 w-4 shrink-0 text-ink-faint" />
-          <div className="min-w-0 flex-1">
-            <p className="text-[13px] font-medium">
-              {outputDir ? '保存到固定文件夹' : '每次导出时询问位置'}
-            </p>
-            <p
-              className="truncate text-[12px] text-ink-faint"
-              title={outputDir || undefined}
-            >
-              {outputDir || '在设置里可以固定一个导出位置，之后一键导出'}
-            </p>
-          </div>
-          <div className="flex shrink-0 items-center gap-1.5">
-            {outputDir ? (
-              <Button
-                size="sm"
-                variant="ghost"
-                className="h-7 px-2 text-[13px]"
-                onClick={() => void revealFile(outputDir)}
-              >
-                打开
-              </Button>
-            ) : null}
-            <Button
-              size="sm"
-              variant="outline"
-              className="h-7 px-2.5 text-[13px]"
-              onClick={() => void pickOutputDir()}
-            >
-              {outputDir ? '更改' : '选择'}
-            </Button>
-            {outputDir ? (
-              <Button
-                size="sm"
-                variant="ghost"
-                className="h-7 px-2 text-[13px] text-ink-faint"
-                onClick={() => void clearOutputDir()}
-              >
-                取消固定
-              </Button>
-            ) : null}
-          </div>
-        </div>
+
 
         {isWordLike && (
           <div className="ps-enter grid gap-2.5">
@@ -1311,6 +1624,96 @@ export function ExportDialog({
           </div>
 
           <div className="grid content-start gap-2.5">
+        {/* 三段「怎么导」：存哪、叫什么名字、导完怎么看结果 */}
+        <p className="ps-eyebrow -mb-0.5">怎么导</p>
+
+        {/* 0.5.4：输出位置 —— 设一次就不再每次问 */}
+        <div className="flex items-center gap-3 rounded-xl border border-line/60 bg-surface-2/50 px-3 py-2.5">
+          <FolderOpen className="h-4 w-4 shrink-0 text-ink-faint" />
+          <div className="min-w-0 flex-1">
+            <p className="text-[13px] font-medium">
+              {outputDir ? '保存到固定文件夹' : '每次导出时询问位置'}
+            </p>
+            <p
+              className="truncate text-[12px] text-ink-faint"
+              title={outputDir || undefined}
+            >
+              {outputDir || '在设置里可以固定一个导出位置，之后一键导出'}
+            </p>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {outputDir ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                className="h-7 px-2 text-[13px]"
+                onClick={() => void revealFile(outputDir)}
+              >
+                打开
+              </Button>
+            ) : null}
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7 px-2.5 text-[13px]"
+              onClick={() => void pickOutputDir()}
+            >
+              {outputDir ? '更改' : '选择'}
+            </Button>
+            {outputDir ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                className="h-7 px-2 text-[13px] text-ink-faint"
+                onClick={() => void clearOutputDir()}
+              >
+                取消固定
+              </Button>
+            ) : null}
+          </div>
+        </div>
+
+        {/* 0.9.0：文件名模板 —— 边说边预览最终文件名，非法字符在这里就换掉了 */}
+        <div className="rounded-xl border border-line/60 bg-surface-2/50 px-3 py-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <Label className="text-[13px] font-medium text-ink">文件名</Label>
+            <button
+              type="button"
+              onClick={() => setFileNameTemplate(DEFAULT_FILE_NAME_TEMPLATE)}
+              className="rounded-full px-1.5 py-[1px] text-[11.5px] text-ink-faint transition-colors hover:text-ink"
+            >
+              用默认
+            </button>
+          </div>
+          <Input
+            value={fileNameTemplate}
+            onChange={(event) => setFileNameTemplate(event.target.value)}
+            placeholder={DEFAULT_FILE_NAME_TEMPLATE}
+            aria-label="文件名模板"
+            className="mt-1.5 h-8 font-mono text-[12.5px]"
+          />
+          <p className="mt-1.5 truncate text-[11.5px] text-ink-faint" title={fileNamePreview}>
+            预览：<span className="text-ink-soft">{fileNamePreview}</span>
+          </p>
+          <div className="mt-1.5 flex flex-wrap gap-1">
+            {FILE_NAME_TOKENS.map((token) => (
+              <button
+                key={token.id}
+                type="button"
+                title={token.hint}
+                onClick={() =>
+                  setFileNameTemplate((prev) =>
+                    prev.includes(token.id) ? prev : prev.trim() + token.id,
+                  )
+                }
+                className="rounded-full border border-line/70 px-2 py-[1px] text-[11px] text-ink-faint transition-colors hover:border-ink/25 hover:text-ink"
+              >
+                {token.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
         {/* 0.5.6：预设——常用的排版组合存下来，下次一步到位 */}
 
         {/* 相框与水印 */}
@@ -1417,7 +1820,134 @@ export function ExportDialog({
           </div>
         </div>
 
+        {/* 四段「导过的」+ 这次的结果：都固定在滚动区下面，滚多远都能看见。
+            它们自己也会长高（预检展开、历史有 30 条），所以给个上限自己滚，
+            否则会把「开始导出」挤到面板外面去——按钮看不见比多一条滚动条严重得多 */}
+        <div className="grid max-h-[40vh] shrink-0 gap-2 overflow-y-auto overscroll-contain pr-1">
+          {results.length > 0 && (
+            <ul className="grid gap-1 rounded-xl border border-line/60 bg-surface-2/40 p-1.5">
+              {results.map((row) => {
+                const Icon = FORMATS.find((f) => f.id === row.format)?.icon ?? FileText;
+                const failed = !row.ok;
+                return (
+                  <li
+                    key={row.format}
+                    className={cn(
+                      'flex items-center gap-2 rounded-lg px-2 py-1.5 text-[12.5px]',
+                      failed ? 'bg-destructive/6' : 'bg-surface/70',
+                    )}
+                  >
+                    <Icon className="h-3.5 w-3.5 shrink-0 text-ink-faint" />
+                    <span className="shrink-0 font-medium">{FORMAT_LABEL[row.format]}</span>
+                    <span className="min-w-0 flex-1 truncate text-ink-soft" title={row.fileName}>
+                      {row.fileName || '—'}
+                    </span>
+                    {failed ? (
+                      <span className="shrink-0 text-destructive">
+                        {row.canceled ? '已取消' : '失败'}
+                      </span>
+                    ) : (
+                      <span className="shrink-0 text-ink-faint">
+                        {row.pages ? `${row.pages} 页` : row.bytes ? formatBytes(row.bytes) : '已完成'}
+                      </span>
+                    )}
+                    {!failed && row.filePath && (
+                      <div className="flex shrink-0 items-center gap-0.5">
+                        <button
+                          type="button"
+                          onClick={() => void handleOpenHistoryFile({
+                            ts: Date.now(), projectId: project.id, projectName: project.name,
+                            format: row.format, fileName: row.fileName, filePath: row.filePath,
+                            photoCount: selectedPhotos.length, ok: true,
+                          })}
+                          className="rounded p-1 text-ink-faint transition-colors hover:text-ink"
+                          title="打开文件"
+                          aria-label={`打开 ${row.fileName}`}
+                        >
+                          <FileText className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void revealFile(row.filePath)}
+                          className="rounded p-1 text-ink-faint transition-colors hover:text-ink"
+                          title="打开所在文件夹"
+                          aria-label={`在文件夹中显示 ${row.fileName}`}
+                        >
+                          <FolderOpen className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    )}
+                    {failed && !row.canceled && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-6 shrink-0 px-2 text-[11.5px]"
+                        disabled={exporting}
+                        onClick={() => void handleRetryFormat(row.format)}
+                      >
+                        重试这一项
+                      </Button>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+
+          {/* 指定文件夹写不进去时，必须说清文件到底落在哪 —— 不能让用户以为在 D:\ 里 */}
+          {results.some((row) => row.failedReason) && (
+            <div className="rounded-xl border border-amber-500/30 bg-amber-500/8 px-3 py-2 text-[12px] leading-relaxed text-ink-soft">
+              {results
+                .filter((row) => row.failedReason)
+                .map((row) => (
+                  <p key={row.format}>
+                    {FORMAT_LABEL[row.format]} 没能写入选定的文件夹（{row.failedReason}）。
+                    {row.downloadPath
+                      ? `文件已存到下载目录：${row.downloadPath}`
+                      : '文件已改存到系统下载目录，可以点「打开所在文件夹」找到它。'}
+                  </p>
+                ))}
+            </div>
+          )}
+
+          {results.some((row) => !row.ok) && (
+            <p className="text-[12px] text-ink-faint">
+              失败的格式没有写入任何文件，其余成功的可以在这里直接打开；改完再点「重试这一项」就行。
+            </p>
+          )}
+
+          <ExportPreflight
+            items={preflightItems}
+            open={preflightOpen}
+            onOpenChange={setPreflightOpen}
+            onFix={(item) => void handleFixPreflight(item)}
+            onIgnore={handleIgnorePreflight}
+            disabled={exporting}
+          />
+
+          <ExportHistoryList
+            entries={history}
+            open={historyOpen}
+            onOpenChange={setHistoryOpen}
+            onOpenFile={(entry) => void handleOpenHistoryFile(entry)}
+            onReveal={handleRevealHistory}
+            onCopyPath={(entry) => void handleCopyHistoryPath(entry)}
+            onReuse={handleReuseHistory}
+            onClear={() => void handleClearHistory()}
+            disabled={exporting}
+          />
+        </div>
+
         <DialogFooter className="border-t border-line/60 pt-4">
+          <div className="mr-auto min-w-0 text-[11.5px] text-ink-faint">
+            <span className="truncate">
+              {selectedPhotos.length} 张 · 约 {pageEstimate ? pageEstimate.total : '—'} 页 · {fileNamePreview}
+            </span>
+            {preflightHint ? (
+              <span className="ml-2 text-amber-600 dark:text-amber-400">{preflightHint}</span>
+            ) : null}
+          </div>
           <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={exporting}>
             取消
           </Button>
@@ -1425,10 +1955,10 @@ export function ExportDialog({
             {exporting ? (
               <>
                 <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
-                导出中…
+                {runStep ? `第 ${runStep.index}/${runStep.total} 个 · ${FORMAT_LABEL[runStep.format]}` : '导出中…'}
               </>
             ) : (
-              '开始导出'
+              `导出 ${queue.length > 1 ? `${queue.length} 个格式` : FORMAT_TEXT[format]}`
             )}
           </Button>
         </DialogFooter>

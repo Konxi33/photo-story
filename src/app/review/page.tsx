@@ -12,6 +12,7 @@ import { toast } from 'sonner';
 
 import { AppShell } from '@/components/app-shell';
 import { ModuleGuide } from '@/components/module-guide';
+import { PageHero } from '@/components/page-hero';
 import { Button } from '@/components/ui/button';
 import { FadeImg } from '@/components/ui/fade-img';
 import { Segmented } from '@/components/ui/segmented';
@@ -327,42 +328,53 @@ export default function ReviewPage() {
 
   return (
     <AppShell>
-      <div className="mx-auto w-full max-w-5xl px-5 py-8 md:px-8">
-        <header className="mb-5 flex flex-wrap items-end justify-between gap-3">
-          <div>
-            <p className="ps-eyebrow">Review Room</p>
-            <h1 className="ps-page-title mt-2">评审室</h1>
-            <p className="ps-page-desc mt-2">
-              三位评委各看一次：编辑看能不能读、策展人看挂不挂得住、审片师看能不能印。
-              分差越大，越说明这张片子值得再想一遍。
-            </p>
-          </div>
-          {projects && projects.length > 0 && (
-            <Select value={projectId} onValueChange={setProjectId}>
-              <SelectTrigger className="h-9 w-[190px]">
-                <SelectValue placeholder="选择项目" />
-              </SelectTrigger>
-              <SelectContent>
-                {projects.map((p) => (
-                  <SelectItem key={p.id} value={p.id}>
-                    {p.name}（{p.photoCount}）
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          )}
-        </header>
+      <div className="ps-page">
+        <PageHero
+          size="compact"
+          eyebrow="Review Room"
+          title="评审室"
+          description="三位评委各看一次：编辑看能不能读、策展人看挂不挂得住、审片师看能不能印。分差越大，越说明这张片子值得再想一遍。"
+          divider={false}
+          className="mb-5"
+          actions={
+            projects && projects.length > 0 ? (
+              <Select value={projectId} onValueChange={setProjectId}>
+                <SelectTrigger className="h-8 w-[190px] rounded-full text-[12.5px]">
+                  <SelectValue placeholder="选择项目" />
+                </SelectTrigger>
+                <SelectContent>
+                  {projects.map((p) => (
+                    <SelectItem key={p.id} value={p.id}>
+                      {p.name}（{p.photoCount}）
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            ) : null
+          }
+        />
 
-        {/* 0.5.5：第一次进来先告诉用户这个模块是干什么用的 */}
-        <ModuleGuide moduleId="review" className="mb-5" />
+        {/* 0.5.5：第一次进来先告诉用户这个模块是干什么用的（0.9.0：默认收成一行） */}
+        <ModuleGuide moduleId="review" className="mb-4" />
 
         {empty && (
-          <div className="rounded-2xl border border-dashed border-line/70 px-6 py-12 text-center">
-            <Gavel className="mx-auto mb-3 h-7 w-7 text-ink-faint" />
-            <p className="text-[13.5px] text-ink-mid">还没有项目，先建一个项目放几张照片进来。</p>
-            <Button asChild className="mt-4" size="sm">
-              <Link href={ROUTES.projects}>去项目</Link>
-            </Button>
+          <div className="ps-empty ps-content-in">
+            <div className="ps-empty-inner">
+              <div className="flex min-w-0 gap-3">
+                <span className="ps-empty-mark">
+                  <Gavel className="h-4 w-4" strokeWidth={1.6} />
+                </span>
+                <div className="min-w-0">
+                  <p className="ps-empty-title">还没有可以评审的照片</p>
+                  <p className="ps-empty-desc mt-1">
+                    评审读的是照片的标题和故事，所以要先有项目、有照片、有文字。三位评委会各给一段意见和三个视角的分。
+                  </p>
+                </div>
+              </div>
+              <Button asChild size="sm" className="h-8 shrink-0 rounded-full px-4">
+                <Link href={ROUTES.projects}>去建项目</Link>
+              </Button>
+            </div>
           </div>
         )}
 
@@ -472,8 +484,20 @@ export default function ReviewPage() {
 
             {/* 列表 */}
             {rows.length === 0 ? (
-              <div className="rounded-2xl border border-dashed border-line/70 px-6 py-12 text-center text-[13px] text-ink-mid">
-                这个范围里没有照片。换一个范围，或者先去项目里勾选几张。
+              <div className="ps-empty py-1">
+                <div className="ps-empty-inner">
+                  <div className="flex min-w-0 gap-3">
+                    <span className="ps-empty-mark">
+                      <Gavel className="h-4 w-4" strokeWidth={1.6} />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="ps-empty-title">这个范围里没有照片</p>
+                      <p className="ps-empty-desc mt-1">
+                        换一个范围，或者先去项目里勾选几张要评审的照片。
+                      </p>
+                    </div>
+                  </div>
+                </div>
               </div>
             ) : (
               <ul className="grid gap-2.5">

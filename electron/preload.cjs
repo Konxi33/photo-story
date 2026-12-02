@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('photoStory', {
   },
   /** 获取应用数据目录（配置与数据库所在位置） */
   getPaths: () => ipcRenderer.invoke('app:paths'),
+  getStorageInfo: () => ipcRenderer.invoke('app:storageInfo'),
   /** 在资源管理器中打开目录 */
   openPath: (target) => ipcRenderer.invoke('app:openPath', target),
   /** 用 Chromium 渲染 HTML 并导出 PDF，返回 { ok, canceled?, filePath? , error? } */

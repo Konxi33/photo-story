@@ -105,7 +105,11 @@ export function loadPreview(photoId: string): Promise<string | null> {
           live.set(photoId, url);
           evict();
         } else if (url) {
+          // 这一批已经被 clearPreviewCache 作废：URL 当场 revoke，绝不能交给调用方，
+          // 否则 <img src> 指向一个已失效的 blob URL，方块直接破图。
+          // 调用方拿到 null 会走「无图/占位」，比破图正确。
           URL.revokeObjectURL(url);
+          url = null;
         }
         // 只有还属于这一条任务时才删去重记录，避免误删 clear 后新建的任务
         if (inflight.get(photoId) === entry) inflight.delete(photoId);

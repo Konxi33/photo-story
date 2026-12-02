@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  EDITOR_RETRY_DELAYS_MS,
   analysisKey,
   createEditorDraftSaver,
   draftFromAnalysis,
@@ -263,5 +264,62 @@ describe('编辑面板自动落盘', () => {
 
     expect(onError).toHaveBeenCalledTimes(1);
     expect(saver.getState().phase).toBe('error');
+  });
+
+  it('自动保存失败不丢内容：内容留在手里并按退避重试，成功后恢复正常', async () => {
+    vi.useFakeTimers();
+    let attempts = 0;
+    const saved: string[] = [];
+    const states: Array<{ phase: string; retrying?: boolean }> = [];
+    const saver = createEditorDraftSaver({
+      delayMs: 10,
+      initial: analysis(),
+      save: async (next) => {
+        attempts += 1;
+        // 前两次失败（模拟配额满 / 事务中断），第三次成功
+        if (attempts <= 2) throw new Error('配额满了');
+        saved.push(next.title);
+      },
+      onStateChange: (state) => states.push({ phase: state.phase, retrying: state.retrying }),
+    });
+
+    const edited = analysis({ title: '雨停之后' });
+    saver.schedule(edited);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(saver.getState().phase).toBe('pending');
+    expect(saver.hasPending()).toBe(true);
+
+    // 第一次退避后重试
+    await vi.advanceTimersByTimeAsync(EDITOR_RETRY_DELAYS_MS[0] + 20);
+    expect(saver.getState().phase).toBe('pending');
+
+    // 第二次退避后重试 —— 这次成功
+    await vi.advanceTimersByTimeAsync(EDITOR_RETRY_DELAYS_MS[1] + 20);
+    expect(saver.getState().phase).toBe('saved');
+    expect(saved).toEqual(['雨停之后']);
+    expect(saver.hasPending()).toBe(false);
+    expect(states.some((s) => s.retrying === true)).toBe(true);
+  });
+
+  it('三次退避都失败才报 error，内容仍留在 pending 里等 flush', async () => {
+    vi.useFakeTimers();
+    const saver = createEditorDraftSaver({
+      delayMs: 10,
+      initial: analysis(),
+      save: async () => {
+        throw new Error('一直写不进去');
+      },
+      onError: () => undefined,
+    });
+
+    saver.schedule(analysis({ title: '怎么都写不进去' }));
+    await vi.advanceTimersByTimeAsync(20);
+    for (const wait of EDITOR_RETRY_DELAYS_MS) {
+      await vi.advanceTimersByTimeAsync(wait + 20);
+    }
+
+    expect(saver.getState().phase).toBe('error');
+    // 关键：内容没有丢，关面板前 flush 还能再搏一次
+    expect(saver.hasPending()).toBe(true);
   });
 });

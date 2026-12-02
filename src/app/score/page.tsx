@@ -10,6 +10,7 @@ import { toast } from 'sonner';
 
 import { AppShell } from '@/components/app-shell';
 import { ModuleGuide } from '@/components/module-guide';
+import { PageHero } from '@/components/page-hero';
 import { ScoreRadar } from '@/components/score/ScoreRadar';
 import { PhotoStoryPreview } from '@/components/workbench/PhotoStoryPreview';
 import { Button } from '@/components/ui/button';
@@ -380,56 +381,57 @@ export default function ScorePage() {
         </div>
       }
     >
-      <div className="px-5 py-8 md:px-8">
-        <header className="mb-5 flex flex-wrap items-end justify-between gap-3">
-          <div>
-            <p className="ps-eyebrow">Score</p>
-            <h1 className="ps-page-title mt-2">评分</h1>
-            <p className="ps-page-desc mt-2">
-              所有项目的照片分数都在这里。按赛事标准校准，点开可以看分项与改进建议。
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {projectOptions.length > 1 && (
-              <Select value={projectFilter} onValueChange={setProjectFilter}>
-                <SelectTrigger className="h-8 w-36 rounded-full text-[12.5px]">
-                  <SelectValue placeholder="全部项目" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">全部项目（{items?.length ?? 0}）</SelectItem>
-                  {projectOptions.map((option) => (
-                    <SelectItem key={option.id} value={option.id}>
-                      {option.name}（{option.count}）
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            )}
-
-            <div className="relative">
-              <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-ink-faint" />
-              <Input
-                value={keyword}
-                onChange={(e) => setKeyword(e.target.value)}
-                placeholder="搜索标题 / 文件名 / 项目"
-                className="h-8 w-56 rounded-full pr-8 pl-8 text-[12.5px]"
-              />
-              {keyword && (
-                <button
-                  type="button"
-                  onClick={() => setKeyword('')}
-                  className="absolute top-1/2 right-2 -translate-y-1/2 text-ink-faint transition-colors hover:text-ink"
-                  aria-label="清空"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
+      <div className="ps-page">
+        <PageHero
+          size="compact"
+          eyebrow="Score"
+          title="评分"
+          description="所有项目的照片分数都在这里。按赛事标准校准，点开可以看分项与改进建议。"
+          divider={false}
+          className="mb-5"
+          actions={
+            <>
+              {projectOptions.length > 1 && (
+                <Select value={projectFilter} onValueChange={setProjectFilter}>
+                  <SelectTrigger className="h-8 w-36 rounded-full text-[12.5px]">
+                    <SelectValue placeholder="全部项目" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">全部项目（{items?.length ?? 0}）</SelectItem>
+                    {projectOptions.map((option) => (
+                      <SelectItem key={option.id} value={option.id}>
+                        {option.name}（{option.count}）
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               )}
-            </div>
-          </div>
-        </header>
 
-        {/* 0.5.5：第一次进来先告诉用户这个模块是干什么用的 */}
-        <ModuleGuide moduleId="score" className="mb-5" />
+              <div className="relative">
+                <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-ink-faint" />
+                <Input
+                  value={keyword}
+                  onChange={(e) => setKeyword(e.target.value)}
+                  placeholder="搜索标题 / 文件名 / 项目"
+                  className="h-8 w-56 rounded-full pr-8 pl-8 text-[12.5px]"
+                />
+                {keyword && (
+                  <button
+                    type="button"
+                    onClick={() => setKeyword('')}
+                    className="absolute top-1/2 right-2 -translate-y-1/2 text-ink-faint transition-colors hover:text-ink"
+                    aria-label="清空"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            </>
+          }
+        />
+
+        {/* 0.5.5：第一次进来先告诉用户这个模块是干什么用的（0.9.0：默认收成一行） */}
+        <ModuleGuide moduleId="score" className="mb-4" />
 
         {/* 0.7.3：四张读数卡 + 直方图 + 雷达合成一张「体检卡」——
             左列给总分（一眼看到水平），右列给分布与维度（看到问题在哪） */}
@@ -573,26 +575,52 @@ export default function ScorePage() {
             ))}
           </div>
         ) : visible.length === 0 ? (
-          <div className="ps-enter flex flex-col items-center justify-center rounded-[14px] border border-dashed border-line/80 bg-surface-2/40 px-6 py-20 text-center">
-            <span className="mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-surface-2 text-ink-faint">
-              <Gauge className="h-5 w-5" strokeWidth={1.4} />
-            </span>
-            <p className="text-[15px] font-medium text-ink">
-              {items.length === 0 ? '还没有照片' : '没有符合条件的照片'}
-            </p>
-            <p className="mt-1.5 text-[12.5px] text-ink-faint">
-              {items.length === 0
-                ? '先去项目里上传并生成文字，评分页会自动汇总。'
-                : '换个筛选条件或清空搜索试试。'}
-            </p>
-            {items.length === 0 && (
-              <Link
-                href={ROUTES.projects}
-                className="ps-pressable mt-5 rounded-full bg-ink px-4 py-1.5 text-[12px] text-paper"
-              >
-                去项目列表
-              </Link>
-            )}
+          // 0.9.0：空态给一张「评分卡将来长什么样」的样张——分数 + 五个分项条，
+          // 让人一眼知道这里会出现什么，而不是一块空白加两行字。
+          <div className="ps-empty ps-content-in">
+            <div className="ps-empty-inner">
+              <div className="flex min-w-0 gap-3">
+                <span className="ps-empty-mark">
+                  <Gauge className="h-4 w-4" strokeWidth={1.6} />
+                </span>
+                <div className="min-w-0">
+                  <p className="ps-empty-title">
+                    {items.length === 0 ? '还没有照片可以评分' : '没有符合条件的照片'}
+                  </p>
+                  <p className="ps-empty-desc mt-1">
+                    {items.length === 0
+                      ? '照片识别之后会按构图、光影、色彩、主体、时机五个维度打分。先去项目里导入一组照片。'
+                      : '换个项目、清空搜索，或者把筛选条件放宽一点。'}
+                  </p>
+                  {items.length === 0 && (
+                    <Button asChild size="sm" className="mt-3 h-8 rounded-full px-4">
+                      <Link href={ROUTES.projects}>去项目导入</Link>
+                    </Button>
+                  )}
+                </div>
+              </div>
+              <div className="ps-empty-sample hidden w-[236px] shrink-0 sm:block">
+                <div className="ps-sample-card">
+                  <div className="flex items-baseline justify-between">
+                    <span className="ps-sample-line w-16" />
+                    <span className="ps-index-mark">86</span>
+                  </div>
+                  <div className="mt-2.5 grid gap-1.5">
+                    {['构图', '光影', '色彩', '主体', '时机'].map((label, index) => (
+                      <div key={label} className="flex items-center gap-2">
+                        <span className="w-6 shrink-0 text-[9.5px] text-ink-faint">{label}</span>
+                        <span className="h-[3px] flex-1 overflow-hidden rounded-full bg-ink/8">
+                          <span
+                            className="block h-full rounded-full bg-ink/20"
+                            style={{ width: `${[92, 78, 84, 88, 72][index]}%` }}
+                          />
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
         ) : (
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">

@@ -104,6 +104,50 @@ describe('clearPreviewCache 的 settle 语义', () => {
     expect(cache.peekPreview('p1')).toBe('blob:preview-1');
   });
 
+  it('clear 之后回来的旧任务当场 revoke，绝不给调用方一个已失效的 URL', async () => {
+    const cache = await freshCache();
+    const created: string[] = [];
+    const revoked = new Set<string>();
+    let n = 0;
+    (URL as unknown as { createObjectURL: unknown }).createObjectURL = vi.fn(() => {
+      const url = 'blob:stale-' + String(++n);
+      created.push(url);
+      return url;
+    });
+    (URL as unknown as { revokeObjectURL: unknown }).revokeObjectURL = vi.fn((url: string) => {
+      revoked.add(url);
+    });
+
+    let releaseStale!: (value: unknown) => void;
+    assetGet.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          releaseStale = resolve;
+        }),
+    );
+
+    const stale = cache.loadPreview('p1');
+    cache.clearPreviewCache();
+
+    // clear 之后同一张图又被挂回来，新的任务排队等在旧任务后面
+    assetGet.mockResolvedValueOnce({ blob: blob(), mime: 'image/jpeg' });
+    const freshTask = cache.loadPreview('p1');
+
+    // 旧任务这时才读到 blob：它的 URL 必须当场 revoke，调用方拿到 null
+    releaseStale({ blob: blob(), mime: 'image/jpeg' });
+    await expect(stale).resolves.toBeNull();
+    await expect(freshTask).resolves.toBe('blob:stale-1');
+
+    // 只有旧任务的那个 URL 被 revoke，缓存里留的是新任务的
+    expect([...revoked]).toEqual(['blob:stale-2']);
+    expect(cache.peekPreview('p1')).toBe('blob:stale-1');
+    // 老账：任何调用方拿到的 URL 都不能在 revoked 集合里
+    for (const url of created) {
+      if (url === 'blob:stale-1') expect(revoked.has(url)).toBe(false);
+    }
+    expect(cache.previewCacheStats()).toEqual({ live: 1, inflight: 0, queued: 0 });
+  });
+
   it('clear 前已缓存的结果确实被 revoke（不会泄漏 objectURL）', async () => {
     const cache = await freshCache();
     assetGet.mockResolvedValue({ blob: blob(), mime: 'image/jpeg' });

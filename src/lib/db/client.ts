@@ -20,7 +20,15 @@ export class DbError extends Error {
 
 let dbPromise: Promise<IDBPDatabase<PhotoStoryDB>> | null = null;
 
-export function getDB(): Promise<IDBPDatabase<PhotoStoryDB>> {
+/**
+ * 取数据库连接。
+ *
+ * 0.9.0：改成 async。此前是同步 `throw`，而调用方普遍写成
+ * `void repo.list().catch(...)`——同步异常在 `.catch` 挂上之前就抛出去了，
+ * 渲染树直接炸（隐私模式 / 旧 Electron / 无 IndexedDB 的测试环境都会踩）。
+ * 现在「没有 IndexedDB」也以 rejected promise 的形式返回，调用方的 catch 能兜住。
+ */
+export async function getDB(): Promise<IDBPDatabase<PhotoStoryDB>> {
   if (dbPromise) return dbPromise;
 
   if (typeof indexedDB === 'undefined') {

@@ -151,7 +151,12 @@ export default function StudioPage() {
     () => resolveEdition(project?.exportSettings, format),
     [project, format],
   );
-  const paperCm = useMemo(() => editionContentCm(edition, format), [edition, format]);
+  // 0.9.0：选了 A5 之后版心要跟着纸走（以前 A5 的版心还按 A4 算，比纸还宽）
+  const paperSize = project?.exportSettings?.paperSize === 'a5' ? 'a5' : 'a4';
+  const paperCm = useMemo(
+    () => editionContentCm(edition, format, paperSize),
+    [edition, format, paperSize],
+  );
   const contentCm = paperCm.w;
   const contentHeightCm = paperCm.h;
   // 0.6.1：画布上展示「哪一张照片」可以由用户换，方便看不同比例的照片在这套版式里什么样
@@ -792,7 +797,7 @@ export default function StudioPage() {
         </div>
       }
     >
-      <div className="grid gap-6 px-5 py-6 md:px-8 lg:grid-cols-[minmax(0,1fr)_344px]">
+      <div className="mx-auto grid w-full max-w-[var(--page-max-wide)] gap-6 px-[var(--page-pad-x)] py-6 lg:grid-cols-[minmax(0,1fr)_344px]">
         {/* 左：纸 */}
         <div className="min-w-0">
           <header className="mb-3 flex flex-wrap items-end justify-between gap-3">

@@ -71,8 +71,9 @@ function buildAnalysisPatch(photo: Photo, analysis: PhotoAnalysis): Partial<Phot
 
 /** 底部那行小字：只占固定的一行，不推挤按钮 */
 function formatSaveLabel(state: EditorSaveState): string {
+  if (state.retrying) return `保存失败，正在重试（${state.attempt ?? 1}）…`;
   if (state.phase === 'pending' || state.phase === 'saving') return '正在保存…';
-  if (state.phase === 'error') return '自动保存失败';
+  if (state.phase === 'error') return '自动保存失败，改动还在';
   if (state.phase === 'saved' && state.savedAt !== null) {
     const time = new Date(state.savedAt);
     const hh = String(time.getHours()).padStart(2, '0');

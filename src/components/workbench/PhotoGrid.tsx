@@ -1,7 +1,7 @@
 // src/components/workbench/PhotoGrid.tsx
 'use client';
 
-import { useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ImageOff, Images } from 'lucide-react';
 import {
   DndContext,
@@ -36,10 +36,21 @@ interface PhotoGridProps {
   coverPhotoId?: string;
   view?: PhotoView;
   columns?: number;
+  /** 0.9.0：键盘光标（J/K 移动），滚动到可见并描一圈 */
+  activePhotoId?: string | null;
+  /** 0.9.0：photoId → 章节名，用于卡片上的章节标记 */
+  chapterNameOf?: ReadonlyMap<string, string>;
+  /** 0.9.0：photoId → 标题问题（「重复」等），有值才显示警告三角 */
+  warningOf?: ReadonlyMap<string, string>;
+  /** 0.9.0：允许拖拽排序（只在「手动顺序 + 无筛选」时为 true） */
+  sortableEnabled?: boolean;
+  /** 0.9.0：筛完是空的时候，除了默认提示还多一行「清空筛选」 */
+  onResetFilter?: () => void;
   onToggleSelect: (id: string) => void;
   onEdit: (id: string) => void;
   onRetry: (id: string) => void;
   onDelete: (id: string) => void;
+  onRegenerate?: (id: string) => void;
   onSetCover?: (id: string) => void;
   onScore?: (id: string) => Promise<boolean>;
   onReorder?: (orderedIds: string[]) => void;
@@ -65,10 +76,16 @@ export function PhotoGrid({
   coverPhotoId,
   view = 'grid',
   columns = 3,
+  activePhotoId = null,
+  chapterNameOf,
+  warningOf,
+  sortableEnabled = true,
+  onResetFilter,
   onToggleSelect,
   onEdit,
   onRetry,
   onDelete,
+  onRegenerate,
   onSetCover,
   onScore,
   onReorder,
@@ -78,12 +95,78 @@ export function PhotoGrid({
   // 打开预览时缩略图的位置，用来做「从缩略图长出来」的放大动画
   const [origin, setOrigin] = useState<ScreenRect | null>(null);
 
-  // 拖拽排序只在「网格 + 全部」下启用，避免过滤视图里把顺序拖乱
-  const sortable = view === 'grid' && filter === 'all' && Boolean(onReorder);
+  // 拖拽排序只在「网格 + 全部 + 手动顺序」下启用，避免过滤/排序视图里把顺序拖乱
+  const sortable = view === 'grid' && filter === 'all' && sortableEnabled && Boolean(onReorder);
+
+  const visible = useMemo(() => photos.filter(FILTER_PREDICATES[filter]), [photos, filter]);
+  const visibleIds = useMemo(() => visible.map((photo) => photo.id), [visible]);
+
+  /**
+   * 0.9.0 性能：卡片是 React.memo 的，但只要传进去的回调每次渲染都是新函数，
+   * memo 就形同虚设 —— 改一张照片的状态会让几百张卡片全部重渲染。
+   * 这里把回调钉死成稳定的引用，真正的实现放进 ref 里每帧更新，
+   * 于是卡片只在「自己那张确实变了」时才重新渲染。
+   */
+  const handlersRef = useRef({
+    visible,
+    onToggleSelect,
+    onEdit,
+    onRetry,
+    onDelete,
+    onRegenerate,
+    onSetCover,
+  });
+  handlersRef.current = {
+    visible,
+    onToggleSelect,
+    onEdit,
+    onRetry,
+    onDelete,
+    onRegenerate,
+    onSetCover,
+  };
+
+  const handleToggleSelect = useCallback((id: string) => {
+    handlersRef.current.onToggleSelect(id);
+  }, []);
+  const handleEdit = useCallback((id: string) => {
+    handlersRef.current.onEdit(id);
+  }, []);
+  const handleRetry = useCallback((id: string) => {
+    handlersRef.current.onRetry(id);
+  }, []);
+  const handleDelete = useCallback((id: string) => {
+    handlersRef.current.onDelete(id);
+  }, []);
+  const handleRegenerate = useCallback((id: string) => {
+    handlersRef.current.onRegenerate?.(id);
+  }, []);
+  const handleSetCover = useCallback((id: string) => {
+    handlersRef.current.onSetCover?.(id);
+  }, []);
+
+  const openPreview = useCallback((photoId: string, rect?: ScreenRect): void => {
+    const idx = handlersRef.current.visible.findIndex((p) => p.id === photoId);
+    if (idx >= 0) {
+      setOrigin(rect ?? null);
+      setLightboxIndex(idx);
+    }
+  }, []);
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
   );
+
+  // 0.9.0：J/K 把光标挪到屏幕外的照片时，把它滚进视野。
+  // 用 querySelector 而不是给每张卡片传 ref —— 卡片是 memo 的，
+  // 传 ref 会让所有卡片每次都重渲染。
+  useEffect(() => {
+    if (!activePhotoId) return;
+    const el = document.querySelector<HTMLElement>(
+      `[data-photo-id="${activePhotoId}"]`,
+    );
+    el?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }, [activePhotoId]);
 
   if (photos.length === 0) {
     // 0.8.8：还在读的时候不画空态（否则空态闪一下就被照片墙顶掉）
@@ -107,8 +190,6 @@ export function PhotoGrid({
     );
   }
 
-  const visible = photos.filter(FILTER_PREDICATES[filter]);
-
   if (visible.length === 0) {
     return (
       <div className="ps-enter flex flex-col items-center justify-center rounded-[14px] border border-dashed border-line/80 bg-surface-2/40 px-6 py-20 text-center">
@@ -117,17 +198,18 @@ export function PhotoGrid({
         </span>
         <p className="text-[15px] font-medium text-ink">这个筛选下没有照片</p>
         <p className="mt-1.5 text-[12.5px] text-ink-faint">换一个筛选条件试试。</p>
+        {onResetFilter && (
+          <button
+            type="button"
+            onClick={onResetFilter}
+            className="ps-pressable mt-4 rounded-full border border-line/70 bg-surface px-3.5 py-1.5 text-[12.5px] text-ink-mid transition-colors hover:border-ink/20 hover:text-ink"
+          >
+            清空筛选条件
+          </button>
+        )}
       </div>
     );
   }
-
-  const openPreview = (photoId: string, rect?: ScreenRect): void => {
-    const idx = visible.findIndex((p) => p.id === photoId);
-    if (idx >= 0) {
-      setOrigin(rect ?? null);
-      setLightboxIndex(idx);
-    }
-  };
 
   const renderCard = (photo: Photo, index: number) => (
     <PhotoCard
@@ -136,12 +218,16 @@ export function PhotoGrid({
       previewUrl={previews[photo.id]}
       variant={view === 'wall' ? 'wall' : 'card'}
       isCover={coverPhotoId === photo.id}
-      onToggleSelect={onToggleSelect}
-      onEdit={onEdit}
-      onRetry={onRetry}
-      onDelete={onDelete}
-      onSetCover={onSetCover}
-      onPreview={(rect) => openPreview(photo.id, rect)}
+      isActive={activePhotoId === photo.id}
+      chapterName={chapterNameOf?.get(photo.id) ?? null}
+      warning={warningOf?.get(photo.id) ?? null}
+      onToggleSelect={handleToggleSelect}
+      onEdit={handleEdit}
+      onRetry={handleRetry}
+      onDelete={handleDelete}
+      onRegenerate={handleRegenerate}
+      onSetCover={handleSetCover}
+      onPreview={openPreview}
     />
   );
 
@@ -206,7 +292,7 @@ export function PhotoGrid({
     <>
       {sortable ? (
         <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
-          <SortableContext items={visible.map((p) => p.id)} strategy={rectSortingStrategy}>
+          <SortableContext items={visibleIds} strategy={rectSortingStrategy}>
             <div className="grid gap-4" style={gridStyle}>
               {cards}
             </div>

@@ -27,7 +27,8 @@ import type { ExportSettings, Photo, PhotoAnalysis, Technique } from '@/types/do
 import { planCanvasPage, type CanvasCell } from './canvas';
 import { planPhotoFlow, type PhotoFlowCell } from './photo-layout';
 import { bodyFontOption, headFontOption } from './bookStyle';
-import { blockNeedCm, type ItemPlan } from './layout';
+import { blockNeedCm, titlePtOf, type ItemPlan } from './layout';
+import { folioText } from './pdf-design';
 import { tidyParam } from './params';
 import {
   PT_TO_MM,
@@ -408,13 +409,14 @@ function blockInner(plan: ItemPlan, pt: number, ctx: ItemContext): string {
 
     case 'title': {
       const raw = (a?.title || ctx.photo.fileName || '').trim();
-      // h2：1.45em / 行高 1.25 / 无衬线 / 字重 600 / 字距 0.02em
-      const font = makeFont(ctx.sans, pt * 1.45, pt * 1.45 * 1.25, 600, 0.02);
+      // 0.9.0：标题磅值改由 layout.titlePtOf 统一给（量高度与渲染同一个数），
+      // 行高 1.3、字重 600、字距 0.02em —— 与正文拉开一级，标题才立得住。
+      const titlePt = titlePtOf(pt);
+      const font = makeFont(ctx.sans, titlePt, titlePt * 1.3, 600, 0.02);
       const { text, trackingEm } = paragraph(raw, innerW, innerH, font);
       if (!text) return '';
       const track = trackingEm !== 0 ? `;letter-spacing:${trackingEm}em` : '';
-      // 字号同样写死（= 1.45 × 规划字号），不让 CSS 的 em 换算决定最终磅值
-      return `<h2 style="line-height:1.25;font-size:${(pt * 1.45).toFixed(2)}pt${track}">${escapeHtml(text)}</h2>`;
+      return `<h2 style="line-height:1.3;font-size:${titlePt.toFixed(2)}pt${track}">${escapeHtml(text)}</h2>`;
     }
 
     case 'image':
@@ -701,7 +703,7 @@ export function buildGridPhotoPage(params: GridPageParams): string {
     <section class="page gpage-sheet${breakClass}" style="${radius}">
       <div class="gpage" style="width:${mm(params.contentCm)};height:${mm(pageHeightCm)}">
 ${cellsHtml}
-${params.pageNo ? `<p class="pg-folio">${params.pageNo}</p>` : ''}
       </div>
+      ${params.pageNo ? `<p class="pg-folio">${folioText(params.pageNo)}</p>` : ''}
     </section>`;
 }
