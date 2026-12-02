@@ -459,7 +459,7 @@ let updateCheckCache = null; // { at: number, payload: object }
  * 否则已经装了同版本旧包的人永远得到「已是最新」。
  * 每次重新打包都要改这里，并且 Release 正文里写同值的 <!-- build:20261128b -->。
  */
-const BUILD_STAMP = '20261202e';
+const BUILD_STAMP = '20261202f';
 
 const {
   parseVersionParts,
@@ -964,7 +964,7 @@ if (!gotLock) {
       // 3939 被别的程序（开发服务器等）占用时，以前会静默换到 3940、3941……，
       // 用户打开后看到的是一个空库，还以为项目丢了。这里至少要说清楚发生了什么。
       const wasTaken = await new Promise((resolve) => {
-        const probe = net.createServer();
+        const probe = nodeNet.createServer();
         probe.once('error', (err) => resolve(err && err.code === 'EADDRINUSE'));
         probe.listen(PREFERRED_PORT, HOST, () => probe.close(() => resolve(false)));
       });
