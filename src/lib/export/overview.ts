@@ -28,7 +28,7 @@ import type { Photo } from '@/types/domain';
 
 import { buildRunStyle } from './fonts';
 import { fitIntoFrame, type EncodedImage } from './image-encode';
-import { pageBreakParagraph } from './paragraphs';
+import { pageBreakParagraph, spacerParagraph } from './paragraphs';
 
 export interface OverviewParams {
   photos: Photo[];
@@ -43,6 +43,12 @@ export interface OverviewParams {
   rowsPerPage?: number;
   /** 行间距（pt） */
   rowGapPt?: number;
+  /**
+   * 标题与第一行缩略图之间的额外留白（cm）。0.8.10：
+   * 20 张挤进 4 列 5 行时，图墙离版心底还差 5cm 左右，整页会读成「上面挤、下面空」。
+   * 把余量一半分给行距、一半分给顶部留白，图墙就落在版心中段，像一页图版而不是没排完。
+   */
+  topPadCm?: number;
   /**
    * 要不要印生成日期（0.8.4）。
    * 用户实测：关掉「封面印日期」之后，总览页顶上还挂着「生成于 2026-11-28」，
@@ -63,36 +69,60 @@ export function planOverviewGrid(params: {
   contentHeightCm: number;
   minColumns?: number;
   maxColumns?: number;
-}): { columns: number; rowsPerPage: number; rowGapPt: number } {
+}): { columns: number; rowsPerPage: number; rowGapPt: number; topPadCm: number } {
   const count = Math.max(1, params.count);
   const minColumns = params.minColumns ?? 3;
   const maxColumns = params.maxColumns ?? 6;
   // 顶部标题 + 上下间距约占 1.6cm
   const usableHeight = Math.max(6, params.contentHeightCm - 1.6);
-  const rowGapPt = WORD_OVERVIEW.rowGapBeforePt;
-  const gapCm = (rowGapPt / 28.35) * 0.75;
+  const baseGapPt = WORD_OVERVIEW.rowGapBeforePt;
+  const baseGapCm = (baseGapPt / 28.35) * 0.75;
   // 单元格上下边距 + 图注一行
   const rowChrome = 0.9;
 
-  for (let columns = minColumns; columns <= maxColumns; columns += 1) {
+  /**
+   * 0.8.10：把「装得下」之后剩下的高度用起来，而不是全堆在页底。
+   * 之前 20 张按 4 列排进一页，图墙占掉上面 ~60%，下面空着 5cm 左右，
+   * 读起来像没排完的一页。现在把余量分成两半：
+   *   · 一半加进行距（每处最多 +0.55cm，再多就散了）
+   *   · 另一半做顶部留白（最多 4.2cm），让图墙落在版心中段
+   * 这样图版是「居中铺满」的，不是「顶着头、下面空」。
+   */
+  const fill = (columns: number) => {
     const cellWidth = params.contentWidthCm / columns;
     const thumbWidth = Math.min(WORD_OVERVIEW.thumbWidthCm, Math.max(2, cellWidth - 0.3));
     const thumbHeight = thumbWidth / WORD_OVERVIEW.thumbAspect;
-    const rowHeight = thumbHeight + rowChrome + gapCm;
+    const rowHeight = thumbHeight + rowChrome;
     const rowsNeeded = Math.ceil(count / columns);
-    if (rowsNeeded * rowHeight <= usableHeight) {
-      return { columns, rowsPerPage: rowsNeeded, rowGapPt };
-    }
+    const natural = rowsNeeded * rowHeight + Math.max(0, rowsNeeded - 1) * baseGapCm;
+    return { columns, rowsNeeded, natural, rowHeight };
+  };
+
+  for (let columns = minColumns; columns <= maxColumns; columns += 1) {
+    const plan = fill(columns);
+    if (plan.natural > usableHeight) continue;
+
+    const slack = Math.max(0, usableHeight - plan.natural);
+    const gapCount = Math.max(0, plan.rowsNeeded - 1);
+    const gapExtraCm = gapCount > 0 ? Math.min(slack * 0.4, 0.55 * gapCount) : 0;
+    const topPadCm = Math.min((slack - gapExtraCm) * 0.55, 4.2);
+    const rowGapPt = baseGapPt + (gapCount > 0 ? (gapExtraCm / gapCount / 0.75) * 28.35 : 0);
+
+    return {
+      columns,
+      rowsPerPage: plan.rowsNeeded,
+      rowGapPt,
+      topPadCm: Math.round(topPadCm * 100) / 100,
+    };
   }
 
   const columns = maxColumns;
-  const cellWidth = params.contentWidthCm / columns;
-  const thumbWidth = Math.min(WORD_OVERVIEW.thumbWidthCm, Math.max(2, cellWidth - 0.3));
-  const rowHeight = thumbWidth / WORD_OVERVIEW.thumbAspect + rowChrome + gapCm;
+  const plan = fill(columns);
   return {
     columns,
-    rowsPerPage: Math.max(2, Math.floor(usableHeight / rowHeight)),
-    rowGapPt,
+    rowsPerPage: Math.max(2, Math.floor(usableHeight / (plan.rowHeight + baseGapCm))),
+    rowGapPt: baseGapPt,
+    topPadCm: 0,
   };
 }
 
@@ -155,6 +185,8 @@ export function buildOverviewSection(params: OverviewParams): (Paragraph | Table
 
   for (let start = 0; start < photos.length; start += perPage) {
     if (start > 0) blocks.push(pageBreakParagraph());
+    // 0.8.10：首页给图墙一点顶部留白，让整页重心下移（由 planOverviewGrid 按余量算出来）
+    else if ((params.topPadCm ?? 0) > 0.05) blocks.push(spacerParagraph(params.topPadCm as number));
 
     const chunk = photos.slice(start, start + perPage);
     const rows: TableRow[] = [];

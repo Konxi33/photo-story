@@ -14,7 +14,7 @@ import { AssetRepository } from '@/lib/db';
 import { formatDate } from '@/lib/utils';
 import type { ExportSettings, Photo, Project } from '@/types/domain';
 
-import { paperTintOption } from './bookStyle';
+import { bodyFontOption, headFontOption, paperTintOption } from './bookStyle';
 import {
   beginSlideAudit,
   buildPptxReport,
@@ -26,6 +26,7 @@ import { isBlockId, type PhotoBlockId } from './blocks';
 import { resolveEdition } from './edition';
 import { applyFrame } from './frame';
 import { planSlide } from './slide-plan';
+import { paramLineInline } from './params';
 import { formatCamera, formatExifLine } from '@/lib/image/exif';
 import { encodeImageForDocx, type EncodedImage } from './image-encode';
 import { saveDocument } from './output';
@@ -137,6 +138,18 @@ function pptLayoutOf(settings: ExportSettings | undefined): PptLayoutId {
 
 const MARGIN = 0.55;
 
+/**
+ * PPT 的字体跟 Word/PDF 用同一套设置（0.8.10）。
+ * head：封面书名、照片标题；body：参数、正文、标签、说明。
+ * pptxgenjs 只认字体名，所以要拿 bookStyle 里登记的中文字体名。
+ */
+function pptFaces(settings?: ExportSettings): { head: string; body: string } {
+  return {
+    head: headFontOption(settings?.headFont).word,
+    body: bodyFontOption(settings?.bodyFont).word,
+  };
+}
+
 function bytesToBase64(bytes: Uint8Array): string {
   let binary = '';
   const chunk = 0x8000;
@@ -238,6 +251,7 @@ export async function exportToPptx(
   const paper = pptPaper(settings);
   const ink = pptInk(settings);
   // 4:3 时同字号会显得更大，按画幅宽度等比缩一点字号
+  const FACES = pptFaces(settings);
   const fontScale = SLIDE_W / 13.333;
 
   const Pptx = await loadPptx();
@@ -375,7 +389,7 @@ export async function exportToPptx(
     fontSize: coverTitleSize,
     bold: true,
     color: 'FFFFFF',
-    fontFace: '宋体',
+    fontFace: FACES.head,
     valign: 'bottom',
     charSpacing: 1,
   });
@@ -390,7 +404,7 @@ export async function exportToPptx(
     h: 0.3,
     fontSize: Math.round(13 * fontScale),
     color: 'EDE8DE',
-    fontFace: '宋体',
+    fontFace: FACES.body,
     charSpacing: 3,
   });
   // 0.8.4：日期跟「封面印日期」同一个开关走，关掉后只留张数。
@@ -403,7 +417,7 @@ export async function exportToPptx(
       h: 0.3,
       fontSize: Math.round(11 * fontScale),
       color: 'EDE8DE',
-      fontFace: '宋体',
+      fontFace: FACES.body,
       align: 'right',
     },
   );
@@ -418,11 +432,7 @@ export async function exportToPptx(
   for (const photo of photos) {
     const a = photo.status === 'success' ? photo.analysis : undefined;
     const titleText = (a?.title || photo.fileName || '').trim();
-    const paramLine = a?.params
-      ? [a.params.focalLength, a.params.aperture, a.params.shutter, a.params.iso]
-          .filter((v) => v && v.trim())
-          .join('  ·  ')
-      : '';
+    const paramLine = paramLineInline(a?.params);
     const storyText = (a?.story ?? '').trim();
     const scoreLine = a?.score
       ? '总分 ' +
@@ -554,20 +564,44 @@ export async function exportToPptx(
         }
       };
 
-      for (const box of plan.boxes) {
-        if (box.id === 'image') {
-          if (encoded) {
-            slide.addImage({
-              data: 'image/jpeg;base64,' + bytesToBase64(encoded.data),
-              x: box.x,
-              y: box.y,
-              w: box.w,
-              h: box.h,
-            });
-          }
-          continue;
-        }
+      // 图片照画布格子放（相框的宽高就是取景框，见 slide-plan.ts）
+      const imageBox = plan.boxes.find((b) => b.id === 'image');
+      if (imageBox && encoded) {
+        slide.addImage({
+          data: 'image/jpeg;base64,' + bytesToBase64(encoded.data),
+          x: imageBox.x,
+          y: imageBox.y,
+          w: imageBox.w,
+          h: imageBox.h,
+        });
+      }
 
+      // 文字按「栏」流式堆叠（0.8.10）
+      //
+      // 画布的格子是给纸定的，落到 16:9 上经常「一格比内容高」：照格子摆，块与块
+      // 之间就会留下忽大忽小的空洞，右栏看起来是散架的。这里保留画布给的
+      // 「哪一栏、什么顺序、多宽」，纵向换成「按栏从上往下量着排」：
+      // 每块先用真实行数收字号，再把剩余高度均分成栏内间距 —— 读起来是一条
+      // 连贯的栏，而不是几块各自靠上漂浮。
+      type TextItem = {
+        id: string;
+        x: number;
+        y: number;
+        w: number;
+        h: number;
+        text: string;
+        label?: string;
+        isTitle: boolean;
+        boxW: number;
+        inline: boolean;
+        labelH: number;
+        baseSize: number;
+        fitted: FittedBlock;
+      };
+
+      const items: TextItem[] = [];
+      for (const box of plan.boxes) {
+        if (box.id === 'image') continue;
         const { text, label } = contentOf(box.id);
         if (!text) continue;
         const isTitle = box.id === 'title';
@@ -579,33 +613,71 @@ export async function exportToPptx(
         const baseSize = isTitle ? Math.min(box.fontPt, 30) : Math.min(box.fontPt, 11);
         const fitted = fitBlock(text, baseSize, boxW, room, 6.5, isTitle ? 1.14 : 1.24);
         if (!fitted.text) continue;
+        items.push({ id: box.id, x: box.x, y: box.y, w: box.w, h: box.h, text, label, isTitle, boxW, inline, labelH, baseSize, fitted });
+      }
 
-        if (!inline && label) {
-          slide.addText(label, {
-            x: box.x,
-            y: box.y,
-            w: boxW,
-            h: labelH,
-            fontSize: 7.4,
-            color: ink.soft,
-            fontFace: '宋体',
-            charSpacing: 0.6,
-            valign: 'top',
-          });
+      // 按左边界归栏（同一栏的块 x 相同），栏内按画布上的先后排
+      const columns = new Map<number, TextItem[]>();
+      for (const item of items) {
+        const key = Math.round(item.x * 100);
+        const list = columns.get(key);
+        if (list) list.push(item);
+        else columns.set(key, [item]);
+      }
+
+      const GAP_BASE = 0.13;
+      const GAP_MAX = 0.34;
+      for (const list of columns.values()) {
+        list.sort((a, b) => a.y - b.y);
+        const first = list[0];
+        const last = list[list.length - 1];
+        const budget = last.y + last.h - first.y;
+        const heightOf = (item: TextItem) => (item.inline ? 0 : item.labelH) + Math.max(0.12, item.fitted.height);
+        let sum = list.reduce((acc, item) => acc + heightOf(item), 0);
+        const gaps = Math.max(0, list.length - 1);
+        // 装不下就按比例缩（先压间距，再退回重收字号），绝不漫到下一栏或页外
+        if (sum + GAP_BASE * gaps > budget) {
+          const scale = Math.max(0.55, (budget - GAP_BASE * gaps) / Math.max(0.01, sum));
+          for (const item of list) {
+            const room = Math.max(0.12, item.fitted.height * scale);
+            item.fitted = fitBlock(item.text, item.baseSize, item.boxW, room, 6.2, item.isTitle ? 1.14 : 1.24);
+          }
+          sum = list.reduce((acc, item) => acc + heightOf(item), 0);
         }
+        const slack = budget - sum - GAP_BASE * gaps;
+        const gap = gaps > 0 ? GAP_BASE + Math.max(0, Math.min(GAP_MAX - GAP_BASE, slack / gaps)) : 0;
 
-        slide.addText(inline && label ? label + '　' + fitted.text : fitted.text, {
-          x: box.x,
-          y: box.y + labelH,
-          w: boxW,
-          h: room,
-          fontSize: fitted.size,
-          bold: isTitle,
-          color: isTitle ? ink.strong : box.id === 'story' ? ink.body : ink.soft,
-          fontFace: '宋体',
-          valign: 'top',
-          lineSpacingMultiple: isTitle ? 1.14 : 1.24,
-        });
+        let cursor = first.y;
+        for (const item of list) {
+          const labelH = item.inline ? 0 : item.labelH;
+          const blockH = Math.max(0.12, item.fitted.height);
+          if (!item.inline && item.label) {
+            slide.addText(item.label, {
+              x: item.x,
+              y: cursor,
+              w: item.boxW,
+              h: labelH,
+              fontSize: 7.4,
+              color: ink.soft,
+              fontFace: FACES.body,
+              charSpacing: 0.6,
+              valign: 'top',
+            });
+          }
+          slide.addText(item.inline && item.label ? item.label + '　' + item.fitted.text : item.fitted.text, {
+            x: item.x,
+            y: cursor + labelH,
+            w: item.boxW,
+            h: blockH,
+            fontSize: item.fitted.size,
+            bold: item.isTitle,
+            color: item.isTitle ? ink.strong : item.id === 'story' ? ink.body : ink.soft,
+            fontFace: item.isTitle ? FACES.head : FACES.body,
+            valign: 'top',
+            lineSpacingMultiple: item.isTitle ? 1.14 : 1.24,
+          });
+          cursor += labelH + blockH + gap;
+        }
       }
     } else if (layoutId === 'split') {
       // ── 图左文右（讲解稿）──────────────────────────────────────────
@@ -633,7 +705,7 @@ export async function exportToPptx(
           fontSize: title.size,
           bold: true,
           color: ink.strong,
-          fontFace: '宋体',
+          fontFace: FACES.head,
           valign: 'top',
           lineSpacingMultiple: 1.1,
         });
@@ -649,7 +721,7 @@ export async function exportToPptx(
             h: params.height + 0.08,
             fontSize: params.size,
             color: ink.soft,
-            fontFace: '宋体',
+            fontFace: FACES.body,
             valign: 'top',
             charSpacing: 0.5,
           });
@@ -685,7 +757,7 @@ export async function exportToPptx(
             h: story.height + 0.1,
             fontSize: story.size,
             color: ink.body,
-            fontFace: '宋体',
+            fontFace: FACES.body,
             valign: 'top',
             lineSpacingMultiple: 1.35,
           });
@@ -699,7 +771,7 @@ export async function exportToPptx(
           h: techBlock.height + 0.08,
           fontSize: techBlock.size,
           color: ink.soft,
-          fontFace: '宋体',
+          fontFace: FACES.body,
           valign: 'top',
           lineSpacingMultiple: 1.25,
         });
@@ -715,7 +787,7 @@ export async function exportToPptx(
           fontSize: f.size,
           bold: footer[i].bold,
           color: footer[i].color,
-          fontFace: '宋体',
+          fontFace: FACES.body,
           valign: 'top',
           lineSpacingMultiple: 1.2,
         });
@@ -746,7 +818,7 @@ export async function exportToPptx(
           fontSize: title.size,
           bold: true,
           color: ink.strong,
-          fontFace: '宋体',
+          fontFace: FACES.head,
           valign: 'top',
           lineSpacingMultiple: 1.1,
         });
@@ -760,7 +832,7 @@ export async function exportToPptx(
           h: params.height + 0.06,
           fontSize: params.size,
           color: ink.soft,
-          fontFace: '宋体',
+          fontFace: FACES.body,
           valign: 'top',
           charSpacing: 0.5,
         });
@@ -780,7 +852,7 @@ export async function exportToPptx(
             h: story.height + 0.08,
             fontSize: story.size,
             color: ink.body,
-            fontFace: '宋体',
+            fontFace: FACES.body,
             valign: 'top',
             lineSpacingMultiple: 1.3,
           });
@@ -797,7 +869,7 @@ export async function exportToPptx(
             h: side.height + 0.08,
             fontSize: side.size,
             color: ink.soft,
-            fontFace: '宋体',
+            fontFace: FACES.body,
             valign: 'top',
             lineSpacingMultiple: 1.2,
           });
@@ -835,7 +907,7 @@ export async function exportToPptx(
           fontSize: title.size,
           bold: true,
           color: ink.strong,
-          fontFace: '宋体',
+          fontFace: FACES.head,
           valign: 'top',
           lineSpacingMultiple: 1.1,
         });
@@ -851,7 +923,7 @@ export async function exportToPptx(
             h: metaBlock.height + 0.06,
             fontSize: metaBlock.size,
             color: ink.soft,
-            fontFace: '宋体',
+            fontFace: FACES.body,
             align: 'right',
             valign: 'top',
             lineSpacingMultiple: 1.2,
@@ -871,7 +943,7 @@ export async function exportToPptx(
             h: sub.height + 0.04,
             fontSize: sub.size,
             color: ink.body,
-            fontFace: '宋体',
+            fontFace: FACES.body,
             valign: 'top',
             lineSpacingMultiple: 1.25,
           });

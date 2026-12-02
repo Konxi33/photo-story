@@ -106,6 +106,8 @@ export function buildDocument(params: BuildDocumentParams): Document {
         exportDate,
         rowsPerPage: grid.rowsPerPage,
         rowGapPt: grid.rowGapPt,
+        // 0.8.10：余量一半加行距、一半做顶部留白，图墙落在版心中段
+        topPadCm: grid.topPadCm,
         contentWidthCm: exportContentCm(settings),
         // 0.8.4：日期跟「封面印日期」同一个开关走。
         showDate: settings.showDate !== false,

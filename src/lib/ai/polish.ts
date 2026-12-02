@@ -90,6 +90,53 @@ const CLICHE_PHRASES = [
 ];
 
 /** 句首的「报幕词」，删掉直接从具体东西写起 */
+/**
+ * 构图分析的起笔：「从左下角切上来」「从画面左下角升上来」「斜线压住画面」「占据右下」。
+ * 这是摄影点评，不是写作 —— 读者一眼看出是机器在应付（0.8.10 真机 20 篇里 6 篇这么开头）。
+ * 提示词已经明令禁止，这里再兜一层：第一篇要是构图腔，就整句摘掉，从第二句起读。
+ */
+const COMPOSITION_OPENING =
+  /^(?:从|由)?(?:画面)?(?:的)?(?:左|右|上|下|中|中心|中央|正中|前景|背景|远处|近处)[^。！？]{0,30}(?:切|升|压|斜|延|掠|横|竖|贯|划|铺|拉|推|框|占|分|留)/;
+
+/** 第一句是不是在讲构图 */
+function isCompositionOpening(sentence: string): boolean {
+  const s = sentence.trim();
+  if (!s) return false;
+  if (COMPOSITION_OPENING.test(s)) return true;
+  // 「斜线」「构图」「三分法」「对角线」这类词出现在第一句里，几乎必然是点评腔
+  return /(斜线|对角线|三分法|构图|画面中央|画面中心|占据画面|充满画面)/.test(s) && s.length < 40;
+}
+
+/**
+ * 0.8.10：这句是不是在写「拍摄过程」。
+ *
+ * 真机 20 张里出现过：「我在原地站了一会儿，等一辆过路的车走远，才按快门」
+ * 「我退了两步，把两座塔都收进框」「我退到井壁才把整个圆收进画面，取景框下沿还留着一截栏杆」。
+ * 这类句子写的是摄影者的跑位，既不是画面里的事，也不给读者任何东西 —— 是图注里最响的机器味。
+ * 判据收得很紧，避免误伤正常叙述（「他把烟按在栏杆上」不是拍摄过程）。
+ */
+const PHOTO_PROCESS = [
+  /按(?:下|了)?快门/,
+  /快门(?:声|响|咔)/,
+  /退(?:了)?[一两二三四五六七八九十几]{0,3}步/,
+  /(?:蹲|跪|趴|踮)[了下来着]*[^。！？]{0,6}(?:拍|按|取|等)/,
+  /举起相机|端起相机|放下相机/,
+  /(?:收|装|放)进(?:画面|框|取景框|镜头)/,
+  /取景框|取景器/,
+  /把[^。！？]{0,12}收进/,
+  /镜头(?:往前|往后|拉近|推近|压低|抬高)/,
+  /等[^。！？]{0,12}才(?:按|拍)/,
+  /才按(?:下)?(?:快门)?。?$/,
+];
+
+function isPhotoProcess(sentence: string): boolean {
+  const s = sentence.trim();
+  if (!s) return false;
+  if (PHOTO_PROCESS.some((re) => re.test(s))) return true;
+  // 「我」+ 拍摄动作的组合：主语是我、谓语是拍/等/挪/站了很久 —— 也是跑位叙述
+  return /^我[^。！？]{0,6}(?:站|等|退|蹲|挪|绕|换|调|对焦|构图)/.test(s) && /(拍|快门|画框|取景)/.test(s);
+}
+
 const OPENING_BOILERPLATE = [
   '在这张照片里，',
   '在这张照片中，',
@@ -475,6 +522,38 @@ export function polishStory(raw: string): { story: string; notes: PolishNote[] }
     // 这种句子连着事实一起删掉，实测能删成空字符串。
     story = story.replace(new RegExp(phrase + '[是，,]{0,2}', 'g'), '');
     notes.push({ field: 'story', from: before, to: story, reason: '删掉套话「' + phrase + '」' });
+  }
+
+  // 0.8.10：把构图分析的起笔摘掉（提示词已禁，模型偶尔还会写）
+  const sentences = story.split(/(?<=[。！？])/).map((s) => s.trim()).filter(Boolean);
+  let droppedComposition = 0;
+  while (sentences.length > 1 && isCompositionOpening(sentences[0]!)) {
+    sentences.shift();
+    droppedComposition += 1;
+  }
+  if (droppedComposition > 0) {
+    story = sentences.join('');
+    notes.push({
+      field: 'story',
+      from: original,
+      to: story,
+      reason: `去掉开头的构图分析（${String(droppedComposition)} 句）`,
+    });
+  }
+
+  // 0.8.10：拍摄过程的句子整句删掉 —— 获奖图注从不写「我在拍」。
+  // 提示词 v15 已禁，但模型仍会写「我退了两步把两座塔收进框」「我在原地站了一会儿，
+  // 等一辆过路的车走远，才按快门」，这类句子既不是画面也不给信息，是最响的机器味。
+  const body = story.split(/(?<=[。！？])/).map((s) => s.trim()).filter(Boolean);
+  const withoutShooting = body.filter((s) => !isPhotoProcess(s));
+  if (withoutShooting.length >= 2 && withoutShooting.length !== body.length) {
+    story = withoutShooting.join('');
+    notes.push({
+      field: 'story',
+      from: original,
+      to: story,
+      reason: `删掉拍摄过程叙述（${String(body.length - withoutShooting.length)} 句）`,
+    });
   }
 
   // 摘完套话后可能留下残句（「，画面里的车流很多」），清掉开头的标点与短残句

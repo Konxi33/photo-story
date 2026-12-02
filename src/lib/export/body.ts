@@ -346,7 +346,10 @@ export function renderBlock(
         new Paragraph({
           // 0.8.8：竖构图照片按高度吃满时只有半幅宽，左对齐会在右半边留一大片白，
           // 看着像「图没放进去」。够宽就并左边线（画册惯例），明显偏窄就居中。
-          alignment: narrowImage ? AlignmentType.CENTER : AlignmentType.LEFT,
+          // 0.8.10：但「居中」只在网格路径里成立。Word 的画布版 / 单栏版是通栏文字，
+          // 标题、正文都从版心左边线起排，照片一居中就出现三条互不对齐的线
+          // （标题左、照片中、正文左），整页读起来像没排完 —— 所以流式一律左对齐。
+          alignment: flow || !narrowImage ? AlignmentType.LEFT : AlignmentType.CENTER,
           keepNext: ctx.sticky && !isTail,
           pageBreakBefore: lead.pageBreakBefore || undefined,
           spacing: { before: WORD_BODY.gapAfterImagePt * 20, after: 0, line: 240 },

@@ -75,6 +75,13 @@ const CLAUSE_FRAME = /[把被得]/;
  * 主谓 + 宾语的短句是合格的图注，不能一起打死。
  */
 const CLAUSE_HALF = /(只|一直|正在|已经|还在|都|也|又|就|才|从不|从没)(能|会|要|在|还)?(到|走|落|亮|灭|停|散|照|淌|流|过|进|出|开|合|翻|飘|倒|铺|爬|退|来|去)/;
+/**
+ * 「介词短语 + 位移/趋向补语」的半句：真机交过「光从缝里漏过来」这种一整句散文被压成七字标题。
+ * 画册目录里没有「从…里…过来」这种结构，它是被截断的句子。名词短语里的「从」很少带趋向补语，
+ * 所以「从窗边」「沿河的路」不会误伤。
+ */
+const CLAUSE_PREP =
+  /(从|往|向|朝|顺|沿)[^，,。]{1,10}(里|中|上|下|内|外|间|边|旁|前|后)[^，,。]{0,6}(来|去|过|落|漏|淌|流|进|出|升|降|散|照|爬|退|铺|飘|倒|翻|开|合|走|跑|飞|垂|挂)/;
 
 /**
  * 句子感：这批标题里最刺眼的那种「散文半句」。
@@ -89,6 +96,7 @@ export function looksLikeClause(title: string): boolean {
   if (/[的着了在是和与把被还也都就才又很更最]$/.test(t)) return true;
   if (CLAUSE_VERB.test(t) && t.includes('的')) return true;
   if (CLAUSE_HALF.test(t) && CLAUSE_VERB.test(t)) return true;
+  if (CLAUSE_PREP.test(t)) return true;
   // 人称代词起头还要带谓词骨架才算句子（「它站在雨里」是，「他乡的灯」不是）
   if (CLAUSE_LEAD.test(t) && (CLAUSE_VERB.test(t.slice(2)) || t.length > 6)) return true;
   // 逗号后面接一长段（「北岸，雨把牌子洗得发白」）：地名 + 时刻 只允许两段都短

@@ -57,14 +57,14 @@ export interface CanvasPlan {
 }
 
 /** 字号阶梯：从常规往下收，只为了让一页装得下 */
-const FONT_LADDER = [10.5, 9.5, 9, 8.5];
+export const FONT_LADDER = [10.5, 9.5, 9, 8.5];
 
 /** 块与块之间的基础间距（cm） */
 const GAP_BASE_CM = 0.5;
 /** 与照片相邻的块收得更紧一些（标题→图、图→正文） */
 const GAP_NEAR_IMAGE_CM = 0.32;
-/** 并排两栏之间的间隙（cm） */
-const CELL_GAP_CM = 0.36;
+/** 并排两栏之间的间隙（cm）。0.8.10：photo-layout.ts 按列重排时沿用同一个值 */
+export const CELL_GAP_CM = 0.36;
 /** 标签条高度（cm）：.glabel 的 6.4pt + 下边距 + 发丝线 */
 const LABEL_ROOM_CM = 0.5;
 /** 文字块左右余量（cm），与 pdf-grid 的 boxW 口径一致 */
@@ -343,8 +343,11 @@ function pack(input: PackInput): { rects: Rect[]; bottomCm: number } {
  *
  * 一行放得下时用「标签与内容同排」（inline）：标签占宽度、不占高度，
  * 否则画布里那些只有一行高的格子会被标签挤掉半行、末行被裁（0.8.4 的 clipped）。
+ *
+ * 0.8.10：改成 export，photo-layout.ts（PDF 照片页的自适应重排）也要用同一把尺子量
+ * 每一块的渲染高度 —— 量高度的算法只许有一份，否则「量的」和「画的」迟早对不上。
  */
-function measureCell(input: {
+export function measureCell(input: {
   id: PhotoBlockId;
   widthCm: number;
   fontPt: number;

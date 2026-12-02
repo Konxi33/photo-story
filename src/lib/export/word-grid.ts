@@ -858,8 +858,13 @@ export function buildCanvasBandsSection(params: CanvasBandsParams): (Paragraph |
     compact: true,
   });
 
-  const render = (list: PhotoBlockId[], widthCm: number, lead: boolean): (Paragraph | Table)[] => {
-    const ctx = mkCtx(widthCm);
+  const render = (
+    list: PhotoBlockId[],
+    widthCm: number,
+    lead: boolean,
+    overrideCtx?: BlockContext,
+  ): (Paragraph | Table)[] => {
+    const ctx = overrideCtx ?? mkCtx(widthCm);
     const out: (Paragraph | Table)[] = [];
     list.forEach((id, i) => {
       const isFirst = i === 0;
@@ -892,13 +897,145 @@ export function buildCanvasBandsSection(params: CanvasBandsParams): (Paragraph |
   // 画册里这种单张版都是把图版放在光学中心。
   // 0.8.9：按「图实际占多高」算剩余 —— 横构图被宽度卡住时会有余量，
   // 这时候把它对半分到页首和页底，一页就真的满了（原来是全堆在页底）。
+  // 0.8.10：竖构图的并排版式由下面自己算页心留白，这里不再重复补。
+  const imageWidthCm = Math.min(contentCm, imageFillCm * imageAspect);
+  const besideImage = imageWidthCm < contentCm - 6;
   const slackCm = contentHeightCm - headingCm - textHeightCm - imageFillCm;
-  if (slackCm > 1.4) {
+  if (slackCm > 1.4 && !besideImage) {
     out.push(spacerParagraph(Math.min(slackCm * 0.5, 6)));
   }
 
   const cellMargin = { top: 0, bottom: 0, left: 0, right: 0 };
-  for (const block of kept) {
+
+  /**
+   * 0.8.10：竖构图照片只有半幅宽 —— 右边那半页白是整个 Word 版最扎眼的空白。
+   * 量出来这页的图确实窄（图宽 < 版心宽 − 6cm）时改成真正的两栏画册页：
+   *
+   *    标题
+   *    ┌ 照片 ──────┬ 正文 …                     ┐
+   *    │            │ 参数 · 拍摄手法 · 评分      │
+   *    │            │ 标签 / 氛围 / 无障碍        │
+   *    └────────────┴────────────────────────────┘
+   *    类别
+   *
+   * 竖构图照片本来就该独占一栏，文字另起一栏往下走 —— 这是画册里最常见的跨页方式。
+   * 之前「上图下字」的排法在竖构图上会留下一条贯穿整页的右半页白，
+   * 一张张翻过去就是「每页都空一半」。
+   * 横构图照片本来就是通栏大图，走原来的「图 + 两栏区」不变。
+   */
+  /**
+   * 并排时照片能长到整页高（只留标题和一指尖呼吸）——文字已经挪到右栏，
+   * 图变高、页就排满了。
+   */
+  /** 窄图并排时，文字那栏的阅读顺序：先正文，再参数/手法，最后元数据。 */
+  const NARROW_ORDER: PhotoBlockId[] = [
+    'story',
+    'params',
+    'exif',
+    'technique',
+    'score',
+    'advice',
+    'tags',
+    'mood',
+    'alt',
+    'category',
+  ];
+  const narrowRank = (id: PhotoBlockId): number => {
+    const i = NARROW_ORDER.indexOf(id);
+    return i < 0 ? NARROW_ORDER.length : i;
+  };
+
+  const renderWithFrame = (
+    list: PhotoBlockId[],
+    widthCm: number,
+    lead: boolean,
+    frameHeightCm: number,
+  ): (Paragraph | Table)[] => {
+    if (Math.abs(frameHeightCm - imageHeightCm) < 0.01) return render(list, widthCm, lead);
+    const ctx = mkCtx(widthCm);
+    return render(list, widthCm, lead, {
+      ...ctx,
+      imageRoomCm: frameHeightCm,
+      imageFrame: { widthCm, heightCm: frameHeightCm },
+    });
+  };
+
+  for (let i = 0; i < kept.length; i += 1) {
+    const block = kept[i];
+    const next = kept[i + 1];
+    const narrowPair =
+      'wide' in block && block.wide.id === 'image' && besideImage && next && 'region' in next;
+    if (narrowPair && next && 'region' in next) {
+      const region = next.region;
+      const textIds = [...region.left, ...region.right]
+        .map((c) => c.id)
+        .sort((a, b) => narrowRank(a) - narrowRank(b));
+      /**
+       * 竖构图这一页的两栏比例，按「让照片能长高」来定，而不是按画布上原来的左栏宽。
+       * 文字挪到右边之后左栏不再需要给正文留位置，所以照片可以吃更宽的一栏。
+       *
+       * 0.8.10：右栏宽度反过来由「文字在满页高度里放得下」推出来 ——
+       * 从 6.4cm 起一路收窄，取第一个「文字高度 ≤ 版心高 − 标题」的宽度，
+       * 剩下的全部给照片。竖构图照片于是能长到 20cm 以上，页面自然排满；
+       * 硬性下限 4.9cm（约 17 个汉字一行，再窄就断得稀碎）。
+       */
+      const aspect = Math.max(0.2, imageAspect);
+      const fullHCm = contentHeightCm - headingCm - 0.4;
+      const maxTextCm = contentCm - Math.max(contentCm * 0.45, 0.25);
+      let rightW = maxTextCm;
+      for (let cand = 6.4; cand >= 4.9; cand -= 0.2) {
+        if (cand > maxTextCm) continue;
+        const textH = textIds.reduce((sum, id) => sum + estimateCm(id, cand - 0.25), 0);
+        if (textH <= fullHCm) {
+          rightW = cand;
+          break;
+        }
+        rightW = cand;
+      }
+      rightW = Math.min(maxTextCm, Math.max(4.9, rightW));
+      // 照片能长到满页高时，按满页高反推它要多宽；拿不到那么宽就让右栏来兜。
+      const leftW = contentCm - rightW;
+      const imageHCm = Math.min(fullHCm, (leftW - 0.25) / aspect);
+      const leftTwips = Math.round(leftW * 567);
+      const rightTwips = Math.round(rightW * 567);
+      const imageKids = renderWithFrame(['image'], leftW - 0.25, false, imageHCm);
+      const textKids = render(textIds, rightW - 0.25, false);
+      // 整块内容在页心里居中：图 + 文两栏取高者，上下留一样的白 ——
+      // 顶死页首、底下空一大片，翻过去就是「这页没排完」。
+      const textHCm = textIds.reduce((sum, id) => sum + estimateCm(id, rightW - 0.25), 0);
+      const blockHCm = Math.max(imageHCm, textHCm + 0.4);
+      const padCm = Math.max(0, Math.min(5.5, (contentHeightCm - headingCm - blockHCm) / 2));
+      if (padCm > 0.6) out.push(spacerParagraph(padCm));
+      out.push(
+        new Table({
+          width: { size: Math.round(contentCm * 567), type: WidthType.DXA },
+          layout: TableLayoutType.FIXED,
+          columnWidths: [leftTwips, rightTwips],
+          borders: NO_BORDERS,
+          rows: [
+            new TableRow({
+              cantSplit: false,
+              children: [
+                new TableCell({
+                  width: { size: leftTwips, type: WidthType.DXA },
+                  verticalAlign: VerticalAlign.TOP,
+                  margins: { ...cellMargin, right: COLUMN_GAP_TWIPS },
+                  children: imageKids.length > 0 ? imageKids : [new Paragraph({ text: '' })],
+                }),
+                new TableCell({
+                  width: { size: rightTwips, type: WidthType.DXA },
+                  verticalAlign: VerticalAlign.TOP,
+                  margins: { ...cellMargin, left: COLUMN_GAP_TWIPS },
+                  children: textKids.length > 0 ? textKids : [new Paragraph({ text: '' })],
+                }),
+              ],
+            }),
+          ],
+        }),
+      );
+      i += 1; // 这个 region 已经吃掉了
+      continue;
+    }
     if ('wide' in block) {
       out.push(...render([block.wide.id], contentCm, false));
       continue;

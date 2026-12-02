@@ -24,7 +24,8 @@
 import { formatCamera, formatExifLine } from '@/lib/image/exif';
 import type { ExportSettings, Photo, PhotoAnalysis, Technique } from '@/types/domain';
 
-import { planCanvasPage } from './canvas';
+import { planCanvasPage, type CanvasCell } from './canvas';
+import { planPhotoFlow, type PhotoFlowCell } from './photo-layout';
 import { bodyFontOption, headFontOption } from './bookStyle';
 import { blockNeedCm, type ItemPlan } from './layout';
 import { tidyParam } from './params';
@@ -585,6 +586,27 @@ export function buildGridPhotoPage(params: GridPageParams): string {
     aspect,
   });
 
+  // 0.8.10：在画布几何之上再跑一层「自适应重排」。
+  // 画布定的是**左右分栏的意图**（哪些块并排、照片在哪边），纵向高度交给真实内容：
+  // 空块不占位、照片按真实画幅放大到版心 62%、竖图靠左贴边、余量先喂照片再匀给间距。
+  // 画布几何仍然保留：重排装不下（让块让到底也不行）时原样退回，绝不多印一页。
+  const canvasItems = settings.grid?.items ?? [];
+  const flow =
+    canvasItems.length > 0
+      ? planPhotoFlow({
+          photo,
+          settings,
+          items: canvasItems,
+          cols: settings.grid?.cols ?? 12,
+          contentCm: params.contentCm,
+          pageHeightCm,
+          aspect,
+          index,
+        })
+      : null;
+  const useFlow = Boolean(flow && flow.fits && flow.cells.length > 0);
+  const cells: (CanvasCell | PhotoFlowCell)[] = useFlow && flow ? flow.cells : plan.cells;
+
   const ctx: ItemContext = {
     photo,
     index,
@@ -595,7 +617,7 @@ export function buildGridPhotoPage(params: GridPageParams): string {
     sans: headFontOption(settings.headFont).css,
   };
 
-  const cellsHtml = plan.cells
+  const cellsHtml = cells
     .map((cell) => {
       const fig = cell.id === 'image';
       const label = fig ? '' : MODULE_LABEL[cell.id] ?? '';
