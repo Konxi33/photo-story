@@ -61,6 +61,14 @@ export interface AnalyzeStyleOptions {
    * 文案要跟着版面走 —— 极简画册只有一行图注，就不该产出 200 字正文。
    */
   pageHint?: string;
+  /**
+   * 0.9.2（v17）：这一批前面几张已经用掉的起手方式，折成一句约束随本张下发。
+   *
+   * 由 `src/lib/ai/batch-context.ts` 的 `buildBatchContextHint()` 生成，
+   * 由 `src/lib/ai/client-queue.ts` 在每张之前按已完成的正文现数。
+   * 不传时提示词与 v16 逐字相同（见 `buildAnalyzePrompt`）。
+   */
+  batchHint?: string;
 }
 
 
@@ -416,7 +424,44 @@ export interface AppSettings {
    * 关掉后不量也不调模型。
    */
   exportAudit?: boolean;
+
+  /* ------------------------------------------------------------------ *
+   * 0.9.2：界面 / 交互偏好
+   * 这些字段由 src/lib/ui-prefs.ts 落成 <html data-*> 属性，
+   * CSS 侧的选择器约定见该文件顶部注释。老数据缺字段时按
+   * DEFAULT_APP_SETTINGS 回退（mergeAppSettings 负责合并）。
+   * ------------------------------------------------------------------ */
+
+  /** 0.9.2：界面密度（操作行高、卡片内边距）→ data-density */
+  uiDensity?: UiDensity;
+  /** 0.9.2：侧栏滚动条（随滚动浮现 / 一直显示）→ data-rail-scrollbar */
+  railScrollbar?: RailScrollbar;
+  /** 0.9.2：侧栏宽度（窄 / 标准 / 宽）→ data-rail-width */
+  railWidth?: RailWidth;
+  /** 0.9.2：滚动时自动隐藏顶栏（默认关）→ data-auto-hide-header */
+  autoHideHeader?: boolean;
+  /** 0.9.2：圆角强度（柔和 / 标准 / 锋利）→ data-corner */
+  cornerStyle?: CornerStyle;
+  /** 0.9.2：照片墙悬停放大（默认开）→ data-wall-hover-zoom */
+  wallHoverZoom?: boolean;
+  /** 0.9.2：照片库单击行为（打开编辑 / 仅选中）→ data-photo-click */
+  photoClickAction?: PhotoClickAction;
 }
+
+/** 0.9.2：界面密度，宽松 = 行更高留白更多 */
+export type UiDensity = 'relaxed' | 'normal' | 'compact';
+
+/** 0.9.2：侧栏滚动条显示策略 */
+export type RailScrollbar = 'auto' | 'always';
+
+/** 0.9.2：侧栏宽度档位 */
+export type RailWidth = 'narrow' | 'normal' | 'wide';
+
+/** 0.9.2：圆角强度档位 */
+export type CornerStyle = 'soft' | 'normal' | 'sharp';
+
+/** 0.9.2：照片库单击行为 */
+export type PhotoClickAction = 'edit' | 'select';
 
 /** AI 服务商预设 */
 export type AiProvider = 'deepseek' | 'zhipu' | 'custom';

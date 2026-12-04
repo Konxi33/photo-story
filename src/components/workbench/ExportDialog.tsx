@@ -29,12 +29,11 @@ import {
   Plus,
   Presentation,
   Printer,
-
+  ScanLine,
 } from 'lucide-react';
 import { toast } from 'sonner';
 
-import { Button } from '@/components/ui/button';
-import {
+import { Button } from '@/components/ui/button';import {
   Dialog,
   DialogContent,
   DialogDescription,
@@ -45,7 +44,6 @@ import {
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Label } from '@/components/ui/label';
-import { Progress } from '@/components/ui/progress';
 import { Segmented } from '@/components/ui/segmented';
 import {
   Select,
@@ -107,6 +105,7 @@ import {
 import { ExportPresetBar } from '@/components/workbench/ExportPresetBar';
 import { ExportPreflight } from '@/components/workbench/ExportPreflight';
 import { ExportHistoryList } from '@/components/workbench/ExportHistoryList';
+import { ExportProgressPanel } from '@/components/workbench/ExportProgress';
 import {
   DEFAULT_FILE_NAME_TEMPLATE,
   FILE_NAME_TOKENS,
@@ -121,11 +120,12 @@ import {
 } from '@/lib/export/history';
 import { blockHint, runPreflight, type PreflightItem } from '@/lib/export/preflight';
 import { FORMAT_TEXT, exportQueue, readLastChoice, writeLastChoice } from '@/lib/export/last-used';
-import { cn, formatBytes } from '@/lib/utils';
+import { cn, formatBytes, formatDuration } from '@/lib/utils';
 import type {
   AppSettings,
   ExportProgress,
   ExportSettings,
+  ExportStage,
   FrameStyle,
   ImageQuality,
   LayoutMode,
@@ -267,7 +267,11 @@ export function ExportDialog({
 
   const [exporting, setExporting] = useState(false);
   const [progress, setProgress] = useState<ExportProgress | null>(null);
-  const [detail, setDetail] = useState<string | null>(null);
+  /** 0.9.2：导出耗时 —— 印前等待最难受的是「不知道还要多久」，给个真实秒数比转圈稳 */
+  const [startedAt, setStartedAt] = useState<number | null>(null);
+  const [elapsed, setElapsed] = useState(0);
+  /** 上一次导出实际花掉的毫秒数（面板关掉后 elapsed 归零，总结条要留住这个数） */
+  const [lastRunMs, setLastRunMs] = useState(0);
 
   // 0.8.9：导出体检 —— 导完立刻量版面，再让模型看一眼
   const [auditReport, setAuditReport] = useState<ExportAuditReport | null>(null);
@@ -321,6 +325,20 @@ export function ExportDialog({
       setRevealAfter(await readRevealAfterExport());
     })();
   }, [open]);
+
+  /** 0.9.2：导出中每秒刷一次已用时间 —— 三十张的册子排一次要几十秒，光转圈太慌 */
+  useEffect(() => {
+    if (!exporting) {
+      setElapsed(0);
+      return;
+    }
+    const from = startedAt ?? Date.now();
+    setElapsed(Math.round((Date.now() - from) / 1000));
+    const timer = window.setInterval(() => {
+      setElapsed(Math.round((Date.now() - from) / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [exporting, startedAt]);
 
   useEffect(() => {
     if (!open) return;
@@ -386,7 +404,6 @@ export function ExportDialog({
     if (!open) return;
     applySettings(project.exportSettings);
     setProgress(null);
-    setDetail(null);
     setResults([]);
     setRunStep(null);
     setIgnoredChecks([]);
@@ -688,6 +705,13 @@ export function ExportDialog({
     prefix: string,
   ): Promise<RunResult> => {
     const tag = FORMAT_TEXT[target];
+    /**
+     * 0.9.2：统一收阶段回调。prefix 是「第 2/3 个 · PDF 导出中 · 」这种串行前缀；
+     * 详情文案直接进 progress.detail，进度面板会单独一行显示。
+     */
+    const stage = (s: ExportStage, message: string, detail?: string): void => {
+      setProgress({ stage: s, current: 0, total: 0, message: prefix + message, detail });
+    };
     try {
       if (target === 'docx') {
         const result = await exportToDocx({
@@ -729,12 +753,14 @@ export function ExportDialog({
           settings,
           imageEdge: imageQuality === 'ultra' ? 2200 : imageQuality === 'high' ? 1600 : 1100,
           outputDir,
+          onStage: stage,
           onProgress: (done, total) =>
             setProgress({
               stage: 'rendering',
               current: done,
               total,
               message: prefix + `正在生成第 ${done}/${total} 页…`,
+              detail: '每页的文字与图片按版心落位',
             }),
         });
         const downloadPath = result.failedReason
@@ -759,12 +785,14 @@ export function ExportDialog({
         settings,
         chapters,
         outputDir,
+        onStage: stage,
         onProgress: (done, total) =>
           setProgress({
             stage: 'encoding',
             current: done,
             total,
             message: prefix + `正在准备第 ${done}/${total} 张…`,
+            detail: '按导出精度重编码，套相框与水印',
           }),
       });
       if (!result.ok) {
@@ -809,9 +837,11 @@ export function ExportDialog({
     reset: boolean,
   ): Promise<void> => {
     if (targets.length === 0) return;
+    const runStartedAt = Date.now();
     setExporting(true);
+    setStartedAt(runStartedAt);
+    setLastRunMs(0);
     setProgress(null);
-    setDetail(null);
     if (reset) setResults([]);
 
     const collected: RunResult[] = [];
@@ -871,18 +901,23 @@ export function ExportDialog({
     }
 
     setExporting(false);
+    setStartedAt(null);
+    setLastRunMs(Date.now() - runStartedAt);
     clearImageCache();
 
     if (failed.length > 0) return;
     if (collected.length === 0 || collected.every((row) => row.canceled)) return;
 
-    // 全部成功才关面板；体检只对 PDF 弹一次（三种格式都弹会连着抢焦点）
+    // 全部成功才关面板。0.9.2：体检原来只对 PDF 弹 —— 但 Word 才是大家真正发出去的那份，
+    // PPT 又有版式最多（book/split/stacked/full）的一种，跳过它们等于把最该量的漏了。
+    // 仍然只弹一次：优先 PDF（打印用，量得最全），否则取队列里第一个带报告的。
     onOpenChange(false);
-    const pdf = succeeded.find((row) => row.format === 'pdf');
-    if (auditOn && pdf?.report) {
-      setAuditReport(pdf.report);
-      setAuditFileName(pdf.fileName || pdf.report.fileName);
-      setAuditFilePath(pdf.filePath);
+    const audited = succeeded.find((row) => row.format === 'pdf' && row.report)
+      ?? succeeded.find((row) => row.report);
+    if (auditOn && audited?.report) {
+      setAuditReport(audited.report);
+      setAuditFileName(audited.fileName || audited.report.fileName);
+      setAuditFilePath(audited.filePath);
       setAuditOpen(true);
     }
   };
@@ -962,6 +997,20 @@ export function ExportDialog({
   };
 
   const isWordLike = format !== 'pptx';
+
+  /** 0.9.2：总结条用的几个数（一次导出可能成功 1–3 个格式） */
+  const doneCount = results.filter((row) => row.ok).length;
+  const totalPages = results.reduce((sum, row) => sum + (row.ok && row.pages ? row.pages : 0), 0);
+  const totalBytes = results.reduce((sum, row) => sum + (row.ok && row.bytes ? row.bytes : 0), 0);
+
+  /** 从结果区或历史里打开某一份的体检单 */
+  const openAuditFor = (row: RunResult): void => {
+    if (!row.report) return;
+    setAuditReport(row.report);
+    setAuditFileName(row.fileName || row.report.fileName);
+    setAuditFilePath(row.filePath);
+    setAuditOpen(true);
+  };
 
   /** 用一张真实照片试算：图上还能剩多高、会不会被迫让位 */
   const pageFit = useMemo(() => {
@@ -1819,19 +1868,11 @@ export function ExportDialog({
         </div>
 
         {exporting && (
-          <div className="grid gap-1.5">
-            <Progress
-              value={
-                progress && progress.total > 0
-                  ? Math.round((progress.current / progress.total) * 100)
-                  : 0
-              }
-              className="h-1.5"
-            />
-            <p className="text-[12.5px] text-ink-faint">
-              {(progress?.message ?? '准备中…') + (detail ? ' · ' + detail : '')}
-            </p>
-          </div>
+          <ExportProgressPanel
+            progress={progress}
+            label={runStep ? `第 ${runStep.index + 1}/${runStep.total} 个` : undefined}
+            elapsedSec={elapsed}
+          />
         )}
 
         <p
@@ -1877,6 +1918,28 @@ export function ExportDialog({
             它们自己也会长高（预检展开、历史有 30 条），所以给个上限自己滚，
             否则会把「开始导出」挤到面板外面去——按钮看不见比多一条滚动条严重得多 */}
         <div className="grid max-h-[40vh] shrink-0 gap-2 overflow-y-auto overscroll-contain pr-1">
+          {/* 0.9.2：这次导出的总结条 —— 一个格式一条结果，但用户真正想知道的是
+              「一共几个文件、多少页、多大、花了多久」。以前这些数字散在三条里得自己数。 */}
+          {results.length > 0 && (
+            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 rounded-lg border border-line/50 bg-surface/60 px-2.5 py-1.5 text-[11.5px] text-ink-faint">
+              <span className="font-medium text-ink-soft">
+                {doneCount > 0 ? `已导出 ${doneCount} 个格式` : '这次没有导出成功的格式'}
+              </span>
+              {totalPages > 0 && <span>共 {totalPages} 页</span>}
+              {totalBytes > 0 && <span>{formatBytes(totalBytes)}</span>}
+              {lastRunMs > 0 && <span>用时 {formatDuration(lastRunMs)}</span>}
+              {results.some((row) => row.report) && (
+                <button
+                  type="button"
+                  onClick={() => openAuditFor(results.find((row) => row.report)!)}
+                  className="ml-auto inline-flex items-center gap-1 rounded px-1 py-0.5 text-ink-soft transition-colors hover:text-ink"
+                >
+                  <ScanLine className="size-3" aria-hidden />
+                  看导出体检
+                </button>
+              )}
+            </div>
+          )}
           {results.length > 0 && (
             <ul className="grid gap-1 rounded-xl border border-line/60 bg-surface-2/40 p-1.5">
               {results.map((row) => {

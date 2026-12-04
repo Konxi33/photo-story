@@ -55,6 +55,9 @@ const AnalyzeRequestSchema = z
           .optional(),
         existingTitles: z.array(z.string().max(40)).max(200).optional(),
         pageHint: z.string().max(400).optional(),
+        // 0.9.2：同批前面几张已经用掉的起手方式（buildBatchContextHint 生成），
+        // 由 client-queue 每张现算后随 style 一起发上来，服务端原样塞进提示词。
+        batchHint: z.string().max(1200).optional(),
       })
       .optional(),
   })
@@ -145,6 +148,9 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       mimeType: req.mimeType,
       userDescription: req.userDescription,
       style: req.style,
+      // 0.9.2：批次约束跟着 style 一起上来，单独取出来传给提示词；
+      // 不传时 buildAnalyzePrompt 的产物与 v16 逐字相同。
+      batchHint: req.style?.batchHint,
     });
 
     // 0.8.0：把同批已占用的标题传下去，收尾时才能把「空椅 / 一把空椅」这类近义改写换掉

@@ -51,6 +51,24 @@
 //    连续两次、超过一半、时间起手三分之一、字数档轮换、句式骨架最多两次），
 //    与 src/lib/ai/quality-gate.ts 的整批判定一一对应。
 //
+// v17（0.9.2）：v16 把「模板」按形态列全了，但模型还是**一套写法套所有照片**：
+// 静物按动态写、决定性瞬间按静物写、幽默巧合被写成意义说明。这一版不再补禁令，
+// 补齐的是**前置判断**——先认这帧属于哪种局面，再用那种局面的写法：
+// 1) 新增《落笔前先判局面》整段（src/lib/ai/situation.ts 的 formatSituationGuide()），
+//    七种局面：决定性瞬间 / 静物 / 人物关系 / 空间结构 / 时间痕迹 / 幽默巧合 / 抽象构成。
+//    每种给「怎么认（可数判据）」「怎么写」「照这样写（正例）」「不许这样写（失败例）」。
+//    七条失败例各对应 quality-gate 新增的一个判定码，写错当场能在本地被拦下来：
+//    预告未来→STORY_ANTICIPATION、清点罗列→STORY_LISTING、读心→STORY_OFF_CANVAS、
+//    解释因果→STORY_CAUSAL_TELL、地点+状态开头→STORY_PLACE_STATE_OPENING、
+//    抽象美学名词→STORY_ABSTRACT_NOUN（空间结构那条复用既有的构图判定）。
+// 2) 故事的「五种句子」升级成「局面决定用哪几种句子」——菜单还是那五条，
+//    但选法不再随机：静物以证据句 + 痕迹句为主，决定性瞬间以对照句 + 收束句为主。
+// 3) 评分与文案的一致性进本地自检：85 分以上不许出现「构图失衡 / 可惜 / 主体不清」，
+//    60 分以下不许出现「无可挑剔 / 教科书」，高分却建议重拍也算矛盾
+//    （COPY_SCORE_TONE_MISMATCH / COPY_SCORE_PRAISE_ON_LOW / COPY_SCORE_ADVICE_ON_HIGH）。
+// 4) 生成后新增确定性二次精修 repairStory：只做「整句删掉」（结尾升华句、器材/拍摄过程句），
+//    不新增一个字，删完必须问题数严格变少才采用，否则退回原文。
+//
 // v7（0.7.5）：v6 的三句分工把节奏写死了 —— 每篇都是「先报时间、再讲动作、最后给判断」，
 // 读十条就腻，用户反馈「太普通、太难看、太人机」。v7 的改法：
 // 1) 标题给六种可复用的命名工艺（器物 / 刻度 / 方位反差 / 人的痕迹 / 数量 / 动作残留），
@@ -63,7 +81,7 @@
 //
 // 字数上限不在这里管：由 schema.ts 归一化与 polish.ts 兜底。
 
-export const PROMPT_VERSION = 'v16' as const;
+export const PROMPT_VERSION = 'v17' as const;
 
 import {
   TITLE_BANNED_WORDS,
@@ -74,6 +92,7 @@ import {
   getTitleStyle,
 } from '@/config/styles';
 import { TITLE_SHAPE_LABELS, commaTemplateCount, countTitleShapes, looksLikeDashTemplate, type TitleShape } from '@/lib/ai/title-doctor';
+import { formatSituationGuide } from '@/lib/ai/situation';
 import type { AnalyzeStyleOptions } from '@/types/domain';
 
 export const SYSTEM_PROMPT = `你是一位给摄影画册写图注的编辑，也写短篇的图文随笔。你的活儿是：看一张照片，写一段短文字，再给这一页起一个名字。
@@ -160,6 +179,8 @@ export const SYSTEM_PROMPT = `你是一位给摄影画册写图注的编辑，�
 
 交付前把这一批标题竖排成一列读一遍：**像不像展厅墙上的作品名？** 像图注、像标签、像文件名、像一句被截断的散文 —— 重写。
 
+${formatSituationGuide()}
+
 【故事工艺：五种句子，至少用三种，顺序自己排】
 A. 证据句：画面里能指出来的具体物 —— 位置、数量、颜色、上面写的字。
    「左边那只鞋的鞋带开了，另一只系着双结。」
@@ -202,8 +223,24 @@ E. 收束句：停在物件上，不总结，不下结论。
 15. 开头不许是「地点 + 状态」（「桥上，风很大」「巷子里，下了雨」）——那是把时间模板换了个壳，
     同一批里照样全部一个模子。要报地点就报得具体（「第三个桥墩的检修梯上挂着一条毛巾」）。
 16. 不许在结尾追加一句「总括」，也不许用破折号引出结论（「——这就是生活」）。
+17. 先判局面再落笔（见上【落笔前先判局面】）：七种里挑一种，用那一种的写法。
+    判错的六种典型形态都能被本地数出来，出现即不合格：
+    · 把已经发生的事写成预告（「马上就要」）—— 决定性瞬间，写成卡在中间的那一半；
+    · 一句话清点四样以上东西（顿号三个以上）—— 静物，写其中两件的关系；
+    · 替画面里的人想事情（「心里其实」「他知道」）—— 人物关系，只写位置差与动作差；
+    · 替画面解释因果或笑点（「有趣的是」「之所以」）—— 幽默巧合，并排写出来就停；
+    · 开头「地点，状态」（「厨房里，很安静」）—— 时间痕迹，从物上的痕迹写起；
+    · 用抽象审美词代替形状（「秩序」「韵律」「几何感」）—— 抽象构成，写方向、长短、颜色。
+18. 局面决定用哪几种句子（五种句子还是至少三种，但不必平均分配）：
+    静物 → 证据句 + 痕迹句；决定性瞬间 → 对照句 + 收束句；
+    人物关系 → 位置句 + 证据句；时间痕迹 → 痕迹句 + 证据句；
+    空间结构 → 证据句 + 位置句；幽默巧合 → 对照句 + 证据句；抽象构成 → 证据句 + 收束句。
+19. 分数与评价要一个口径：85 分以上不许出现「构图失衡」「可惜」「主体不清」这类否定判断，
+    也不许建议重拍；60 分以下不许出现「无可挑剔」「教科书」「惊艳」。写得再好，前后打架也判不合格。
 
 写完自己过一遍（不合格就重写，别交草稿）：
+· **局面**：这一帧属于七种里的哪一种？现在的写法是不是那一种的写法？
+  （静物写出心思、抽象写出时间、巧合写出解释 —— 都是判错了局面，整段重写。）
 · 标题：它给这帧的**局面**起了个名字，还是把画面讲了一遍、顺手抒了个情？
   是完整句子、是破折号模板（X—Y）、是车牌/型号/文件名、是一串标签词 —— 都不合格，重写。
 · 标题：把这一批标题竖着排开看 —— 是不是同一个字数、同一种断句、同一个起手方式？
@@ -259,7 +296,8 @@ const STRUCTURE_RULES = `【结构硬指标（做不到就重写，这几条比�
    做不到两处，说明你只是在描述「一张照片的普遍气氛」，不是在写这一张。
 3. 至少一处「别人容易漏掉的小细节」：绳结、鞋带、反光里的影子、桌上多出来的一只碗、贴歪的价签。
    这一条是整段文字的证明——没有它，读起来一定像模型写的。
-4. 句子从五种里挑（证据 / 在场 / 对照 / 痕迹 / 收束），至少三种，顺序自己排。
+4. 句子从五种里挑（证据句 / 位置句（旧称在场句）/ 对照句 / 痕迹句 / 收束句），至少三种，顺序自己排；
+   先按【落笔前先判局面】定下这一帧属于哪一种局面，再决定这五种里优先用哪几种。
    不许每篇都按「先报时间 → 再讲动作 → 最后判断」这个顺序走；同一批里以时间开头的不能超过三分之一。
 5. 结尾必须停在一个具体物件或动作上。不许用抽象名词收束（「……之美」「……之间」「……的温柔」「……的答案」）。
 6. 不许连用两个比喻；全篇比喻最多一处，且不许用「仿佛 / 似乎 / 宛如 / 犹如」。
@@ -410,6 +448,7 @@ export const USER_PROMPT_TEMPLATE = `请观察这张照片，输出严格 JSON�
 12. 标题字数按【本次写作要求】的「标题字数」区间（不是 1–14 字），只用指定的那一种命名法；不许写成完整句子、不许写成破折号模板（X—Y）、不许写成道具标签、不许拿文件名/编号/参数当标题、不加引号书名号。
 13. story 不许写成「描述画面 → 抒情 → 升华」三段式。心里填一句「这帧里有一处说不上来的地方，是 ___」，前两句之内填不上就是三段式，重写。
 14. 同一批照片之间不许重复句式：起手方式（一件东西 / 一个动作 / 一格时间 / 别人的痕迹 / 一处错位）不许连着两次一样，任何两种加起来不超过一半；标题的句式骨架同一种最多两次；两字标题不超过三分之一。
+15. 落笔前先把这一帧判进七种局面之一（决定性瞬间 / 静物 / 人物关系 / 空间结构 / 时间痕迹 / 幽默巧合 / 抽象构成），再用那一种的写法（判据与正反例见【落笔前先判局面】）。判错局面比写错句子更严重，整段重写。
 
 评分要求（score）：
 - 先判场景再评分：daylight 白天 / lowkey 暗调（夜景、烟花、舞台、烛光、剪影、星空）/ highkey 高调（雪景、雾天、白背景）/ backlit 逆光 / macro 微距 / street 纪实 / still 静物建筑。
@@ -427,7 +466,13 @@ export const USER_PROMPT_TEMPLATE = `请观察这张照片，输出严格 JSON�
 - 反虚高自检（必须执行）：给分前先在心里列出这张照片的 3 个扣分点（曝光、对焦、噪点、畸变、主体不明确、边缘杂物、色偏、构图失衡…），每一个扣分点至少扣 2 分。若六项全部 ≥88，说明扣分不足，请把最低的三项再各降 3–6 分后重新计算总分。
 - 反虚低自检：总分低于 75 时，必须能一句话说清「它作为一张照片哪里失败了」。说不清就是被题材或明暗风格带偏了（把烟花当欠曝、把剪影当死黑、把雾天当发灰），按场景重新给 lighting 与 color 再算总分；夜间与暗调题材的天然上限不应低于 82。
 - 只有同时具备「明确的主体 + 有意图的光线 + 无技术瑕疵」才可能 ≥88；缺一项就应落在 75–85。
-- scoreAdvice 必须指向扣分最多的小项，给可执行动作（如「机位再低 30cm，让栏杆成为引导线」），不要写「多练习」这类空话。` as const;
+- scoreAdvice 必须指向扣分最多的小项，给可执行动作（如「机位再低 30cm，让栏杆成为引导线」），不要写「多练习」这类空话。
+- 分数与文字必须同口径（这条会在本地被逐字检查）：
+  · overall ≥85 时，whyGood 里不许出现「构图失衡 / 主体不清 / 可惜 / 遗憾 / 美中不足」这类否定判断，
+    也不许在 improve 里建议重拍或用「废片」这样的词 —— 85 分的照片不该被劝重拍。
+  · overall ≤60 时，whyGood 里不许出现「无可挑剔 / 惊艳 / 教科书 / 顶级」这类满分表扬 ——
+    分数低就老实说低在哪。
+  · 一段文字里既夸又贬不算矛盾（好片也有小瑕疵），矛盾只指「分数档」与「评价档」对不上。` as const;
 
 export const MANUAL_DESCRIPTION_SUFFIX = `补充说明：本次无法直接查看图片，以下是拍摄者对照片的文字描述。请仅依据这段描述完成上述字段，信息不足处使用「推测」「可能」等克制表达，不要补写描述中不存在的内容。` as const;
 
@@ -435,10 +480,21 @@ export interface BuildAnalyzePromptOptions {
   hasImage: boolean;
   userDescription?: string;
   style?: AnalyzeStyleOptions;
+  /**
+   * 0.9.2（v17）：批次写作前的约束注入 —— 这一批前面几张已经用掉的起手方式。
+   *
+   * 由 src/lib/ai/batch-context.ts 的 buildBatchContextHint() 生成（统计口径与
+   * quality-gate 的 auditBatch 共用 openingKindOf，不会自相矛盾）。
+   *
+   * 链路由此到端：client-queue 每张之前现算 → AnalyzeStyleOptions.batchHint →
+   * api/analyze 的 style 白名单 → server/provider.ts 的 AnalyzeImageParams.batchHint →
+   * 这里。不传时行为与 v16 完全一致（prompt 里不会多出一个字）。
+   */
+  batchHint?: string;
 }
 
 /** 把风格选项拼成一段“本次写作要求”，没有传就用默认风格 */
-function buildStyleBlock(style?: AnalyzeStyleOptions): string {
+function buildStyleBlock(style?: AnalyzeStyleOptions, batchHint?: string): string {
   const title = getTitleStyle(style?.titleStyle);
   const narrative = getNarrativeStyle(style?.narrativeStyle);
   const length = getStoryLength(style?.storyLength);
@@ -572,13 +628,22 @@ function buildStyleBlock(style?: AnalyzeStyleOptions): string {
     );
   }
 
+  // 0.9.2（v17）：批次写作前的约束注入 —— 前几张已经用掉的起手方式。
+  // 放在最后，是因为它会推翻上面「四种起笔轮换」里的若干选项，越靠后越管用。
+  const batch = batchHint?.trim() ?? '';
+  if (batch) {
+    lines.push('', batch);
+  }
+
   return lines.join('\n');
 }
 
 export function buildAnalyzePrompt(options: BuildAnalyzePromptOptions): string {
   const { hasImage, userDescription } = options;
   const description = userDescription?.trim() ?? '';
-  const styleBlock = buildStyleBlock(options.style);
+  // 0.9.2（v17）：批次约束是一段可选的追加块，不传时（undefined / 空白）prompt 与 v16 逐字相同
+  const batchHint = options.batchHint?.trim() ?? '';
+  const styleBlock = buildStyleBlock(options.style, batchHint);
 
   if (hasImage) {
     return `${USER_PROMPT_TEMPLATE}\n\n${styleBlock}\n\n照片随本条消息附带，请直接观察后输出 JSON。`;

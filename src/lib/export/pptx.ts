@@ -12,7 +12,7 @@
 
 import { AssetRepository } from '@/lib/db';
 import { formatDate } from '@/lib/utils';
-import type { ExportSettings, Photo, Project } from '@/types/domain';
+import type { ExportSettings, ExportStage, Photo, Project } from '@/types/domain';
 
 import { bodyFontOption, headFontOption, paperTintOption } from './bookStyle';
 import {
@@ -113,6 +113,8 @@ export interface ExportPptxParams {
   /** 相框与水印设置 */
   settings?: ExportSettings;
   onProgress?: (done: number, total: number) => void;
+  /** 0.9.2：真实阶段（准备 → 排版 → 写 XML/动效 → 存盘） */
+  onStage?: (stage: ExportStage, message: string, detail?: string) => void;
   /** 0.5.4：固定导出目录 */
   outputDir?: string;
 }
@@ -269,7 +271,7 @@ export async function exportToPptx(
   failedReason?: string;
   report?: ExportAuditReport;
 }> {
-  const { project, photos, onProgress } = params;
+  const { project, photos, onProgress, onStage } = params;
   // 0.8.9：导出体检 —— 每页印了什么、哪些块被让位，边排边记
   beginSlideAudit();
   const edge = params.imageEdge ?? 1600;
@@ -503,6 +505,8 @@ export async function exportToPptx(
   const fullImgH = SLIDE_H - MARGIN * 2 - FULL_BAND_H - 0.22;
 
   let done = 0;
+  // 0.9.2：先把「准备」这一步报出去 —— 21 页的册子光套相框、重编码就要十几秒
+  onStage?.('collecting', `正在准备 ${photos.length} 张照片…`, '按导出精度重编码，套相框与水印');
   for (const photo of photos) {
     const a = photo.status === 'success' ? photo.analysis : undefined;
     const titleText = (a?.title || photo.fileName || '').trim();
@@ -1111,10 +1115,18 @@ export async function exportToPptx(
     format: 'pptx',
     photoCount: photos.length,
   });
+  // 0.9.2：阶段分开报 —— 生成 blob、写动效 XML、存盘，任一步失败用户能看出卡在哪
+  onStage?.('rendering', '正在生成幻灯片…', `${photos.length} 页文字与图片落到版面上`);
   const blob = (await pptx.write({ outputType: 'blob' })) as Blob;
   // 0.9.1：动效后处理 —— pptxgenjs 没有转场/动画 API，只能拆 zip 改 XML 再打回去
+  const motionLevel = settings?.pptMotion ?? DEFAULT_MOTION_LEVEL;
+  onStage?.(
+    'packing',
+    '正在写入放映效果…',
+    motionLevel === 'none' ? '按「不动效」导出' : `转场 ${motionLevel === 'cinematic' ? '电影' : '克制'}档，逐页写进 XML`,
+  );
   const motioned = await applyPptxMotion(blob, {
-    level: settings?.pptMotion ?? DEFAULT_MOTION_LEVEL,
+    level: motionLevel,
     autoAdvanceSec: settings?.pptAutoAdvanceSec,
     loop: settings?.pptLoop,
   });

@@ -15,6 +15,7 @@ import {
   Maximize2,
   Palette,
   RotateCw,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   ZoomIn,
@@ -99,16 +100,27 @@ import {
   readPendingUpdate,
 } from '@/lib/updater';
 import { cn, formatBytes, withTimeout } from '@/lib/utils';
+import {
+  DEFAULT_UI_PREFS,
+  UI_PREFS_STORAGE_KEY,
+  applyUiPrefs,
+  readStoredUiPrefs,
+  uiPrefsToSettings,
+} from '@/lib/ui-prefs';
 import type { UpdateInfo } from '@/lib/updater';
 import type {
   AiConfigPublic,
   AiProvider,
   AppSettings,
+  CornerStyle,
   FontFamily,
   FrameStyle,
   ImageDetailLevel,
   MotionSettings,
   NarrativeStyle,
+  PhotoClickAction,
+  RailScrollbar,
+  RailWidth,
   ReasoningLevel,
   SettingsUpdateRequest,
   StorageUsage,
@@ -116,6 +128,7 @@ import type {
   ThemeMode,
   TitleRange,
   TitleStyle,
+  UiDensity,
 } from '@/types/domain';
 
 const THEMES: { id: NonNullable<AppSettings['theme']>; label: string; color: string }[] = [
@@ -130,6 +143,7 @@ const NAV_ITEMS: ReadonlyArray<readonly [string, string]> = [
   ['style', '文案风格'],
   ['gen', '生成参数'],
   ['look', '外观'],
+  ['ui', '界面'],
   ['motion', '动效'],
   ['perf', '性能'],
   ['photo', '照片与相框'],
@@ -207,6 +221,28 @@ export default function SettingsPage() {
   const [startPage, setStartPage] = useState<'home' | 'projects' | 'keep'>('home');
   const [defaultLayoutPreset, setDefaultLayoutPreset] = useState('photobook');
 
+  // 0.9.2：界面手感（密度、圆角、侧栏宽度/滚动条、悬停抬升、顶栏自动隐藏）
+  const [uiDensity, setUiDensity] = useState<UiDensity>(DEFAULT_UI_PREFS.uiDensity);
+  const [hoverLift, setHoverLift] = useState(DEFAULT_UI_PREFS.hoverLift);
+  const [railScrollbar, setRailScrollbar] = useState<RailScrollbar>(
+    DEFAULT_UI_PREFS.railScrollbar,
+  );
+  const [railWidth, setRailWidth] = useState<RailWidth>(DEFAULT_UI_PREFS.railWidth);
+  const [autoHideHeader, setAutoHideHeader] = useState(DEFAULT_UI_PREFS.autoHideHeader);
+  const [cornerStyle, setCornerStyle] = useState<CornerStyle>(DEFAULT_UI_PREFS.cornerStyle);
+  // 0.9.2：照片库手感（默认视图、拍摄日期、悬停放大、单击行为）
+  const [wallView, setWallView] = useState<'grid' | 'wall'>('wall');
+  const [galleryShowDates, setGalleryShowDates] = useState(true);
+  const [wallHoverZoom, setWallHoverZoom] = useState(DEFAULT_UI_PREFS.wallHoverZoom);
+  const [photoClickAction, setPhotoClickAction] = useState<PhotoClickAction>(
+    DEFAULT_UI_PREFS.photoClickAction,
+  );
+  /**
+   * 0.9.2：界面偏好同样不能在 useState 初始化里读 localStorage（服务端/客户端首帧会打架），
+   * 由加载 effect 填值，再把 ready 置真——和上面的 motionReady 一个道理。
+   */
+  const uiPrefsReady = useRef(false);
+
   // 0.5.7：版本更新
   const [autoCheckUpdates, setAutoCheckUpdates] = useState(true);  const [updateChecking, setUpdateChecking] = useState(false);
   const [updateResult, setUpdateResult] = useState<{
@@ -281,6 +317,42 @@ export default function SettingsPage() {
   useEffect(() => {
     return () => {
       applyMotion(readStoredMotion());
+    };
+  }, []);
+
+  /**
+   * 0.9.2：界面手感实时预览（密度 / 圆角 / 侧栏宽度 / 滚动条 / 悬停抬升 / 顶栏自动隐藏）。
+   * 同样等加载完成再写，预览只改 <html data-*> 不落盘；离开时收回到已保存的值。
+   */
+  useEffect(() => {
+    if (!uiPrefsReady.current) return;
+    applyUiPrefs(
+      {
+        uiDensity,
+        hoverLift,
+        railScrollbar,
+        railWidth,
+        autoHideHeader,
+        cornerStyle,
+        wallHoverZoom,
+        photoClickAction,
+      },
+      false,
+    );
+  }, [
+    uiDensity,
+    hoverLift,
+    railScrollbar,
+    railWidth,
+    autoHideHeader,
+    cornerStyle,
+    wallHoverZoom,
+    photoClickAction,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      applyUiPrefs(readStoredUiPrefs());
     };
   }, []);
 
@@ -373,6 +445,37 @@ export default function SettingsPage() {
         setAutoCheckUpdates(s.autoCheckUpdates !== false);
         setStartPage(s.startPage ?? 'home');
         setDefaultLayoutPreset(s.defaultLayoutPreset ?? 'photobook');
+        /*
+         * 0.9.2：界面手感优先读 localStorage（与动效/外观同一套约定）——
+         * 那里是「最后一次真正保存」的值，kv 只兜老用户。
+         */
+        const storedUiPrefs = readStoredUiPrefs();
+        const hasStoredUiPrefs =
+          typeof window !== 'undefined' &&
+          window.localStorage.getItem(UI_PREFS_STORAGE_KEY) !== null;
+        const ui = hasStoredUiPrefs
+          ? storedUiPrefs
+          : {
+              uiDensity: s.uiDensity ?? DEFAULT_UI_PREFS.uiDensity,
+              hoverLift: s.hoverLift ?? DEFAULT_UI_PREFS.hoverLift,
+              railScrollbar: s.railScrollbar ?? DEFAULT_UI_PREFS.railScrollbar,
+              railWidth: s.railWidth ?? DEFAULT_UI_PREFS.railWidth,
+              autoHideHeader: s.autoHideHeader ?? DEFAULT_UI_PREFS.autoHideHeader,
+              cornerStyle: s.cornerStyle ?? DEFAULT_UI_PREFS.cornerStyle,
+              wallHoverZoom: s.wallHoverZoom ?? DEFAULT_UI_PREFS.wallHoverZoom,
+              photoClickAction: s.photoClickAction ?? DEFAULT_UI_PREFS.photoClickAction,
+            };
+        setUiDensity(ui.uiDensity);
+        setHoverLift(ui.hoverLift);
+        setRailScrollbar(ui.railScrollbar);
+        setRailWidth(ui.railWidth);
+        setAutoHideHeader(ui.autoHideHeader);
+        setCornerStyle(ui.cornerStyle);
+        setWallHoverZoom(ui.wallHoverZoom);
+        setPhotoClickAction(ui.photoClickAction);
+        setWallView(s.wallView ?? 'wall');
+        setGalleryShowDates(s.galleryShowDates !== false);
+        uiPrefsReady.current = true;
       } catch {
         // 忽略
       }
@@ -440,10 +543,21 @@ export default function SettingsPage() {
         defaultFrame,
         exportDir,
         revealAfterExport,
+        exportAudit,
         autoCheckUpdates,
         startPage,
         defaultLayoutPreset,
         motion,
+        uiDensity,
+        hoverLift,
+        railScrollbar,
+        railWidth,
+        autoHideHeader,
+        cornerStyle,
+        wallView,
+        galleryShowDates,
+        wallHoverZoom,
+        photoClickAction,
       }),
     [
       provider,
@@ -484,6 +598,16 @@ export default function SettingsPage() {
       startPage,
       defaultLayoutPreset,
       motion,
+      uiDensity,
+      hoverLift,
+      railScrollbar,
+      railWidth,
+      autoHideHeader,
+      cornerStyle,
+      wallView,
+      galleryShowDates,
+      wallHoverZoom,
+      photoClickAction,
     ],
   );
 
@@ -497,7 +621,7 @@ export default function SettingsPage() {
 
   // 0.5.1：二级菜单跟随滚动高亮
   useEffect(() => {
-    const ids = ['ai', 'style', 'gen', 'look', 'perf', 'photo', 'app', 'update', 'store'];
+    const ids = ['ai', 'style', 'gen', 'look', 'ui', 'motion', 'perf', 'photo', 'app', 'update', 'store'];
     const observer = new IntersectionObserver(
       (entries) => {
         const hit = entries
@@ -524,6 +648,33 @@ export default function SettingsPage() {
     window.addEventListener('beforeunload', onBeforeUnload);
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
   }, [dirty]);
+
+  /**
+   * 0.9.2：分组级「恢复默认」。只改本组这几项 state，
+   * 仍然要用户点「保存设置」才落盘——和其它所有项的行为保持一致，
+   * 避免"手一滑就丢了之前的设置"。
+   */
+  const resetUiGroup = (): void => {
+    setUiDensity(DEFAULT_UI_PREFS.uiDensity);
+    setCornerStyle(DEFAULT_UI_PREFS.cornerStyle);
+    setRailWidth(DEFAULT_UI_PREFS.railWidth);
+    setRailScrollbar(DEFAULT_UI_PREFS.railScrollbar);
+    setHoverLift(DEFAULT_UI_PREFS.hoverLift);
+    setAutoHideHeader(DEFAULT_UI_PREFS.autoHideHeader);
+  };
+
+  const resetPhotoGroup = (): void => {
+    setWallColumns(3);
+    setCompressOnUpload(true);
+    setKeepOriginal(true);
+    setGalleryColumns(4);
+    setGallerySort('added');
+    setDefaultFrame('none');
+    setWallView('wall');
+    setGalleryShowDates(true);
+    setWallHoverZoom(DEFAULT_UI_PREFS.wallHoverZoom);
+    setPhotoClickAction(DEFAULT_UI_PREFS.photoClickAction);
+  };
 
   const handleSave = async (): Promise<void> => {
     setSaving(true);
@@ -588,6 +739,19 @@ export default function SettingsPage() {
         startPage,
         defaultLayoutPreset,
         motion,
+        // 0.9.2：界面 / 照片库手感
+        ...uiPrefsToSettings({
+          uiDensity,
+          hoverLift,
+          railScrollbar,
+          railWidth,
+          autoHideHeader,
+          cornerStyle,
+          wallHoverZoom,
+          photoClickAction,
+        }),
+        wallView,
+        galleryShowDates,
       };
       await KvRepository.set(STORAGE_KEY_APP_SETTINGS, appSettings);
 
@@ -606,6 +770,21 @@ export default function SettingsPage() {
 
       // 动效偏好这时候才真正落盘（上面的实时预览刻意不写 localStorage/cookie）
       applyMotion(motion);
+
+      /*
+       * 0.9.2：界面手感同理——保存时才落盘到 localStorage + cookie，
+       * 并写 <html data-density/data-corner/...>，外壳与照片库立刻按新值走。
+       */
+      applyUiPrefs({
+        uiDensity,
+        hoverLift,
+        railScrollbar,
+        railWidth,
+        autoHideHeader,
+        cornerStyle,
+        wallHoverZoom,
+        photoClickAction,
+      });
 
       /*
        * 0.7.2：通知外壳「设置变了」。
@@ -1200,6 +1379,95 @@ export default function SettingsPage() {
 
         </Section>
 
+        {/* 界面（0.9.2）：密度、圆角、侧栏手感、悬停反馈。
+            用户原话「设置里的可调项还是少了」，这一组全是看得见摸得着的手感开关。 */}
+        <Section
+          id="ui"
+          icon={<SlidersHorizontal className="h-4 w-4" />}
+          title="界面"
+          desc="列表密度、圆角、功能栏宽度与反馈手感。改完点保存后立即生效"
+        >
+          <Field label="界面密度">
+            <Segmented
+              block
+              ariaLabel="界面密度"
+              value={uiDensity}
+              onChange={(id) => setUiDensity(id)}
+              options={[
+                { value: 'relaxed', label: '宽松', title: '行更高、留白更多，适合大屏慢看' },
+                { value: 'normal', label: '标准', title: '默认的疏密程度' },
+                { value: 'compact', label: '紧凑', title: '一行能多看几条，适合小屏和两栏并看' },
+              ]}
+            />
+            <p className="text-[11px] text-ink-faint">
+              影响列表行高与卡片内边距，不会缩小字号。
+            </p>
+          </Field>
+
+          <Field label="圆角强度">
+            <Segmented
+              block
+              ariaLabel="圆角强度"
+              value={cornerStyle}
+              onChange={(id) => setCornerStyle(id)}
+              options={[
+                { value: 'soft', label: '柔和', title: '更圆，卡片像一枚鹅卵石' },
+                { value: 'normal', label: '标准', title: '默认圆角' },
+                { value: 'sharp', label: '锋利', title: '接近直角，界面更硬朗、信息更像表格' },
+              ]}
+            />
+          </Field>
+
+          <Field label="侧栏宽度">
+            <Segmented
+              block
+              ariaLabel="侧栏宽度"
+              value={railWidth}
+              onChange={(id) => setRailWidth(id)}
+              options={[
+                { value: 'narrow', label: '窄', title: '功能栏收窄，正文更宽' },
+                { value: 'normal', label: '标准', title: '默认宽度' },
+                { value: 'wide', label: '宽', title: '项目名与最近打开显示得更完整' },
+              ]}
+            />
+          </Field>
+
+          <Field label="侧栏滚动条">
+            <Segmented
+              block
+              ariaLabel="侧栏滚动条"
+              value={railScrollbar}
+              onChange={(id) => setRailScrollbar(id)}
+              options={[
+                { value: 'auto', label: '随滚动浮现', title: '滚动时才显形，平时不碍眼' },
+                { value: 'always', label: '一直显示', title: '始终露出滚动条，随时知道自己在哪一屏' },
+              ]}
+            />
+          </Field>
+
+          <Row label="悬停抬升" desc="鼠标移到卡片上时轻微浮起并加深阴影，给一点「能点」的提示">
+            <Switch aria-label="悬停抬升" checked={hoverLift} onCheckedChange={setHoverLift} />
+          </Row>
+
+          <Row
+            label="滚动时自动隐藏顶栏"
+            desc="往下翻内容时顶栏收起，往上滚再滑回来，正文能多出一行的高度"
+          >
+            <Switch
+              aria-label="滚动时自动隐藏顶栏"
+              checked={autoHideHeader}
+              onCheckedChange={setAutoHideHeader}
+            />
+          </Row>
+
+          <div className="flex justify-end">
+            <Button variant="ghost" size="sm" className="text-ink-faint" onClick={resetUiGroup}>
+              <RotateCw className="mr-1.5 h-3.5 w-3.5" />
+              本组恢复默认
+            </Button>
+          </div>
+        </Section>
+
         {/* 动效（0.8.0）：总档位 + 按区域开关。
             以前只有一个「界面动效」总开关，老电脑只能全关，连淡入都没了；
             现在可以只关最费性能的那几块（照片墙惯性、背景呼吸），其余照旧。 */}
@@ -1372,6 +1640,51 @@ export default function SettingsPage() {
             </Field>
           </div>
 
+          <Field label="照片库默认视图">
+            <Segmented
+              block
+              ariaLabel="照片库默认视图"
+              value={wallView}
+              onChange={(id) => setWallView(id)}
+              options={[
+                { value: 'wall', label: '照片墙', title: '按日期分块铺开，翻起来像一本流水账' },
+                { value: 'grid', label: '网格', title: '等大的格子，看整批照片更整齐' },
+              ]}
+            />
+            <p className="text-[11px] text-ink-faint">
+              只决定第一次打开时的视图，在照片库里手动切换后以你最后一次的选择为准。
+            </p>
+          </Field>
+
+          <Row label="显示拍摄日期" desc="照片墙上按天分组，并在缩略图角上标出拍摄时间">
+            <Switch
+              aria-label="显示拍摄日期"
+              checked={galleryShowDates}
+              onCheckedChange={setGalleryShowDates}
+            />
+          </Row>
+
+          <Row label="照片墙悬停放大" desc="鼠标停在缩略图上时轻微放大一点，方便分辨相近的照片">
+            <Switch
+              aria-label="照片墙悬停放大"
+              checked={wallHoverZoom}
+              onCheckedChange={setWallHoverZoom}
+            />
+          </Row>
+
+          <Field label="照片库单击行为">
+            <Segmented
+              block
+              ariaLabel="照片库单击行为"
+              value={photoClickAction}
+              onChange={(id) => setPhotoClickAction(id)}
+              options={[
+                { value: 'edit', label: '打开编辑', title: '点一下就进单张编辑，一步到位' },
+                { value: 'select', label: '仅选中', title: '点一下只打勾，要进编辑再双击，适合先挑一批' },
+              ]}
+            />
+          </Field>
+
           <Field label="导出默认相框">
             <Select value={defaultFrame} onValueChange={(v) => setDefaultFrame(v as FrameStyle)}>
               <SelectTrigger><SelectValue /></SelectTrigger>
@@ -1384,6 +1697,13 @@ export default function SettingsPage() {
               </SelectContent>
             </Select>
           </Field>
+
+          <div className="flex justify-end">
+            <Button variant="ghost" size="sm" className="text-ink-faint" onClick={resetPhotoGroup}>
+              <RotateCw className="mr-1.5 h-3.5 w-3.5" />
+              本组恢复默认
+            </Button>
+          </div>
         </Section>
 
         {/* 应用 */}

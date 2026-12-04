@@ -77,6 +77,17 @@ export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/** 用时：800ms → 「不到 1 秒」，12.4s → 「12 秒」，95s → 「1 分 35 秒」 */
+export function formatDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '不到 1 秒';
+  if (ms < 1000) return '不到 1 秒';
+  const total = Math.round(ms / 1000);
+  if (total < 60) return `${total} 秒`;
+  const min = Math.floor(total / 60);
+  const sec = total % 60;
+  return sec === 0 ? `${min} 分` : `${min} 分 ${sec} 秒`;
+}
+
 export interface Cancelable<A extends unknown[]> {
   (...args: A): void;
   cancel: () => void;

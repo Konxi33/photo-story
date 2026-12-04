@@ -27,6 +27,12 @@ export interface AnalyzeImageParams {
   timeoutMs?: number;
   /** 标题/叙事/字数风格与同批已用标题 */
   style?: AnalyzeStyleOptions;
+  /**
+   * 同批已经用掉的起手方式（0.9.2）。
+   * 由 client-queue 每张之前按已完成的 story 现数，折成一句约束塞进 prompt，
+   * 让「这一张别再这么开头」在生成时就成立，而不是生成完再靠自检挑出来重写。
+   */
+  batchHint?: string;
   /** 'full' 整篇生成（默认）/ 'score' 只评分 */
   mode?: 'full' | 'score';
   /** 评审室：指定评委身份，只对 mode='score' 生效 */
@@ -154,6 +160,7 @@ export async function analyzeImage(params: AnalyzeImageParams): Promise<AnalyzeI
         hasImage: Boolean(imageBase64),
         userDescription: params.userDescription,
         style: params.style,
+        batchHint: params.batchHint,
       });
   const systemPrompt = scoreOnly
     ? buildJudgeSystemPrompt(params.judge)

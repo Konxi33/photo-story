@@ -45,7 +45,9 @@ import {
   type Appearance,
 } from '@/lib/appearance';
 import { KvRepository, ProjectRepository, AssetRepository } from '@/lib/db';
+import { RailScrollbar } from '@/components/ui/rail-scrollbar';
 import { applyMotion, motionEnabled, motionScale, normalizeMotion, readStoredMotion } from '@/lib/motion-prefs';
+import { applyUiPrefs, readStoredUiPrefs, uiPrefsFromSettings } from '@/lib/ui-prefs';
 import { veilIn, veilOut } from '@/lib/page-veil';
 import { resolveGlobalShortcut } from '@/lib/shortcuts';
 import { checkForUpdate, clearPendingUpdate, readPendingUpdate } from '@/lib/updater';
@@ -300,6 +302,9 @@ export function AppShell({ children, actions, showTopBar = true }: AppShellProps
   useEffect(() => {
     if (typeof document === 'undefined') return;
     applyMotion(readStoredMotion());
+    // 0.9.2：界面偏好（密度/圆角/侧栏宽度/滚动条/悬停抬升）与动效同一套做法 ——
+    // 首帧由 layout.tsx 的 cookie 脚本写进 <html>，这里补 localStorage 与设置页的实时预览。
+    applyUiPrefs(readStoredUiPrefs());
     const onMotion = (event: Event): void => {
       const next = (event as CustomEvent<unknown>).detail;
       // 设置页里的「实时预览」：只改当前这一屏，不落盘（落盘在保存时由 ps:settings-saved 负责）
@@ -321,6 +326,43 @@ export function AppShell({ children, actions, showTopBar = true }: AppShellProps
     setAppearance(resolved);
     applyAppearance(resolved);
   }, [appearance]);
+
+  /**
+   * 0.9.2：设置里「滚动时收起顶栏」。
+   *
+   * 判断只能放在 JS 里：CSS 拿不到「正往哪个方向滚」。规则很克制 ——
+   * 往下滚过一屏 1/4 才收起（一进来轻轻一划就躲起来会让人以为顶栏没了），
+   * 往上一滚、或者滚回顶部就立刻放下来。属性写在 <html> 上，位移由 globals.css 做。
+   */
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const root = document.documentElement;
+    let lastY = window.scrollY;
+    let queued = false;
+    const apply = (): void => {
+      queued = false;
+      if (root.dataset.autoHideHeader !== 'on') {
+        if (root.dataset.headerHidden) delete root.dataset.headerHidden;
+        return;
+      }
+      const y = window.scrollY;
+      const down = y > lastY + 4;
+      const up = y < lastY - 4;
+      if (down && y > window.innerHeight * 0.25) root.dataset.headerHidden = 'true';
+      else if (up || y <= 12) delete root.dataset.headerHidden;
+      lastY = y;
+    };
+    const onScroll = (): void => {
+      if (queued) return;
+      queued = true;
+      window.requestAnimationFrame(apply);
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      delete root.dataset.headerHidden;
+    };
+  }, []);
 
   // 设置
   useEffect(() => {
@@ -387,6 +429,8 @@ export function AppShell({ children, actions, showTopBar = true }: AppShellProps
       if (!next) return;
       setSettings(next);
       if (next.motion) applyMotion(normalizeMotion(next.motion));
+      // 0.9.2：设置页保存的界面偏好立刻生效（密度/圆角/侧栏宽度/滚动条等）
+      applyUiPrefs(uiPrefsFromSettings(next));
       // 0.8.8：启动页也同步一份到 localStorage，冷启动时首次 paint 就能读到
       if (next.startPage) {
         try {
@@ -1539,10 +1583,15 @@ function SidebarContent({
       {/* 0.6.3：给指示条留一条窄缝（pl-[7px]）。原来指示条压在选中项自己的圆角里，
           两团深色叠在一起，看起来像「滑条和别的东西重叠了」。
           0.7.1：这个滚动容器是指示条跟随的对象，scrollRef 只在这里用；别拿掉。 */}
+      {/* 0.9.2：原生滚动条换成自绘的（见 RailScrollbar 顶部注释）。
+          原生那条 `scrollbar-color` 不能补间，鼠标一进一出就是硬切，用户说的
+          「小滑条太生硬」指的就是它；自绘之后有缓动、能拖、滚完 900ms 才淡出。
+          scrollRef 仍然挂在这个滚动容器上 —— 指示条跟随、滚动位置记忆都靠它。 */}
+      <div className="relative flex min-h-0 flex-1">
       <div
         ref={scrollRef}
         data-sidebar-scroll
-        className="ps-scroll-thin ps-rail-scroll relative grid min-h-0 flex-1 gap-[7px] overflow-y-auto pr-1 pl-[7px]"
+        className="ps-rail-scroll ps-scroll-thin relative grid min-h-0 flex-1 gap-[7px] overflow-y-auto pr-2 pl-[7px]"
       >
         {GROUPS.map((group, groupIndex) => (
           <div
@@ -1634,6 +1683,8 @@ function SidebarContent({
             )}
           </div>
         ))}
+      </div>
+      <RailScrollbar targetRef={scrollRef} />
       </div>
 
       {/* 折叠 rail 的悬停说明：portal 到 body，避开门窗/侧栏的 overflow 裁剪 */}

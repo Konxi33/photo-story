@@ -21,6 +21,7 @@ import type {
 } from '@/types/domain';
 
 import { analyzePhotoLocally } from './client';
+import { buildBatchContextHint } from './batch-context';
 
 export interface BatchAnalyzeOptions {
   photos: Photo[];
@@ -75,6 +76,13 @@ export async function runBatchAnalysis(options: BatchAnalyzeOptions): Promise<Ba
   const { photos, concurrency, maxRetries, timeoutMs, style } = options;
   /** 同批已产出标题，用于让模型避开重名 */
   const usedTitles: string[] = [...(style?.existingTitles ?? [])];
+  /**
+   * 0.9.2：同批已产出的正文。
+   * 每张开始前数一遍前面几张各自怎么起笔，折成一句约束随 prompt 发下去 ——
+   * 「这一张别再这么开头」在生成时就成立，而不是写完再被自检挑出来重写。
+   * 并发下先回来的先计入，顺序可能与页面顺序不同，但统计的是同一批的分布，不影响结论。
+   */
+  const usedStories: string[] = [];
   const { onPhotoStart, onPhotoSuccess, onPhotoError, shouldStop } = options;
   const startedAt = Date.now();
   const total = photos.length;
@@ -117,6 +125,11 @@ export async function runBatchAnalysis(options: BatchAnalyzeOptions): Promise<Ba
             storyLength: style?.storyLength,
             existingTitles: [...usedTitles],
             pageHint: style?.pageHint,
+            // 0.9.2：这一批前面已经写出来的正文决定这一张怎么起笔。
+            // reserved 是「后面还要放几张」，让模型把还没用过的起手留给它们。
+            batchHint: buildBatchContextHint(usedStories, {
+              reserved: Math.max(0, total - succeeded - 1),
+            }),
           });
         } finally {
           clearTimeout(timer);
@@ -150,6 +163,8 @@ export async function runBatchAnalysis(options: BatchAnalyzeOptions): Promise<Ba
           }
           succeeded += 1;
           if (result.analysis.title) usedTitles.push(result.analysis.title);
+          // 0.9.2：正文也计入「这一批已经写过的」，供后一张数起手方式
+          if (result.analysis.story) usedStories.push(result.analysis.story);
           onPhotoSuccess(photo.id, result, persisted);
           return;
         }

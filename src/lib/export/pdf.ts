@@ -20,7 +20,7 @@ import { AssetRepository } from '@/lib/db';
 import { padForBook } from '@/lib/book/signature';
 import { formatCamera, formatExifLine } from '@/lib/image/exif';
 import { formatDate } from '@/lib/utils';
-import type { ExportSettings, Photo, Project, Technique } from '@/types/domain';
+import type { ExportSettings, ExportStage, Photo, Project, Technique } from '@/types/domain';
 
 import { resolveBlocks } from './blocks';
 import { applyFrame } from './frame';
@@ -135,6 +135,11 @@ export interface ExportPdfParams {
   /** 0.5.4：编排里的章节（有就按章节顺序排版并插扉页） */
   chapters?: { id: string; title: string; note: string; photoIds: string[] }[];
   onProgress?: (done: number, total: number) => void;
+  /**
+   * 0.9.2：真实阶段。以前 PDF 只报「第 N/M 张」，用户看到进度条 100% 之后
+   * 还要干等主进程生成 PDF，不知道卡在哪。现在准备/排版/落盘分别报一次。
+   */
+  onStage?: (stage: ExportStage, message: string, detail?: string) => void;
   /** 0.5.4：固定导出目录（给了就不弹保存框） */
   outputDir?: string;
 }
@@ -186,7 +191,7 @@ function orderPhotos(
 
 /** 构建整册 HTML（打印用）。0.6.0 起导出给打印/预览/自测脚本用。 */
 export async function buildAlbumHtml(params: ExportPdfParams): Promise<string> {
-  const { project, photos, onProgress } = params;
+  const { project, photos, onProgress, onStage } = params;
   // 0.6.3：相框已经把机型/参数烧进图片时不再重复印；字体与纸色统一从 bookStyle 取
   // 0.8.8：这次导出用的版面 = 用户在「排版台 · PDF」里存的那一份
   const settings = withEdition(normalizeExportSettings(params.settings), 'pdf');
@@ -200,6 +205,7 @@ export async function buildAlbumHtml(params: ExportPdfParams): Promise<string> {
   const encoded = new Map<string, { url: string; w: number; h: number } | null>();
   // 总览页单独用 400px 缩略图：直接复用大图会让整份 PDF 里每张照片被嵌两遍
   const thumbs = new Map<string, string | null>();
+  onStage?.('collecting', `正在准备 ${photos.length} 张照片…`, '按导出精度重编码，套相框与水印');
   let done = 0;
   for (const photo of photos) {
     let dataUrl: string | null = null;
@@ -245,6 +251,8 @@ export async function buildAlbumHtml(params: ExportPdfParams): Promise<string> {
     done += 1;
     onProgress?.(done, photos.length);
   }
+  // 0.9.2：图片就绪 → 开始排版。这一步在 30 张的册子上要几秒，以前一直显示「准备第 30/30 张」不动。
+  onStage?.('rendering', '正在排版…', '按版心逐页量字，撑满每页剩下的空间');
 
   const items = (list: Photo[]): Candidate[] =>
     list.map((photo) => ({ photo, dataUrl: encoded.get(photo.id)?.url ?? null }));
@@ -864,6 +872,8 @@ export interface PdfResult {
 
 export async function exportToPdf(params: ExportPdfParams): Promise<PdfResult> {
   const html = await buildAlbumHtml(params);
+  // 0.9.2：排版完成 → 交给主进程渲染存盘
+  params.onStage?.('packing', '正在合成 PDF…', '主进程渲染成纸上尺寸，再量一遍版面');
   // 0.9.0：文件名走统一模板（「2024/川西」这类项目名里的斜杠会被清洗，否则保存框直接失败）
   const defaultName = renderFileName({
     template: params.settings.fileNameTemplate,

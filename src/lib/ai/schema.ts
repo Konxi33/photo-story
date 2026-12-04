@@ -4,7 +4,7 @@
 import { z } from 'zod';
 
 import { polishAnalysis } from '@/lib/ai/polish';
-import { auditCopy } from '@/lib/ai/quality-gate';
+import { auditCopy, auditCopyConsistency, repairStory } from '@/lib/ai/quality-gate';
 import type {
   PhotoAnalysis,
   PhotoScore,
@@ -269,19 +269,57 @@ export function normalizePhotoAnalysis(
   // 这里跑一次生成后自检（src/lib/ai/quality-gate.ts），只把**硬伤**（error）带出来，
   // 口味类问题（warn/info）留给界面在高亮时用，避免每次识别都刷一屏提示。
   // 自检是纯函数、不改正文 —— 改正文的事已经由上面的 polish 做完了。
+  //
+  // 0.9.2（v17）：自检之后再加一层**确定性的二次精修**（repairStory）。
+  // 它只做「整句删掉」这一种动作（砍结尾升华句、删整句器材/拍摄过程），
+  // 不新增一个字；删完要么字数是负增长、要么问题数严格变少，否则退回原文。
+  // 改成功的，仍然按「文案自检：」报到 warnings，并注明这一条已经自动改过了 ——
+  // 用户既能看见问题，也知道系统动过手。
+  const repaired = repairStory(polished.analysis.story);
+  const finalStory = repaired.changed ? repaired.story : polished.analysis.story;
+  const finalAnalysis: PhotoAnalysis = { ...polished.analysis, story: finalStory };
+
   const audit = auditCopy(
-    { title: polished.analysis.title, story: polished.analysis.story },
+    { title: finalAnalysis.title, story: finalStory },
     {
       existingTitles: options.usedTitles,
       titleRange: options.titleRange,
       titleStyle: options.titleStyle,
     },
   );
-  for (const issue of audit.filter((i) => i.severity === 'error').slice(0, 3)) {
-    warnings.push(`文案自检：${issue.message}（建议：${issue.suggestion}）`);
+
+  const auditLines: string[] = [];
+  const pushLine = (line: string): void => {
+    if (auditLines.includes(line)) return;
+    auditLines.push(line);
+  };
+  if (repaired.changed) {
+    const note = repaired.notes.length > 0 ? repaired.notes.join('、') : '删掉不合规的句子';
+    for (const issue of repaired.issues) {
+      if (issue.severity !== 'error') continue;
+      pushLine(`文案自检：${issue.message}（建议：${issue.suggestion}）；已自动改写：${note}`);
+    }
+  }
+  for (const issue of audit) {
+    if (issue.severity !== 'error') continue;
+    pushLine(`文案自检：${issue.message}（建议：${issue.suggestion}）`);
+  }
+  for (const line of auditLines.slice(0, 3)) {
+    warnings.push(line);
   }
 
-  return { data: polished.analysis, warnings };
+  // 0.9.2（v17）：评分与「好在哪 / 还能怎么改」的语气一致性。
+  // 85 分却说画面杂乱、60 分却写「无可挑剔」，读者会当场不信这段字。
+  // 单独成一个前缀，不跟「文案自检」混在一起刷屏。
+  for (const issue of auditCopyConsistency({
+    score: finalAnalysis.score?.overall ?? null,
+    whyGood: finalAnalysis.whyGood,
+    improve: finalAnalysis.improve,
+  })) {
+    warnings.push(`评分口径：${issue.message}（建议：${issue.suggestion}）`);
+  }
+
+  return { data: finalAnalysis, warnings };
 }
 
 export type ParsePhotoAnalysisResult =

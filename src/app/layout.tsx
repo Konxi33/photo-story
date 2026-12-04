@@ -6,6 +6,7 @@ import { Toaster } from '@/components/ui/sonner';
 import { APP_DESCRIPTION, APP_NAME, APP_NAME_EN } from '@/config/app';
 import { UI_COOKIE, SIDEBAR_COOKIE } from '@/lib/appearance';
 import { MOTION_COOKIE, MOTION_REGIONS, readMotionCookie, resolveMotion } from '@/lib/motion-prefs';
+import { UI_PREFS_COOKIE, readUiPrefsCookie } from '@/lib/ui-prefs';
 import './globals.css';
 
 export const metadata: Metadata = {
@@ -143,6 +144,10 @@ export default async function RootLayout({
     return acc;
   }, {});
 
+  // 0.9.2：界面偏好（密度/圆角/侧栏宽度/滚动条/悬停抬升）同样走 cookie 服务端直出，
+  // 否则用户改了「紧凑」之后每次冷启动都会先按标准密度画一帧再跳——那一下就是半成品味的来源。
+  const prefs = readUiPrefsCookie(jar.get(UI_PREFS_COOKIE)?.value);
+
   // 首帧就把主题、玻璃、字体、侧栏密度画进 HTML，React 水合时两边一致。
   const htmlStyle = {
     '--glass-blur': `${ui.blur}px`,
@@ -160,6 +165,14 @@ export default async function RootLayout({
       data-sidebar={sidebar}
       data-motion={motion.level}
       {...motionAttrs}
+      data-density={prefs.uiDensity}
+      data-corner={prefs.cornerStyle}
+      data-rail-width={prefs.railWidth}
+      data-rail-scrollbar={prefs.railScrollbar}
+      data-hover-lift={prefs.hoverLift ? 'on' : 'off'}
+      data-auto-hide-header={prefs.autoHideHeader ? 'on' : 'off'}
+      data-wall-hover-zoom={prefs.wallHoverZoom ? 'on' : 'off'}
+      data-photo-click={prefs.photoClickAction}
       style={htmlStyle}
       suppressHydrationWarning
     >

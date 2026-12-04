@@ -96,6 +96,12 @@ export default function GalleryPage() {
   const [previewOrigin, setPreviewOrigin] = useState<ScreenRect | null>(null);
   const [view, setView] = useState<GalleryView>('wall');
   const [tileSize, setTileSize] = useState<number>(200);
+  /**
+   * 0.9.2：设置里的「显示拍摄日期」。
+   * 有些人只关心画面，不要日期把相册切成一节一节的；关掉之后仍然按天排序，
+   * 只是不再画那行日期标题，方块上的时间也不再出现。
+   */
+  const [showDates, setShowDates] = useState(true);
 
   useEffect(() => {
     try {
@@ -141,6 +147,12 @@ export default function GalleryPage() {
         if (!cancelled && saved) {
           setSortKey(saved.gallerySort ?? 'added');
           setDesc((saved.gallerySortDir ?? 'desc') === 'desc');
+          // 0.9.2：默认视图与日期显示交给设置；本地记住的上次选择优先级更高
+          // （用户手动切换过就不再被设置项覆盖，否则「切了又跳回去」）
+          const hasLocalView = window.localStorage.getItem(VIEW_STORAGE_KEY) !== null;
+          if (!hasLocalView && saved.wallView) setView(saved.wallView);
+          setShowDates(saved.galleryShowDates !== false);
+          setSelectMode(saved.photoClickAction === 'select');
         }
 
         // listAll 一次跨项目取齐，比逐个项目 listByProject 少 N 次事务
@@ -326,6 +338,26 @@ export default function GalleryPage() {
       toast.success(`已把 ${ids.length} 张加入选片`);
     } catch {
       toast.error('加入选片失败，请再试一次');
+    }
+  }, []);
+
+  /**
+   * 0.9.2：设置里「照片库单击行为」。选「选片」之后，单击是勾选而不是打开大图，
+   * 选中态就是数据层原来的 selected 字段 —— 和照片墙里的选中是同一个东西，
+   * 所以在两处选中的照片会互相对得上。
+   */
+  const [selectMode, setSelectMode] = useState(false);
+
+  const toggleSelected = useCallback(async (id: string, next: boolean) => {
+    try {
+      await PhotoRepository.updateMany([id], { selected: next });
+      setItems((prev) =>
+        prev
+          ? prev.map((it) => (it.photo.id === id ? { ...it, photo: { ...it.photo, selected: next } } : it))
+          : prev,
+      );
+    } catch {
+      toast.error('改不了选中状态，请再试一次');
     }
   }, []);
 
@@ -561,7 +593,12 @@ export default function GalleryPage() {
           <div className="ps-enter -mx-1 h-full min-h-0 overflow-y-auto px-1 pb-3">
             {albumDays.map((day) => (
               <section key={day.key} className="mb-4 last:mb-0">
-                <h3 className="sticky top-0 z-10 mb-1.5 flex items-baseline gap-2 bg-[var(--color-paper)] py-1.5">
+                <h3
+                  className={cn(
+                    'sticky top-0 z-10 mb-1.5 flex items-baseline gap-2 bg-[var(--color-paper)] py-1.5',
+                    !showDates && 'hidden',
+                  )}
+                >
                   <span className="text-[13.5px] font-semibold tracking-[-0.01em] text-ink">{day.label}</span>
                   <span className="text-[11px] text-ink-faint">{day.weekday}</span>
                   <span className="ml-auto text-[10.5px] tabular-nums text-ink-faint">{day.items.length} 张</span>
@@ -573,15 +610,22 @@ export default function GalleryPage() {
                       item={item}
                       url={previewMap[item.photo.id]}
                       /* 0.9.1：一天只有一两张时按原尺寸缩在左上角太像「没加载完」，
-                         把稀疏的日子放大成大块，撑满这一行的大半。 */
+                         把稀疏的日子放大成大块。
+                         0.9.2：再往满里推一档 —— 7 列里 1 张占 4 列、两张各 3 列、
+                         三张各 2 列，右侧不再空出四列；一张占满全宽会变成
+                         一张 1000px 高的大方块，反而把后面几天挤出屏幕，所以停在 4。 */
                       spanClass={
-                        day.items.length <= 2
-                          ? 'col-span-3'
-                          : day.items.length === 3
-                            ? 'col-span-2'
-                            : undefined
+                        day.items.length === 1
+                          ? 'col-span-4'
+                          : day.items.length === 2
+                            ? 'col-span-3'
+                            : day.items.length === 3
+                              ? 'col-span-2'
+                              : undefined
                       }
                       onOpen={(rect) => openPreview(orderOf.get(item.photo.id) ?? 0, rect)}
+                      selectMode={selectMode}
+                      onToggle={(next) => void toggleSelected(item.photo.id, next)}
                     />
                   ))}
                 </div>
@@ -595,6 +639,8 @@ export default function GalleryPage() {
                 key={item.photo.id}
                 item={item}
                 url={previewMap[item.photo.id]}
+                selectMode={selectMode}
+                onToggle={(next) => void toggleSelected(item.photo.id, next)}
                 onOpen={(rect) => openPreview(index, rect)}
               />
             ))}
@@ -637,12 +683,16 @@ function AlbumTile({
   item,
   url,
   spanClass,
+  selectMode,
   onOpen,
+  onToggle,
 }: {
   item: Item;
   url: string | undefined;
   spanClass?: string;
+  selectMode?: boolean;
   onOpen: (rect: DOMRect) => void;
+  onToggle?: (next: boolean) => void;
 }) {
   const ref = useRef<HTMLButtonElement | null>(null);
   const [own, setOwn] = useState<string | undefined>(url);
@@ -674,11 +724,16 @@ function AlbumTile({
       ref={ref}
       type="button"
       onClick={() => {
+        // 0.9.2：设置里选了「单击 = 选片」时，单击只勾选，看大图走双击
+        if (selectMode) {
+          onToggle?.(!photo.selected);
+          return;
+        }
         const rect = ref.current?.getBoundingClientRect();
         if (rect) onOpen(rect);
       }}
-      title={`${label}\n${formatDateTime(item.when)}`}
-      aria-label={`打开 ${label}`}
+      title={`${label}\n${formatDateTime(item.when)}${selectMode ? '\n单击选中，双击看大图' : ''}`}
+      aria-label={selectMode ? `${photo.selected ? '取消选中' : '选中'} ${label}` : `打开 ${label}`}
       className={cn(
         'group relative aspect-square w-full overflow-hidden rounded-[3px] bg-surface-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink/40',
         spanClass,
@@ -688,7 +743,7 @@ function AlbumTile({
         <FadeImg
           src={src}
           alt={photo.analysis?.alt ?? photo.fileName}
-          className="h-full w-full object-cover transition-transform duration-[420ms] ease-[var(--ease-out)] group-hover:scale-[1.06]"
+          className="ps-hover-zoom h-full w-full object-cover transition-transform duration-[420ms] ease-[var(--ease-out)] group-hover:scale-[1.06]"
         />
       ) : (
         <span className="flex h-full w-full items-center justify-center">
@@ -697,7 +752,12 @@ function AlbumTile({
       )}
 
       {photo.selected && (
-        <span className="pointer-events-none absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-copper ring-2 ring-white/70" />
+        <span
+          className={cn(
+            'pointer-events-none absolute top-1 right-1 rounded-full bg-copper ring-2 ring-white/70',
+            selectMode ? 'h-2.5 w-2.5' : 'h-1.5 w-1.5',
+          )}
+        />
       )}
 
       <span
@@ -710,7 +770,19 @@ function AlbumTile({
   );
 }
 
-function GalleryTile({ item, url, onOpen }: { item: Item; url: string | undefined; onOpen: (rect: DOMRect) => void }) {
+function GalleryTile({
+  item,
+  url,
+  selectMode,
+  onOpen,
+  onToggle,
+}: {
+  item: Item;
+  url: string | undefined;
+  selectMode?: boolean;
+  onOpen: (rect: DOMRect) => void;
+  onToggle?: (next: boolean) => void;
+}) {
   const ref = useRef<HTMLButtonElement | null>(null);
   const [own, setOwn] = useState<string | undefined>(url);
   const photo = item.photo;
@@ -743,18 +815,22 @@ function GalleryTile({ item, url, onOpen }: { item: Item; url: string | undefine
       ref={ref}
       type="button"
       onClick={() => {
+        if (selectMode) {
+          onToggle?.(!photo.selected);
+          return;
+        }
         const rect = ref.current?.getBoundingClientRect();
         if (rect) onOpen(rect);
       }}
-      title={`${title}\n${formatDateTime(item.when)}`}
-      aria-label={`打开 ${title}`}
+      title={`${title}\n${formatDateTime(item.when)}${selectMode ? '\n单击选中，双击看大图' : ''}`}
+      aria-label={selectMode ? `${photo.selected ? '取消选中' : '选中'} ${title}` : `打开 ${title}`}
       className="ps-tile group relative aspect-square overflow-hidden rounded-xl border border-line/50 bg-surface-2 text-left"
     >
       {src ? (
         <FadeImg
           src={src}
           alt={photo.analysis?.alt ?? photo.fileName}
-          className="h-full w-full object-cover transition-transform duration-[420ms] ease-[var(--ease-out)] group-hover:scale-[1.03]"
+          className="ps-hover-zoom h-full w-full object-cover transition-transform duration-[420ms] ease-[var(--ease-out)] group-hover:scale-[1.03]"
         />
       ) : (
         <span className="flex h-full w-full items-center justify-center">
