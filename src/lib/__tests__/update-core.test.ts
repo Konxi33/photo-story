@@ -21,6 +21,8 @@ interface UpdateCore {
   compareBuild: (a: string | null, b: string | null) => number;
   readBuildStamp: (body: string) => string | null;
   pickSetupAsset: (assets: unknown) => { name: string; url: string | null; size: number | null } | null;
+  normalizeRelease: (release: unknown, source?: string) => Record<string, unknown>;
+  pickLatestRelease: (releases: unknown[]) => Record<string, unknown> | null;
   decideUpdate: (input: { current: string; currentBuild?: string | null; release: unknown }) => DecideResult;
 }
 
@@ -63,10 +65,72 @@ describe('build 标记', () => {
 });
 
 describe('pickSetupAsset', () => {
-  it('只认 -setup.exe 结尾的附件', () => {
+  it('认 GitHub 的 -setup.exe', () => {
     expect(core.pickSetupAsset([setupAsset])?.name).toBe('PhotoStory-0.8.2-setup.exe');
     expect(core.pickSetupAsset([{ name: 'PhotoStory-0.8.2.zip' }])).toBeNull();
     expect(core.pickSetupAsset(null)).toBeNull();
+  });
+
+  it('也认 Gitee 的「照片故事-x.y.z-安装版.exe」', () => {
+    const giteeAsset = {
+      name: '照片故事-0.9.2-安装版.exe',
+      browser_download_url: 'https://gitee.com/a/b.exe',
+    };
+    const picked = core.pickSetupAsset([giteeAsset]);
+    expect(picked?.name).toBe('照片故事-0.9.2-安装版.exe');
+    expect(picked?.url).toBe('https://gitee.com/a/b.exe');
+    expect(picked?.size).toBeNull();
+  });
+
+  it('跳过卸载器', () => {
+    expect(
+      core.pickSetupAsset([
+        { name: '照片故事-0.9.2-卸载版.exe' },
+        { name: 'PhotoStory-0.9.2-setup.exe', browser_download_url: 'https://x/y.exe' },
+      ])?.name,
+    ).toBe('PhotoStory-0.9.2-setup.exe');
+  });
+});
+
+describe('两个源合流', () => {
+  const giteeRelease = (tag: string, body = '') => ({
+    tag_name: tag,
+    body,
+    assets: [{ name: `照片故事-${tag.replace(/^v/, '')}-安装版.exe`, browser_download_url: 'https://g/x.exe' }],
+    created_at: '2026-12-04T21:36:21+08:00',
+    prerelease: false,
+  });
+
+  it('Gitee 的 created_at 补成 published_at，并记住来源', () => {
+    const normalized = core.normalizeRelease(giteeRelease('v0.9.2'), 'gitee');
+    expect(normalized.published_at).toBe('2026-12-04T21:36:21+08:00');
+    expect(normalized.source).toBe('gitee');
+    expect(normalized.draft).toBe(false);
+  });
+
+  it('两个源都有时取版本最大的那份', () => {
+    const picked = core.pickLatestRelease([
+      core.normalizeRelease(release('v0.9.1', '', [setupAsset]), 'github'),
+      core.normalizeRelease(giteeRelease('v0.9.2'), 'gitee'),
+    ]);
+    expect(picked?.tag_name).toBe('v0.9.2');
+    expect(picked?.source).toBe('gitee');
+  });
+
+  it('同版本优先带安装包的、再优先 Gitee', () => {
+    const withAsset = core.normalizeRelease(release('v0.9.2', '', [setupAsset]), 'github');
+    const withoutAsset = core.normalizeRelease(release('v0.9.2'), 'gitee');
+    expect(core.pickLatestRelease([withAsset, withoutAsset])?.source).toBe('github');
+
+    const giteeWithAsset = core.normalizeRelease(giteeRelease('v0.9.2'), 'gitee');
+    expect(core.pickLatestRelease([withAsset, giteeWithAsset])?.source).toBe('gitee');
+  });
+
+  it('跳过 draft / prerelease，全都不是就返回 null', () => {
+    const draft = { ...giteeRelease('v1.0.0'), draft: true };
+    const pre = { ...giteeRelease('v1.0.0'), prerelease: true };
+    expect(core.pickLatestRelease([core.normalizeRelease(draft, 'gitee')])).toBeNull();
+    expect(core.pickLatestRelease([core.normalizeRelease(pre, 'gitee')])).toBeNull();
   });
 });
 

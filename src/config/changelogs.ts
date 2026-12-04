@@ -11,6 +11,17 @@ export interface ChangelogEntry {
 
 export const CHANGELOGS: ChangelogEntry[] = [
   {
+    version: '0.9.3',
+    date: '2026-12-05',
+    title: '应用内检查更新同时走 GitHub 与 Gitee：哪个源版本新就用哪个，国内不再卡在 GitHub 打不开',
+    items: [
+      '【要点】「检查更新」现在两个源一起查：GitHub 与 Gitee 的 Release 列表同时拉，取版本号最大的那份；同一版本两边都有时，优先带安装包的一端，其次优先 Gitee。只有两边都连不上才算失败，失败时把两个源各自的原因都写出来（以前 GitHub 被墙就只说「检查失败」）',
+      '【要点】更新包也能从 Gitee 下：下载白名单加上了 Gitee 的 Release 附件地址，检查到 Gitee 有新版本时直接点下载就能装，不必再手动去网页下',
+      '设置里的版本更新一组写着「GitHub 与 Gitee 两个源一起查，哪个版本新就用哪个（国内走 Gitee 更快）」，安装包那行会注明这次检查是从哪个源来的',
+      'Gitee 的附件名是「照片故事-x.y.z-安装版.exe」，下载到本地统一改成 photo-story-x.y.z-setup.exe，安装器认这个名',
+    ],
+  },
+  {
     version: '0.9.2',
     date: '2026-12-04',
     title: '导出看得见进度、导完给一份汇总；设置从几项变成一套能给用户自己调的外观与相册偏好；AI v17 落笔前先判局面；侧栏滑条不再生硬',

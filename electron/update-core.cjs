@@ -47,11 +47,20 @@ function compareBuild(a, b) {
   return left > right ? 1 : -1;
 }
 
-/** 在 assets 里找安装包：附件名以 -setup.exe 结尾 */
+/**
+ * 在 assets 里找安装包。
+ * 两个源的命名不一样：GitHub 上是 PhotoStory-0.9.2-setup.exe，
+ * Gitee 上是 照片故事-0.9.2-安装版.exe —— 都认。
+ * 顺带排除 uninstaller / blockmap 这类同名的干扰项。
+ */
 function pickSetupAsset(assets) {
   if (!Array.isArray(assets)) return null;
   const hit = assets.find(
-    (asset) => asset && typeof asset.name === 'string' && /-setup\.exe$/i.test(asset.name),
+    (asset) =>
+      asset &&
+      typeof asset.name === 'string' &&
+      /(-setup|-安装版)\.exe$/i.test(asset.name) &&
+      !/uninstall/i.test(asset.name),
   );
   if (!hit) return null;
   return {
@@ -59,6 +68,47 @@ function pickSetupAsset(assets) {
     name: hit.name,
     size: typeof hit.size === 'number' ? hit.size : null,
   };
+}
+
+/** 把 Gitee 的 Release 对象整成和 GitHub 同形（published_at 在 Gitee 上叫 created_at） */
+function normalizeRelease(release, source) {
+  const item = release || {};
+  return {
+    tag_name: item.tag_name,
+    body: item.body,
+    assets: Array.isArray(item.assets) ? item.assets : [],
+    published_at:
+      typeof item.published_at === 'string'
+        ? item.published_at
+        : typeof item.created_at === 'string'
+          ? item.created_at
+          : null,
+    draft: item.draft === true,
+    prerelease: item.prerelease === true,
+    source: source || null,
+  };
+}
+
+/**
+ * 从多个源（GitHub + Gitee）里挑一个「该提示的那份」。
+ * 规则：版本号最大的赢；同版本优先带安装包的；都带就优先 Gitee（国内下载快）。
+ * 这样即使一个源慢了、挂了，另一个源照样能推更新。
+ */
+function pickLatestRelease(releases) {
+  const pool = (Array.isArray(releases) ? releases : []).filter(
+    (item) => item && !item.draft && !item.prerelease && parseVersionParts(item.tag_name),
+  );
+  if (pool.length === 0) return null;
+  const rank = (item) => {
+    const asset = pickSetupAsset(item.assets);
+    return (asset ? 2 : 0) + (item.source === 'gitee' ? 1 : 0);
+  };
+  return pool.reduce((best, item) => {
+    const diff = compareVersion(item.tag_name, best.tag_name);
+    if (diff > 0) return item;
+    if (diff < 0) return best;
+    return rank(item) > rank(best) ? item : best;
+  });
 }
 
 /**
@@ -95,6 +145,8 @@ function decideUpdate(input) {
     assetName: asset ? asset.name : null,
     assetSize: asset ? asset.size : null,
     publishedAt: typeof release.published_at === 'string' ? release.published_at : null,
+    // 'github' | 'gitee'：这次是从哪个源读到的，UI 里可以照实说一句
+    source: typeof release.source === 'string' ? release.source : null,
   };
 }
 
@@ -104,5 +156,7 @@ module.exports = {
   readBuildStamp,
   compareBuild,
   pickSetupAsset,
+  normalizeRelease,
+  pickLatestRelease,
   decideUpdate,
 };

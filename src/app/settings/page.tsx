@@ -1816,7 +1816,7 @@ export default function SettingsPage() {
           id="update"
           icon={<Download className="h-4 w-4" />}
           title="版本更新"
-          desc="从 GitHub Release 检查并安装新版本"
+          desc="GitHub 与 Gitee 两个源一起查，哪个版本新就用哪个（国内走 Gitee 更快）"
         >
           <Row
             label="启动时自动检查更新"
@@ -1880,6 +1880,11 @@ export default function SettingsPage() {
               {pendingInfo.assetName && (
                 <p className="text-[11.5px] text-ink-faint">
                   安装包 {pendingInfo.assetName} · {describeSize(pendingInfo.assetSize)}
+                  {pendingInfo.source && (
+                    <span className="ml-1.5">
+                      · 来自 {pendingInfo.source === 'gitee' ? 'Gitee' : 'GitHub'}
+                    </span>
+                  )}
                 </p>
               )}
 

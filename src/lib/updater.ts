@@ -7,7 +7,7 @@
 import { APP_VERSION } from '@/config/app';
 import { formatBytes } from '@/lib/utils';
 
-/** 一次检查结果（主进程解析 GitHub Release 后传来） */
+/** 一次检查结果（主进程解析 GitHub / Gitee Release 后传来） */
 export interface UpdateInfo {
   current: string;
   latest: string;
@@ -29,6 +29,8 @@ export interface UpdateInfo {
   assetSize: number | null;
   /** ISO 时间字符串，如 2026-11-01T12:00:00Z */
   publishedAt: string | null;
+  /** 0.9.3：这份更新是从哪个源读到的（两个源都查，取版本最大的那份） */
+  source?: 'github' | 'gitee' | null;
 }
 
 export interface UpdateCheckOutcome {
@@ -101,6 +103,7 @@ function normalizeInfo(raw: {
   assetName?: string | null;
   assetSize?: number | null;
   publishedAt?: string | null;
+  source?: 'github' | 'gitee' | null;
 }): UpdateInfo {
   return {
     current: typeof raw.current === 'string' && raw.current ? raw.current : APP_VERSION,
@@ -114,6 +117,7 @@ function normalizeInfo(raw: {
     assetName: typeof raw.assetName === 'string' && raw.assetName ? raw.assetName : null,
     assetSize: typeof raw.assetSize === 'number' ? raw.assetSize : null,
     publishedAt: typeof raw.publishedAt === 'string' && raw.publishedAt ? raw.publishedAt : null,
+    source: raw.source === 'github' || raw.source === 'gitee' ? raw.source : null,
   };
 }
 

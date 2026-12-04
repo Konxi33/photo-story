@@ -554,9 +554,26 @@ function ensureUninstallShortcut() {
  * 0.5.7：不要用 /releases/latest —— GitHub 的「latest」是「最近创建」而不是「版本号最大」，
  * 补建旧版本（如 v0.3.0）会把指针改回去，实测返回 latest=0.3.0 导致永远不提示更新。
  * 改成拉列表按语义化版本取最大值。
+ *
+ * 0.9.3：两个源一起查。GitHub 在国内时通时不通，Gitee 是镜像 —— 两边都拉列表，
+ * 取版本号最大的那份；同版本优先带安装包的、再优先 Gitee（下载快）。
+ * 只有两边都失败才算检查失败，错误信息里说明各自的原因。
  */
-const UPDATE_RELEASES_API = 'https://api.github.com/repos/Konxi33/photo-story/releases?per_page=30';
-/** GitHub 未登录请求限流 60 次/小时，1 小时内复用上次结果 */
+const UPDATE_SOURCES = [
+  {
+    id: 'github',
+    api: 'https://api.github.com/repos/Konxi33/photo-story/releases?per_page=30',
+    headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'photo-story' },
+    label: 'GitHub',
+  },
+  {
+    id: 'gitee',
+    api: 'https://gitee.com/api/v5/repos/konxi33/photo-story/releases?per_page=100',
+    headers: { Accept: 'application/json', 'User-Agent': 'photo-story' },
+    label: 'Gitee',
+  },
+];
+/** 两个源任一个限流都不该影响另一个；1 小时内复用上次结果 */
 const UPDATE_CHECK_TTL_MS = 60 * 60 * 1000;
 let updateCheckCache = null; // { at: number, payload: object }
 
@@ -566,18 +583,21 @@ let updateCheckCache = null; // { at: number, payload: object }
  * 否则已经装了同版本旧包的人永远得到「已是最新」。
  * 每次重新打包都要改这里，并且 Release 正文里写同值的 <!-- build:20261128b -->。
  */
-const BUILD_STAMP = '20261204b';
+const BUILD_STAMP = '20261205a';
 
 const {
   parseVersionParts,
   compareVersion,
   decideUpdate,
+  normalizeRelease,
+  pickLatestRelease,
 } = require('./update-core.cjs');
 
 /** 只允许从官方 Release 下载，防止渲染进程被注入任意 URL 后被当成下载器 */
 const UPDATE_DOWNLOAD_ALLOWLIST = [
   'https://github.com/Konxi33/photo-story/releases/download/',
   'https://objects.githubusercontent.com/',
+  'https://gitee.com/konxi33/photo-story/releases/download/',
 ];
 
 function isAllowedDownloadUrl(url) {
@@ -588,7 +608,13 @@ function isAllowedDownloadUrl(url) {
 /** 安装包文件名只保留 ASCII 安全字符，避免路径穿越与中文名乱码 */
 function sanitizeDownloadName(rawName) {
   const safe = String(rawName || '').replace(/[^A-Za-z0-9._-]/g, '');
-  if (!safe || safe === '.' || safe === '..') return 'photo-story-setup.exe';
+  // Gitee 的附件叫「照片故事-0.9.2-安装版.exe」，去掉中文后会剩个 "-0.9.2-.exe"，
+  // 能装但不好看；这种（扩展名之外没有实质英文名的）换成规范名。
+  const stem = safe.replace(/\.exe$/i, '');
+  if (!safe || safe === '.' || safe === '..' || !/[A-Za-z]{3}/.test(stem)) {
+    const version = String(rawName || '').match(/(\d+\.\d+\.\d+)/);
+    return version ? `photo-story-${version[1]}-setup.exe` : 'photo-story-update.exe';
+  }
   return safe;
 }
 
@@ -829,9 +855,9 @@ function registerIpc() {
   });
 
   /*
-   * 0.5.7：检查 GitHub Release 有没有新版本。
+   * 0.9.3：同时查 GitHub 与 Gitee Release，取版本号最大的那一份。
    * 入参：{ force?: boolean }（force 跳过 1 小时缓存）
-   * 返回：{ ok: true, current, latest, hasUpdate, notes, assetUrl, assetName, assetSize, publishedAt }
+   * 返回：{ ok: true, current, latest, hasUpdate, source, notes, assetUrl, assetName, assetSize, publishedAt }
    *       或 { ok: false, error }（网络/解析失败不 throw 到渲染进程）
    */
   ipcMain.handle('update:check', async (_event, options) => {
@@ -841,35 +867,46 @@ function registerIpc() {
       return updateCheckCache.payload;
     }
 
+    /** 拉一个源，成功返回 Release 列表，失败把原因带回来（不抛） */
+    const fetchSource = async (source) => {
+      try {
+        const response = await net.fetch(source.api, { headers: source.headers });
+        if (!response.ok) {
+          const hint =
+            response.status === 403 || response.status === 429
+              ? source.label + ' 接口调用太频繁，请过一会儿再试'
+              : source.label + ' 返回 HTTP ' + response.status;
+          return { id: source.id, ok: false, reason: hint };
+        }
+        const list = await response.json();
+        if (!Array.isArray(list) || list.length === 0) {
+          return { id: source.id, ok: false, reason: source.label + ' 上还没有任何 Release' };
+        }
+        return { id: source.id, ok: true, releases: list.map((item) => normalizeRelease(item, source.id)) };
+      } catch (error) {
+        return {
+          id: source.id,
+          ok: false,
+          reason:
+            source.label + ' 连不上：' + (error instanceof Error ? error.message : String(error)),
+        };
+      }
+    };
+
     try {
-      const response = await net.fetch(UPDATE_RELEASES_API, {
-        headers: {
-          Accept: 'application/vnd.github+json',
-          'User-Agent': 'photo-story',
-        },
-      });
+      const outcomes = await Promise.all(UPDATE_SOURCES.map(fetchSource));
+      const okSources = outcomes.filter((item) => item.ok);
+      const collected = okSources.flatMap((item) => item.releases);
 
-      if (!response.ok) {
-        const hint =
-          response.status === 403 || response.status === 429
-            ? 'GitHub 接口调用太频繁（每小时 60 次），请过一会儿再试'
-            : 'GitHub 返回 HTTP ' + response.status;
-        return { ok: false, error: hint };
+      if (collected.length === 0) {
+        const reasons = outcomes.map((item) => item.reason).filter(Boolean);
+        return { ok: false, error: '检查更新失败：' + (reasons.join('；') || '两个源都没读到') };
       }
 
-      const list = await response.json();
-      if (!Array.isArray(list) || list.length === 0) {
-        return { ok: false, error: 'GitHub 上还没有任何 Release' };
+      const release = pickLatestRelease(collected);
+      if (!release || !parseVersionParts(release.tag_name)) {
+        return { ok: false, error: 'Release 里没有读到版本号' };
       }
-
-      // 只保留正式版本（跳过 draft / prerelease），再按版本号取最大
-      const candidates = list.filter(
-        (item) => item && !item.draft && !item.prerelease && parseVersionParts(item.tag_name),
-      );
-      if (candidates.length === 0) return { ok: false, error: 'Release 里没有读到版本号' };
-      const release = candidates.reduce((best, item) =>
-        compareVersion(item.tag_name, best.tag_name) > 0 ? item : best,
-      );
 
       // 0.8.2：判定交给 update-core（版本号优先；同版本但 Release 正文里的
       // <!-- build:… --> 比本机新，也提示更新，用来发同版本修复包）
