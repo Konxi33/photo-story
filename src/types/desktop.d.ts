@@ -71,6 +71,17 @@ declare global {
       isDesktop: boolean;
       versions: { electron: string; chrome: string; node: string };
       getPaths: () => Promise<DesktopPaths>;
+      /** 0.9.0b：告诉渲染进程这次用的是哪个 origin，以及换端口时数据有没有接过来 */
+      getStorageInfo: () => Promise<{
+        origin: string;
+        port: number;
+        preferredPort: number;
+        /** 0 = 用的就是默认端口；非 0 = 实际启用的端口 */
+        fallbackPort: number;
+        /** true = 默认端口被占，但库已经接到新端口，项目照常可见 */
+        dataRelinked: boolean;
+        userData: string;
+      }>;
       openPath: (target: string) => Promise<{ ok: boolean; message?: string }>;
       exportPdf: (payload: {
         html: string;

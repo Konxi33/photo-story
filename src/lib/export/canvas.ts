@@ -300,7 +300,7 @@ function pack(input: PackInput): { rects: Rect[]; bottomCm: number } {
     let heightCm: number;
     let needCm: number;
     let inline = false;
-    let fontPt = input.fontPt;
+    const fontPt = input.fontPt;
 
     if (item.id === 'image') {
       const naturalH = widthCm / (input.aspect > 0 ? input.aspect : 3 / 2);

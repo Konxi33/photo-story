@@ -797,7 +797,7 @@ export default function StudioPage() {
         </div>
       }
     >
-      <div className="mx-auto grid w-full max-w-[var(--page-max-wide)] gap-6 px-[var(--page-pad-x)] py-6 lg:grid-cols-[minmax(0,1fr)_344px]">
+      <div className="mx-auto grid w-full max-w-[var(--page-max-wide)] gap-6 px-[var(--page-pad-x)] py-6 xl:grid-cols-[minmax(0,1fr)_344px]">
         {/* 左：纸 */}
         <div className="min-w-0">
           <header className="mb-3 flex flex-wrap items-end justify-between gap-3">

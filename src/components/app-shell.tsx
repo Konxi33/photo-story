@@ -44,7 +44,7 @@ import {
   resolveDark,
   type Appearance,
 } from '@/lib/appearance';
-import { KvRepository, ProjectRepository } from '@/lib/db';
+import { KvRepository, ProjectRepository, AssetRepository } from '@/lib/db';
 import { applyMotion, motionEnabled, motionScale, normalizeMotion, readStoredMotion } from '@/lib/motion-prefs';
 import { veilIn, veilOut } from '@/lib/page-veil';
 import { resolveGlobalShortcut } from '@/lib/shortcuts';
@@ -141,6 +141,56 @@ let lastSidebarScroll = 0;
  */
 let recentCache: { key: string; items: ProjectSummary[] } | null = null;
 const RECENT_EVENT = 'ps:projects-changed';
+
+/**
+ * 0.9.1：侧栏「最近项目」的小封面。
+ *
+ * 以前只有一个小圆点 + 名字，几本册子名字相近时完全分不出来（用户说的「半成品」）。
+ * 这里把项目封面图缩到 16px 一次性读出来，objectURL 按 photoId 缓存在模块级，
+ * 侧栏每次重建都不用重读 IndexedDB；读不到就退回原来的圆点，绝不留破图。
+ */
+const recentCoverCache = new Map<string, string | null>();
+
+function useRecentCover(photoId?: string): string | null {
+  const [url, setUrl] = useState<string | null>(() =>
+    photoId ? recentCoverCache.get(photoId) ?? null : null,
+  );
+  useEffect(() => {
+    if (!photoId) return;
+    if (recentCoverCache.has(photoId)) {
+      setUrl(recentCoverCache.get(photoId) ?? null);
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        const asset = await AssetRepository.get(photoId, 'preview');
+        if (cancelled) return;
+        const next = asset ? URL.createObjectURL(asset.blob) : null;
+        recentCoverCache.set(photoId, next);
+        setUrl(next);
+      } catch {
+        recentCoverCache.set(photoId, null);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [photoId]);
+  return url;
+}
+
+/** 最近项目那一行前面的小方块：有封面就放图，没有就退回铜色小点 */
+function RecentMark({ photoId }: { photoId?: string }) {
+  const url = useRecentCover(photoId);
+  if (!url) return <span aria-hidden className="ps-recent-dot" />;
+  return (
+    <span aria-hidden className="ps-recent-thumb">
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src={url} alt="" className="h-full w-full object-cover" />
+    </span>
+  );
+}
 
 function readLastIndicator(compact: boolean): IndicatorPos | null {
   if (!lastIndicatorValue) return null;
@@ -914,8 +964,8 @@ export function AppShell({ children, actions, showTopBar = true }: AppShellProps
               {/* 当前位置：0.7.3 起做成面包屑 —— 组名是一枚小胶囊，页面名用衬线体，
                   和页面里的大标题同一套语言，顶栏不再是一行灰字 */}
               <div className="flex min-w-0 items-center gap-2">
-                <span className="hidden md:inline-flex">
-                  <span className="ps-crumb">{activeGroup}</span>
+                <span className="hidden shrink-0 whitespace-nowrap md:inline-flex">
+                  <span className="ps-crumb whitespace-nowrap">{activeGroup}</span>
                 </span>
                 <ChevronRight className="hidden h-3 w-3 shrink-0 text-ink-faint/60 md:block" />
                 <span className="ps-serif truncate text-[15px] leading-none tracking-[-0.005em] text-ink">
@@ -1541,7 +1591,7 @@ function SidebarContent({
                           data-active={active ? 'true' : 'false'}
                           className="ps-recent-item ps-pressable"
                         >
-                          <span aria-hidden className="ps-recent-dot" />
+                          <RecentMark photoId={project.coverPhotoId} />
                           <span className="min-w-0 flex-1 truncate">{project.name}</span>
                           <span className="shrink-0 text-[10px] tabular-nums text-ink-faint">
                             {project.photoCount}

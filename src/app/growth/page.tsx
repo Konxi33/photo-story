@@ -355,27 +355,29 @@ function TrendChart({ points }: { points: MonthPoint[] }) {
             </g>
           );
         })}
-        {/* 首末点数值，省得再画坐标轴 */}
+        {/* 0.9.1：点少的时候每个点都标上分数 —— 只标首末点时，中间一个孤点
+            看起来像画错了，看不出是哪个月的均分。 */}
         {(() => {
           const scored = points.map((p, i) => ({ ...p, i })).filter((p) => p.avg !== null);
-          const first = scored[0];
-          const last = scored.at(-1);
-          if (!first || !last) return null;
-          return (
-            <>
-              <text x={x(first.i)} y={y(first.avg as number) - 6} textAnchor="start" className="fill-ink-faint text-[7px]">
-                {first.avg!.toFixed(1)}
-              </text>
+          if (scored.length === 0) return null;
+          const labelAll = scored.length <= 4;
+          return scored
+            .filter((_p, k) => labelAll || k === 0 || k === scored.length - 1)
+            .map((p) => (
               <text
-                x={x(last.i)}
-                y={y(last.avg as number) - 6}
-                textAnchor={last.i === 0 ? 'start' : 'end'}
-                className="fill-ink text-[7.5px] font-medium"
+                key={p.i}
+                x={x(p.i)}
+                y={y(p.avg as number) - 6}
+                textAnchor={p.i === 0 ? 'start' : p.i === points.length - 1 ? 'end' : 'middle'}
+                className={
+                  p.i === scored[scored.length - 1].i
+                    ? 'fill-ink text-[7.5px] font-medium'
+                    : 'fill-ink-faint text-[7.5px]'
+                }
               >
-                {last.avg!.toFixed(1)}
+                {p.avg!.toFixed(1)}
               </text>
-            </>
-          );
+            ));
         })()}
       </svg>
       <div className="mt-1 flex justify-between text-[9.5px] text-ink-faint">

@@ -141,29 +141,39 @@ export default function ProjectsPage() {
           const bridge = window.photoStory as
             | (typeof window.photoStory & {
                 getStorageInfo?: () => Promise<{
-                  fallbackPort?: boolean;
+                  // 0 = 用的就是默认端口；非 0 = 实际端口
+                  fallbackPort?: number;
                   preferredPort?: number;
                   port?: number;
+                  dataRelinked?: boolean;
                 }>;
               })
             | undefined;
           const info = await bridge?.getStorageInfo?.();
           if (info?.fallbackPort) {
-            toast.warning('这次没能用默认端口打开', {
-              description:
-                '端口 ' +
-                info.preferredPort +
-                ' 被别的程序占着，应用这次改用 ' +
-                (info.port ?? info.fallbackPort) +
-                ' 端口，所以暂时看不到原来的项目。关掉占用 ' +
-                info.preferredPort +
-                ' 的程序后重启即可恢复。',
-              duration: 12000,
-              action: {
-                label: '知道了',
-                onClick: () => undefined,
-              },
-            });
+            if (info.dataRelinked) {
+              // 库已经接到新端口了，项目照常可见 —— 只做一次安静的说明，不吓人
+              toast.info('默认端口被占用，已改用 ' + info.fallbackPort + ' 端口', {
+                description: '这次用的是 ' + info.fallbackPort + ' 端口，本地项目已经一并接过来，数据不受影响。',
+                duration: 8000,
+              });
+            } else {
+              toast.warning('这次没能用默认端口打开', {
+                description:
+                  '端口 ' +
+                  info.preferredPort +
+                  ' 被别的程序占着，应用这次改用 ' +
+                  info.fallbackPort +
+                  ' 端口，所以暂时看不到原来的项目。关掉占用 ' +
+                  info.preferredPort +
+                  ' 的程序后重启即可恢复。',
+                duration: 12000,
+                action: {
+                  label: '知道了',
+                  onClick: () => undefined,
+                },
+              });
+            }
           }
         } catch {
           /* 网页模式下没有这个桥，忽略 */

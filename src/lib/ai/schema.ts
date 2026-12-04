@@ -4,6 +4,7 @@
 import { z } from 'zod';
 
 import { polishAnalysis } from '@/lib/ai/polish';
+import { auditCopy } from '@/lib/ai/quality-gate';
 import type {
   PhotoAnalysis,
   PhotoScore,
@@ -262,6 +263,22 @@ export function normalizePhotoAnalysis(
   });
   for (const note of polished.notes) {
     warnings.push(`文案收尾：${note.field} 已修正（${note.reason}）`);
+  }
+
+  // 0.9.1：收尾层只删改「不该出现的东西」，管不了「结构像不像人写的」。
+  // 这里跑一次生成后自检（src/lib/ai/quality-gate.ts），只把**硬伤**（error）带出来，
+  // 口味类问题（warn/info）留给界面在高亮时用，避免每次识别都刷一屏提示。
+  // 自检是纯函数、不改正文 —— 改正文的事已经由上面的 polish 做完了。
+  const audit = auditCopy(
+    { title: polished.analysis.title, story: polished.analysis.story },
+    {
+      existingTitles: options.usedTitles,
+      titleRange: options.titleRange,
+      titleStyle: options.titleStyle,
+    },
+  );
+  for (const issue of audit.filter((i) => i.severity === 'error').slice(0, 3)) {
+    warnings.push(`文案自检：${issue.message}（建议：${issue.suggestion}）`);
   }
 
   return { data: polished.analysis, warnings };

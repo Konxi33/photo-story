@@ -630,7 +630,13 @@ function ReviewRow({
                   </span>
                 )}
                 <p className="mt-1 line-clamp-2 text-[10.5px] leading-[1.5] text-ink-faint">
-                  {verdict?.error ?? verdict?.advice[0] ?? persona.angle}
+                  {verdict?.error
+                    ? /required|invalid|zod|expected|json/i.test(verdict.error)
+                      ? '上次评审没拿到分数，再评一次'
+                      : verdict.error.length > 30
+                        ? '评审失败，可以重新评审'
+                        : verdict.error
+                    : (verdict?.advice[0] ?? persona.angle)}
                 </p>
               </div>
             );

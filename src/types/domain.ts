@@ -310,6 +310,17 @@ export interface ExportSettings {
   /** 0.8.7：PPT 画幅。wide = 16:9（默认），standard = 4:3（老投影仪/打印讲义） */
   pptAspect?: 'wide' | 'standard';
   /**
+   * 0.9.1：PPT 动效档位 —— 让导出的 PPT 真能当幻灯片放映，而不是一堆静态页。
+   *   none      不动（和 0.9.0 一样）
+   *   subtle    克制：每页淡入 + 照片缓慢推近 + 文字分步淡入（默认）
+   *   cinematic 电影感：转场更慢、推近幅度更大、偶尔推入换气
+   */
+  pptMotion?: 'none' | 'subtle' | 'cinematic';
+  /** 0.9.1：自动放映时每页停留秒数。0 或不填 = 手动点（PPT 里按 F5 手动翻） */
+  pptAutoAdvanceSec?: number;
+  /** 0.9.1：放映到最后一页后循环回第一页（展台 / 循环播放用） */
+  pptLoop?: boolean;
+  /**
    * 0.8.8：每种导出格式各存一份「书的版面」（版式气质 + 积木画布 + 封面 + 总览页）。
    * PDF / Word 是 A4 竖版 12×24 网格；PPT 是 16:9 横版 16×9 网格，所以必须分开存 ——
    * 这正是「给 Word 和 PPT 各做一个排版台」的意思。

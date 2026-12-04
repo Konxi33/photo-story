@@ -99,7 +99,7 @@ const COMPOSITION_OPENING =
   /^(?:从|由)?(?:画面)?(?:的)?(?:左|右|上|下|中|中心|中央|正中|前景|背景|远处|近处)[^。！？]{0,30}(?:切|升|压|斜|延|掠|横|竖|贯|划|铺|拉|推|框|占|分|留)/;
 
 /** 第一句是不是在讲构图 */
-function isCompositionOpening(sentence: string): boolean {
+export function isCompositionOpening(sentence: string): boolean {
   const s = sentence.trim();
   if (!s) return false;
   if (COMPOSITION_OPENING.test(s)) return true;
@@ -129,7 +129,7 @@ const PHOTO_PROCESS = [
   /才按(?:下)?(?:快门)?。?$/,
 ];
 
-function isPhotoProcess(sentence: string): boolean {
+export function isPhotoProcess(sentence: string): boolean {
   const s = sentence.trim();
   if (!s) return false;
   if (PHOTO_PROCESS.some((re) => re.test(s))) return true;
@@ -615,7 +615,7 @@ export interface PolishOptions {
  * （「空椅」与「一把空椅」被当成两个不同标题）。中文两字标题很常见，
  * 现在只要「短的 ≥2 字、长的比短的多不超过 2 字」就判重。
  */
-function isNearDuplicate(a: string, b: string): boolean {
+export function isNearDuplicate(a: string, b: string): boolean {
   const norm = (s: string) => s.replace(/[^\u4e00-\u9fa5a-zA-Z0-9]/g, '');
   const x = norm(a);
   const y = norm(b);

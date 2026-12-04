@@ -27,6 +27,7 @@ import { resolveEdition } from './edition';
 import { applyFrame } from './frame';
 import { renderFileName } from './file-name';
 import { planSlide } from './slide-plan';
+import { applyPptxMotion, DEFAULT_MOTION_LEVEL } from './pptx-motion';
 import { paramLineInline } from './params';
 import { formatCamera, formatExifLine } from '@/lib/image/exif';
 import { encodeImageForDocx, type EncodedImage } from './image-encode';
@@ -528,7 +529,15 @@ export async function exportToPptx(
           .join('\n')
       : '';
     const tagLine = a && a.tags.length > 0 ? a.tags.slice(0, 5).map((t) => '#' + t).join(' ') : '';
-    const adviceText = (a?.improve ?? a?.scoreAdvice ?? []).map((s) => s.trim()).filter(Boolean).slice(0, 2).join('\n');
+    // 0.9.1：老数据里 scoreAdvice 可能是对象（0.3.x 的写法），这里只认数组，
+    // 否则 `.map` 会直接抛错、整本 PPT 导不出来。
+    const adviceList = (list: unknown): string[] =>
+      Array.isArray(list) ? list.filter((s): s is string => typeof s === 'string') : [];
+    const adviceText = adviceList(a?.improve ?? a?.scoreAdvice)
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 2)
+      .join('\n');
     const moodText = a?.mood?.trim() ?? '';
     const altText = a?.alt?.trim() ?? '';
     const categoryText = a?.tags?.[0]?.trim() || a?.mood?.trim() || '';
@@ -726,11 +735,17 @@ export async function exportToPptx(
       // 段落行距统一 1.35。以前间距在 0.13~0.34in 之间随剩余空间伸缩，
       // 同一本画册里相邻两页的疏密能差一倍，翻页时右栏像在「跳」。
       const GAP_AFTER_TITLE = 0.12;
+      // 0.9.1：版心底。画布格子给的高度常常只到「内容刚好放下」，落到 16:9 上
+      // 右栏在半页处就结束、下面空出 2~3in（实测 21 页里有 19 页这样）。
+      // 所以栏的预算一律延长到版心底，富余按「先放大字号、再拉开段间、最后留页底」
+      // 的顺序吃掉 —— 右栏和左图一样高，翻页时才不像半成品。
+      const PAGE_BOTTOM = SLIDE_H - MARGIN;
       for (const list of columns.values()) {
         list.sort((a, b) => a.y - b.y);
         const first = list[0];
         const last = list[list.length - 1];
-        const budget = last.y + last.h - first.y;
+        const canvasBudget = last.y + last.h - first.y;
+        const budget = Math.max(canvasBudget, PAGE_BOTTOM - first.y);
         const heightOf = (item: TextItem) =>
           (item.inline ? 0 : item.labelH) + Math.max(0.12, item.fitted.height * PLACE_SLACK);
         let sum = list.reduce((acc, item) => acc + heightOf(item), 0);
@@ -745,8 +760,35 @@ export async function exportToPptx(
           }
           sum = list.reduce((acc, item) => acc + heightOf(item), 0);
         }
+        // 0.9.1：装得下还有富余，就把字号放大一档，让右栏往页底长
+        //
+        // 只放大一轮（约 60% 的富余、上限 1.22 倍、正文 14pt / 标题 34pt 封顶）：
+        // 多轮逼近实测收益为零 —— 中文排版的字高≈字号²/宽度，放大一档后行数同时变多，
+        // 高度涨得比富余快，第二轮就被「不切字」卡住。剩下的富余给段间距和页底。
+        // 每轮都只接受「变大且没多切字」的结果，否则保持原样（宁可留白也不要缺字）。
+        const spare = budget - sum - GAP_BASE * gaps;
+        if (spare > 0.55 && sum > 0.1) {
+          const factor = Math.min(1.22, 1 + (spare / Math.max(0.1, sum)) * 0.6);
+          for (const item of list) {
+            const cap = item.isTitle ? 34 : 14;
+            const next = fitBlock(
+              item.text,
+              Math.min(cap, item.baseSize * factor),
+              item.boxW,
+              Math.max(0.12, (item.fitted.height + (item.inline ? 0 : item.labelH)) * factor),
+              6.2,
+              item.isTitle ? LINE_TITLE : LINE_BODY,
+            );
+            if (next.size >= item.fitted.size && next.text.length >= item.fitted.text.length) {
+              item.fitted = next;
+            }
+          }
+          sum = list.reduce((acc, item) => acc + heightOf(item), 0);
+        }
         const slack = budget - sum - GAP_BASE * gaps;
-        const gap = gaps > 0 ? GAP_BASE + Math.max(0, Math.min(GAP_MAX - GAP_BASE, slack / gaps)) : 0;
+        // 段间最多拉到 0.42in（富余多时），再多就留在页底，避免块与块之间散架
+        const gapCeil = slack / Math.max(1, gaps) > 0.5 ? 0.42 : GAP_MAX;
+        const gap = gaps > 0 ? GAP_BASE + Math.max(0, Math.min(gapCeil - GAP_BASE, slack / gaps)) : 0;
 
         let cursor = first.y;
         for (const item of list) {
@@ -1070,7 +1112,13 @@ export async function exportToPptx(
     photoCount: photos.length,
   });
   const blob = (await pptx.write({ outputType: 'blob' })) as Blob;
-  const saved = await saveDocument(blob, fileName, params.outputDir);
+  // 0.9.1：动效后处理 —— pptxgenjs 没有转场/动画 API，只能拆 zip 改 XML 再打回去
+  const motioned = await applyPptxMotion(blob, {
+    level: settings?.pptMotion ?? DEFAULT_MOTION_LEVEL,
+    autoAdvanceSec: settings?.pptAutoAdvanceSec,
+    loop: settings?.pptLoop,
+  });
+  const saved = await saveDocument(motioned, fileName, params.outputDir);
 
   // 0.8.9：把边排边记的笔记收起来，整理成一份体检单
   const report = buildPptxReport({
@@ -1084,7 +1132,7 @@ export async function exportToPptx(
 
   return {
     fileName,
-    bytes: blob.size,
+    bytes: motioned.size,
     filePath: saved.filePath,
     failedReason: saved.failedReason,
     report,

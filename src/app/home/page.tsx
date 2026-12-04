@@ -509,11 +509,11 @@ function ActionTile({
         <Icon className="h-[15px] w-[15px]" strokeWidth={1.8} />
       </span>
       <span className="min-w-0 flex-1">
-        <span className="flex items-center gap-1.5 text-[12.5px] font-medium text-ink">
+        <span className="flex items-center gap-1.5 text-[13px] font-medium text-ink">
           {title}
           <ArrowUpRight className="ps-arrow h-3 w-3 text-ink-faint" />
         </span>
-        <span className="mt-0.5 block truncate text-[11px] text-ink-faint">{hint}</span>
+        <span className="mt-0.5 block truncate text-[11px] text-ink-soft">{hint}</span>
       </span>
     </Link>
   );

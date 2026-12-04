@@ -572,6 +572,15 @@ export default function GalleryPage() {
                       key={item.photo.id}
                       item={item}
                       url={previewMap[item.photo.id]}
+                      /* 0.9.1：一天只有一两张时按原尺寸缩在左上角太像「没加载完」，
+                         把稀疏的日子放大成大块，撑满这一行的大半。 */
+                      spanClass={
+                        day.items.length <= 2
+                          ? 'col-span-3'
+                          : day.items.length === 3
+                            ? 'col-span-2'
+                            : undefined
+                      }
                       onOpen={(rect) => openPreview(orderOf.get(item.photo.id) ?? 0, rect)}
                     />
                   ))}
@@ -624,7 +633,17 @@ function WallHint({ icon: Icon, text }: { icon: typeof Hand; text: string }) {
  * 跟网格卡片不一样 —— 不显示标题、不加边框、圆角只有 3px、间距 3px，
  * 一屏能看很多张，扫一眼就是「那天的照片」。悬停才浮出时间和拍摄参数。
  */
-function AlbumTile({ item, url, onOpen }: { item: Item; url: string | undefined; onOpen: (rect: DOMRect) => void }) {
+function AlbumTile({
+  item,
+  url,
+  spanClass,
+  onOpen,
+}: {
+  item: Item;
+  url: string | undefined;
+  spanClass?: string;
+  onOpen: (rect: DOMRect) => void;
+}) {
   const ref = useRef<HTMLButtonElement | null>(null);
   const [own, setOwn] = useState<string | undefined>(url);
   const photo = item.photo;
@@ -660,7 +679,10 @@ function AlbumTile({ item, url, onOpen }: { item: Item; url: string | undefined;
       }}
       title={`${label}\n${formatDateTime(item.when)}`}
       aria-label={`打开 ${label}`}
-      className="group relative aspect-square w-full overflow-hidden rounded-[3px] bg-surface-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink/40"
+      className={cn(
+        'group relative aspect-square w-full overflow-hidden rounded-[3px] bg-surface-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink/40',
+        spanClass,
+      )}
     >
       {src ? (
         <FadeImg

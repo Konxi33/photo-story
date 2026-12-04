@@ -13,7 +13,7 @@ const {
   screen,
   net,
 } = require('electron');
-const { spawn } = require('node:child_process');
+const { spawn, execFileSync } = require('node:child_process');
 const nodeNet = require('node:net');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -25,6 +25,8 @@ const {
   writeWindowState,
   fitBoundsToWorkArea,
 } = require('./window-state.cjs');
+
+const { linkOriginData: linkOrigin } = require('./origin-link.cjs');
 
 const HOST = '127.0.0.1';
 // 0.7.1：端口不再写死。老版本固定 3939，一旦 3939 被别的程序（例如开发时的
@@ -61,6 +63,111 @@ function findFreePort(start, range) {
 
 let serverProcess = null;
 let mainWindow = null;
+
+/* ───────────────────────── 端口 / 数据位置（0.9.0b） ─────────────────────────
+ * 本地数据（项目、照片、文案）全部存在 Chromium 的 IndexedDB 里，而 IndexedDB
+ * 是按 origin 分目录的：%APPDATA%\photo-story\IndexedDB\http_127.0.0.1_<端口>。
+ * 以前端口一变（3939 被占 → 换 3940），用户打开就是一个空库，以为项目丢了。
+ * 现在两步：
+ *   1) 先尽力把默认端口收回来 —— 占用者如果是上次异常退出留下的自己的
+ *      standalone server（cmdline 里带 standalone\server.js），直接结束它；
+ *   2) 真的收不回（别的程序占着），才换端口，并把默认端口的两个库目录
+ *      用 junction（目录软链）接到新端口上，两个端口读写同一份数据。
+ * ─────────────────────────────────────────────────────────────────────────── */
+
+/** 返回在指定端口 LISTENING 的进程 pid，没有则 0 */
+function pidListeningOn(port) {
+  try {
+    const out = execFileSync('netstat', ['-ano', '-p', 'TCP'], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 8000,
+    });
+    for (const line of out.split(/\r?\n/)) {
+      const m = line
+        .trim()
+        .match(/^TCP\s+\S+:(\d+)\s+\S+\s+LISTENING\s+(\d+)$/i);
+      if (m && Number(m[1]) === port) return Number(m[2]);
+    }
+  } catch {
+    /* netstat 不可用就算了 */
+  }
+  return 0;
+}
+
+/** 读进程命令行（拿不到返回空串） */
+function commandLineOf(pid) {
+  if (!pid) return '';
+  try {
+    const out = execFileSync(
+      'powershell',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        '(Get-CimInstance Win32_Process -Filter "ProcessId=' + pid + '").CommandLine',
+      ],
+      { encoding: 'utf8', windowsHide: true, timeout: 10000 },
+    );
+    return out.trim();
+  } catch {
+    return '';
+  }
+}
+
+/** 端口现在是否能被我们 listen */
+function isPortFree(port) {
+  return new Promise((resolve) => {
+    const probe = nodeNet.createServer();
+    probe.once('error', () => resolve(false));
+    probe.listen(port, HOST, () => probe.close(() => resolve(true)));
+  });
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * 尝试把默认端口收回来。只有当占用者是「我们自己的残留 server」时才动手，
+ * 别人的程序一律不碰（返回 false，交给 findFreePort 换端口）。
+ */
+async function reclaimPreferredPort() {
+  if (await isPortFree(PREFERRED_PORT)) return true;
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const pid = pidListeningOn(PREFERRED_PORT);
+    if (!pid) break;
+    const cmd = commandLineOf(pid).toLowerCase();
+    // 只认「我们自己的 Next standalone server」：cmdline 里同时有 standalone 与 server.js。
+    // 别人的程序（开发服务器、别的 Node 服务）一律不碰。
+    const ours = cmd.includes('standalone') && cmd.includes('server.js');
+    if (!ours) return false;
+    try {
+      execFileSync('taskkill', ['/F', '/PID', String(pid)], {
+        windowsHide: true,
+        stdio: 'ignore',
+        timeout: 8000,
+      });
+      console.warn('[photo-story] 清掉了占用端口 ' + PREFERRED_PORT + ' 的残留进程 ' + pid);
+    } catch {
+      return false;
+    }
+    // 等端口真正释放（Windows 上进程退出到句柄回收有几十毫秒延迟）
+    for (let i = 0; i < 20; i += 1) {
+      await sleep(120);
+      if (await isPortFree(PREFERRED_PORT)) return true;
+    }
+  }
+  return isPortFree(PREFERRED_PORT);
+}
+
+/** 把默认端口的库接到实际端口上（实现在 origin-link.cjs，有单测兜底） */
+function linkOriginData(fromPort, toPort) {
+  const result = linkOrigin({ userData: app.getPath('userData'), fromPort, toPort, log: console.warn });
+  return result.ok;
+}
+
 
 function resolveServerEntry() {
   const base = app.isPackaged
@@ -459,7 +566,7 @@ let updateCheckCache = null; // { at: number, payload: object }
  * 否则已经装了同版本旧包的人永远得到「已是最新」。
  * 每次重新打包都要改这里，并且 Release 正文里写同值的 <!-- build:20261128b -->。
  */
-const BUILD_STAMP = '20261202f';
+const BUILD_STAMP = '20261204a';
 
 const {
   parseVersionParts,
@@ -499,7 +606,9 @@ function registerIpc() {
     origin: APP_URL,
     port: PORT,
     preferredPort: PREFERRED_PORT,
-    fallbackPort: portFallback ? portFallback.actual : null,
+    fallbackPort: portFallback ? portFallback.actual : 0,
+    // true = 换端口时已经把默认端口的库接了过来，项目照常可见
+    dataRelinked: Boolean(portFallback && portFallback.relinked),
     userData: app.getPath('userData'),
   })),
   ipcMain.handle('app:paths', () => ({
@@ -961,17 +1070,23 @@ if (!gotLock) {
         return;
       }
       // 0.9.0：数据是按 origin 存在 IndexedDB 里的（http://127.0.0.1:<端口>）。
-      // 3939 被别的程序（开发服务器等）占用时，以前会静默换到 3940、3941……，
-      // 用户打开后看到的是一个空库，还以为项目丢了。这里至少要说清楚发生了什么。
-      const wasTaken = await new Promise((resolve) => {
-        const probe = nodeNet.createServer();
-        probe.once('error', (err) => resolve(err && err.code === 'EADDRINUSE'));
-        probe.listen(PREFERRED_PORT, HOST, () => probe.close(() => resolve(false)));
-      });
+      // 端口一变，Chromium 就换一套库目录，用户看到空库，以为项目丢了。
+      // 先尽力收回默认端口（只清自己的残留进程），收不回才换端口，
+      // 换端口时把默认端口的库接过去，保证两个端口看到的是同一份数据。
+      const reclaimed = await reclaimPreferredPort();
       PORT = (await findFreePort(PREFERRED_PORT, PORT_SCAN_RANGE)) || PREFERRED_PORT;
-      if (wasTaken && PORT !== PREFERRED_PORT) {
-        portFallback = { preferred: PREFERRED_PORT, actual: PORT };
-        console.warn('[photo-story] ' + PREFERRED_PORT + ' 被占用，改用 ' + PORT + '（本地数据按端口隔离，可能看不到原来的项目）');
+      if (PORT !== PREFERRED_PORT) {
+        const linkedOk = linkOriginData(PREFERRED_PORT, PORT);
+        portFallback = { preferred: PREFERRED_PORT, actual: PORT, relinked: linkedOk };
+        console.warn(
+          '[photo-story] ' +
+            PREFERRED_PORT +
+            ' 被其他程序占用，改用 ' +
+            PORT +
+            (linkedOk ? '（库已接到原端口，项目照常可见）' : '（数据目录接续失败，可能看不到原来的项目）'),
+        );
+      } else if (!reclaimed) {
+        console.warn('[photo-story] 端口 ' + PREFERRED_PORT + ' 上一次没收回，本次已可用');
       }
       APP_URL = 'http://' + HOST + ':' + PORT;
       startServer();

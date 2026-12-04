@@ -3011,6 +3011,22 @@ html[data-motion='minimal'] .ps-drift-slow {
   background-color: var(--color-copper);
 }
 
+/* 0.9.1：最近项目的小封面 —— 有封面图时替掉那个 4px 圆点。
+   侧栏一行只有 24px 高，图取 17px 见方、2px 圆角，跟文字基线对得上。 */
+.ps-recent-thumb {
+  flex: none;
+  width: 17px;
+  height: 17px;
+  border-radius: 3px;
+  overflow: hidden;
+  background-color: color-mix(in srgb, var(--color-surface-2) 70%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-ink) 10%, transparent);
+}
+
+.ps-recent-item[data-active='true'] .ps-recent-thumb {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-copper) 70%, transparent);
+}
+
 .ps-recent-more {
   display: inline-flex;
   align-items: center;

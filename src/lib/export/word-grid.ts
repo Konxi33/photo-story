@@ -645,7 +645,6 @@ export function buildCanvasBandsSection(params: CanvasBandsParams): (Paragraph |
   // 右栏评分/标签/氛围/无障碍，两列各自连续往下走。
   // 之前按画布行切成好几段，左右两边高度不等，段与段之间就留出空洞
   // （右栏标签后面空一大片）。一个版只有一次「取高」，多余留白在页底。
-  let groupBottom = -1; // 保留变量名，实际不再按行切段（见下）
   for (const cell of cells) {
     if (cell.span >= WIDE_MIN) {
       flush();
@@ -655,7 +654,6 @@ export function buildCanvasBandsSection(params: CanvasBandsParams): (Paragraph |
     }
   }
   flush();
-  void groupBottom;
 
   // 只有一边有块的段（比如画布右侧只有标签+氛围）并入相邻的对面段，
   // 免得出现「左栏空白、右栏一小撮」的孤段。
@@ -898,11 +896,15 @@ export function buildCanvasBandsSection(params: CanvasBandsParams): (Paragraph |
   // 0.8.9：按「图实际占多高」算剩余 —— 横构图被宽度卡住时会有余量，
   // 这时候把它对半分到页首和页底，一页就真的满了（原来是全堆在页底）。
   // 0.8.10：竖构图的并排版式由下面自己算页心留白，这里不再重复补。
+  // 0.9.1：页首留白统一收到一指宽。
+  // 0.8.8 起按「版心居中」补顶部留白（最多 6cm），初衷是别让整块顶死在页首、底下空一大片。
+  // 但一本画册翻起来，每页标题落在不同的高度（这页 1.5cm、下页 4cm）比页底留白更露怯 ——
+  // 读者看到的是「每页版心都不一样」。现在标题一律紧接页眉，多余的高度留在页底。
   const imageWidthCm = Math.min(contentCm, imageFillCm * imageAspect);
   const besideImage = imageWidthCm < contentCm - 6;
   const slackCm = contentHeightCm - headingCm - textHeightCm - imageFillCm;
   if (slackCm > 1.4 && !besideImage) {
-    out.push(spacerParagraph(Math.min(slackCm * 0.5, 6)));
+    out.push(spacerParagraph(Math.min(slackCm * 0.5, 0.8)));
   }
 
   const cellMargin = { top: 0, bottom: 0, left: 0, right: 0 };
@@ -970,29 +972,24 @@ export function buildCanvasBandsSection(params: CanvasBandsParams): (Paragraph |
       const textIds = [...region.left, ...region.right]
         .map((c) => c.id)
         .sort((a, b) => narrowRank(a) - narrowRank(b));
-      /**
-       * 竖构图这一页的两栏比例，按「让照片能长高」来定，而不是按画布上原来的左栏宽。
-       * 文字挪到右边之后左栏不再需要给正文留位置，所以照片可以吃更宽的一栏。
-       *
-       * 0.8.10：右栏宽度反过来由「文字在满页高度里放得下」推出来 ——
-       * 从 6.4cm 起一路收窄，取第一个「文字高度 ≤ 版心高 − 标题」的宽度，
-       * 剩下的全部给照片。竖构图照片于是能长到 20cm 以上，页面自然排满；
-       * 硬性下限 4.9cm（约 17 个汉字一行，再窄就断得稀碎）。
-       */
-      const aspect = Math.max(0.2, imageAspect);
-      const fullHCm = contentHeightCm - headingCm - 0.4;
-      const maxTextCm = contentCm - Math.max(contentCm * 0.45, 0.25);
-      let rightW = maxTextCm;
-      for (let cand = 6.4; cand >= 4.9; cand -= 0.2) {
-        if (cand > maxTextCm) continue;
-        const textH = textIds.reduce((sum, id) => sum + estimateCm(id, cand - 0.25), 0);
-        if (textH <= fullHCm) {
-          rightW = cand;
-          break;
-        }
-        rightW = cand;
-      }
-      rightW = Math.min(maxTextCm, Math.max(4.9, rightW));
+      // 0.9.1：竖构图这一页的两栏比例，按「让照片能长高」来定，而不是按画布上原来的左栏宽。
+  // 文字挪到右边之后左栏不再需要给正文留位置，所以照片可以吃更宽的一栏。
+  //
+  // 0.8.10：右栏宽度反过来由「文字在满页高度里放得下」推出来，从 6.4cm 起一路收窄，
+  // 取第一个「文字高度 ≤ 版心高 − 标题」的宽度，剩下的全部给照片。
+  // 0.9.1 修正：原来从宽往窄找、取到的是「最宽也放得下」的宽度，照片被压成 13cm 高，
+  // 一页上下各空 4cm；改成从窄往宽找，取「最窄还放得下」的宽度 ——
+  // 文字栏窄一点（下限 17 个汉字一行），照片就能一路长到 17cm 以上，页面自然排满。
+  const aspect = Math.max(0.2, imageAspect);
+  const fullHCm = contentHeightCm - headingCm - 0.4;
+  const maxTextCm = contentCm - Math.max(contentCm * 0.45, 0.25);
+  let rightW = Math.min(maxTextCm, 6.4);
+  for (let cand = 4.9; cand <= Math.min(maxTextCm, 6.4) + 0.001; cand += 0.2) {
+    const textH = textIds.reduce((sum, id) => sum + estimateCm(id, cand - 0.25), 0);
+    rightW = cand;
+    if (textH <= fullHCm) break;
+  }
+  rightW = Math.min(maxTextCm, Math.max(4.9, rightW));
       // 照片能长到满页高时，按满页高反推它要多宽；拿不到那么宽就让右栏来兜。
       const leftW = contentCm - rightW;
       const imageHCm = Math.min(fullHCm, (leftW - 0.25) / aspect);
@@ -1000,12 +997,14 @@ export function buildCanvasBandsSection(params: CanvasBandsParams): (Paragraph |
       const rightTwips = Math.round(rightW * 567);
       const imageKids = renderWithFrame(['image'], leftW - 0.25, false, imageHCm);
       const textKids = render(textIds, rightW - 0.25, false);
-      // 整块内容在页心里居中：图 + 文两栏取高者，上下留一样的白 ——
-      // 顶死页首、底下空一大片，翻过去就是「这页没排完」。
+      // 0.9.1：原来整块在页心里居中，页首留白最多 5.5cm。
+      // 实际印出来是「标题在上面，图片往下掉两厘米才开始」，翻页时标题位置一页一个样，
+      // 读起来像没排完。改成只在页首留一指呼吸（≤0.6cm），标题紧接图片，
+      // 多出来的高度全部给照片（右边那个 rightW 的扫描方向已经改过）。
       const textHCm = textIds.reduce((sum, id) => sum + estimateCm(id, rightW - 0.25), 0);
       const blockHCm = Math.max(imageHCm, textHCm + 0.4);
-      const padCm = Math.max(0, Math.min(5.5, (contentHeightCm - headingCm - blockHCm) / 2));
-      if (padCm > 0.6) out.push(spacerParagraph(padCm));
+      const padCm = Math.max(0, Math.min(0.6, (contentHeightCm - headingCm - blockHCm) / 2));
+      if (padCm > 0.25) out.push(spacerParagraph(padCm));
       out.push(
         new Table({
           width: { size: Math.round(contentCm * 567), type: WidthType.DXA },
@@ -1244,11 +1243,11 @@ export function buildSingleFlowSection(params: SingleFlowParams): (Paragraph | T
   };
 
   // 0.8.3：横构图的照片会被纸宽卡住（高度上不去），一页底部会剩一大块白。
-  // 与其把这块白全堆在页面下方，不如把「标题 + 图 + 说明」当成一整块在版心里居中：
-  // 上方补一半的富余高度（上限 6cm，免得整页只剩一条图在中间）。
+  // 0.9.1：原来把富余高度分一半到页首（上限 6cm）让整块在版心里居中，
+  // 结果每页标题落点都不一样，翻起来像没排完。现在只留一指呼吸，余量给页底。
   const slackCm = Math.max(0, budget() - imageH);
-  const topAirCm = Math.min(slackCm / 2, 6);
-  if (topAirCm >= 0.8) out.push(spacerParagraph(topAirCm));
+  const topAirCm = Math.min(slackCm / 2, 0.8);
+  if (topAirCm >= 0.5) out.push(spacerParagraph(topAirCm));
 
   const render = (id: PhotoBlockId) => {
     // 0.6.4：这几个块改用画册口径重写（左对齐、固定行距、无满宽分隔线），

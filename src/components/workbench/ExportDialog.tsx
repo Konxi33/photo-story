@@ -83,6 +83,7 @@ import {
   type PaperTintId,
 } from '@/lib/export/bookStyle';
 import { exportContentCm, exportContentHeightCm } from '@/lib/export/metrics';
+import { DEFAULT_MOTION_LEVEL, type PptMotionLevel } from '@/lib/export/pptx-motion';
 import { planLayoutPage, type PageLayout } from '@/lib/export/layout';
 import Link from 'next/link';
 import { ROUTES } from '@/config/app';
@@ -222,6 +223,11 @@ export function ExportDialog({
   // 0.8.8：默认 book —— 跟着「排版台 · PPT」摆的版面前排，三条固定版式留作快捷方式
   const [pptLayout, setPptLayout] = useState<PptLayoutChoice>('book');
   const [pptAspect, setPptAspect] = useState<'wide' | 'standard'>('wide');
+  // 0.9.1：PPT 动效 —— 让导出的 PPT 能直接按 F5 放映，不用再手动加动画
+  const [pptMotion, setPptMotion] = useState<PptMotionLevel>(DEFAULT_MOTION_LEVEL);
+  /** 每页停留秒数，'0' = 不自动翻页 */
+  const [pptAutoAdvance, setPptAutoAdvance] = useState<string>('0');
+  const [pptLoop, setPptLoop] = useState(false);
   // 0.6.4：版式预设与照片圆角
   const [pageStyleId, setPageStyleId] = useState<'album' | 'essay' | 'archive'>('album');
   const [photoRadius, setPhotoRadius] = useState<0 | 2 | 4>(0);
@@ -356,8 +362,11 @@ export function ExportDialog({
     setBodyFont((s.bodyFont as BookBodyFont) ?? 'song');
     setHeadFont((s.headFont as BookBodyFont) ?? DEFAULT_HEAD_FONT);
     setPaper((s.paper as PaperTintId) ?? 'white');
-    setPptLayout(s.pptLayout ?? 'split');
+    setPptLayout(s.pptLayout ?? 'book');
     setPptAspect(s.pptAspect ?? 'wide');
+    setPptMotion(s.pptMotion ?? DEFAULT_MOTION_LEVEL);
+    setPptAutoAdvance(String(s.pptAutoAdvanceSec ?? 0));
+    setPptLoop(s.pptLoop === true);
     setPageStyleId((s.pageStyle as 'album' | 'essay' | 'archive') ?? 'album');
     setPhotoRadius(((s.photoRadius ?? 0) as 0 | 2 | 4));
     setShowDate(s.showDate !== false);
@@ -503,6 +512,10 @@ export function ExportDialog({
         // 0.8.7：PPT 版式随导出设置落库，下次打开对话框还是上次选的那一种
         pptLayout,
         pptAspect,
+        // 0.9.1：PPT 动效与自动放映跟着设置落库
+        pptMotion,
+        pptAutoAdvanceSec: Number(pptAutoAdvance) || 0,
+        pptLoop,
         // 0.9.0：文件名模板跟着设置走，方案也能各带一套命名习惯
         fileNameTemplate: fileNameTemplate.trim() || DEFAULT_FILE_NAME_TEMPLATE,
       },
@@ -1600,6 +1613,46 @@ export function ExportDialog({
                 </SelectContent>
               </Select>
             </SettingRow>
+            <SettingRow label="放映效果">
+              <Select value={pptMotion} onValueChange={(v) => setPptMotion(v as PptMotionLevel)}>
+                <SelectTrigger className="w-32"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">不动</SelectItem>
+                  <SelectItem value="subtle">克制</SelectItem>
+                  <SelectItem value="cinematic">电影感</SelectItem>
+                </SelectContent>
+              </Select>
+            </SettingRow>
+            <SettingRow label="每页停留">
+              <Select value={pptAutoAdvance} onValueChange={setPptAutoAdvance}>
+                <SelectTrigger className="w-32"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="0">手动点</SelectItem>
+                  <SelectItem value="4">4 秒</SelectItem>
+                  <SelectItem value="6">6 秒</SelectItem>
+                  <SelectItem value="8">8 秒</SelectItem>
+                  <SelectItem value="12">12 秒</SelectItem>
+                </SelectContent>
+              </Select>
+            </SettingRow>
+            <SettingRow label="循环放映">
+              <div className="flex items-center gap-2">
+                <Switch checked={pptLoop} onCheckedChange={setPptLoop} disabled={pptAutoAdvance === '0'} />
+                <span className="text-[12px] text-ink-faint">
+                  {pptAutoAdvance === '0' ? '选「每页停留」后可循环' : '播完最后一页回到第一页'}
+                </span>
+              </div>
+            </SettingRow>
+            <p className="text-[12px] text-ink-faint">
+              {pptMotion === 'none'
+                ? '不加动效，导出和以前一样的静态页。'
+                : pptMotion === 'subtle'
+                  ? '每页淡入、照片缓慢推近、标题与正文分步淡入 —— 按 F5 就能放映，不晃眼。'
+                  : '转场更慢、推近幅度更大、偶尔推入换气 —— 适合当片头片尾播放。'}
+              {pptAutoAdvance !== '0'
+                ? ` 放映时每页停 ${pptAutoAdvance} 秒自动翻页${pptLoop ? '，播完循环' : ''}。`
+                : ' 放映时手动点击翻页。'}
+            </p>
             <SettingRow label="图片质量">
               <Select value={imageQuality} onValueChange={(v) => setImageQuality(v as ImageQuality)}>
                 <SelectTrigger className="w-24"><SelectValue /></SelectTrigger>
