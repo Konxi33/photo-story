@@ -936,25 +936,23 @@ html[data-motion-page='off'] .ps-workbench-enter {
 
 /* 内容错峰：一屏里的一组块依次长出来。
    0.8.8：收成 4 档、总延迟 ≤200ms。以前到第 8 个要等 330ms 才开始动，
-   叠在页面转场（240ms）上就变成「点进去半天东西才一个个蹦出来」。 */
+   叠在页面转场（240ms）上就变成「点进去半天东西才一个个蹦出来」。
+   0.9.4：改成 8 档 × 30ms、第 9 个起封顶 240ms —— 4 档时相邻两格差 45ms，
+   肉眼看还是一次「一起出现」；30ms 才读得出「依次」，而 8 档之后平掉，
+   长列表也不会排队等。间距用变量写，页面想整体调速只改一个值。 */
 .ps-stagger > * {
   animation: ps-rise-in 380ms var(--ease-out) backwards;
+  animation-delay: calc(min(var(--stagger-step, 30ms) * var(--stagger-i, 0), 240ms));
 }
-.ps-stagger > *:nth-child(1) {
-  animation-delay: 0ms;
-}
-.ps-stagger > *:nth-child(2) {
-  animation-delay: 45ms;
-}
-.ps-stagger > *:nth-child(3) {
-  animation-delay: 90ms;
-}
-.ps-stagger > *:nth-child(4) {
-  animation-delay: 135ms;
-}
-.ps-stagger > *:nth-child(n + 5) {
-  animation-delay: 180ms;
-}
+.ps-stagger > :nth-child(1) { --stagger-i: 0; }
+.ps-stagger > :nth-child(2) { --stagger-i: 1; }
+.ps-stagger > :nth-child(3) { --stagger-i: 2; }
+.ps-stagger > :nth-child(4) { --stagger-i: 3; }
+.ps-stagger > :nth-child(5) { --stagger-i: 4; }
+.ps-stagger > :nth-child(6) { --stagger-i: 5; }
+.ps-stagger > :nth-child(7) { --stagger-i: 6; }
+.ps-stagger > :nth-child(8) { --stagger-i: 7; }
+.ps-stagger > :nth-child(n + 9) { --stagger-i: 8; }
 
 /* 卡片：抬起一指的高度 + 一层更暖的影（用在项目卡、工具卡、评分卡上） */
 .ps-lift {
@@ -2526,6 +2524,8 @@ html[data-motion='minimal'] {
   --dur-1: 90ms;
   --dur-2: 140ms;
   --dur-3: 200ms;
+  --dur-4: 260ms;
+  --dur-5: 300ms;
   --lift-1: 0px;
   --lift-2: 0px;
   --scene-tilt: 0deg;
@@ -2536,6 +2536,8 @@ html[data-motion='off'] {
   --dur-1: 1ms;
   --dur-2: 1ms;
   --dur-3: 1ms;
+  --dur-4: 1ms;
+  --dur-5: 1ms;
   --lift-1: 0px;
   --lift-2: 0px;
   --scene-tilt: 0deg;
@@ -3301,4 +3303,117 @@ html[data-auto-hide-header='on'][data-header-hidden='true'] header[data-glass-ba
    Tailwind v4 的 scale-* 写的是 `scale` 属性，所以这里也覆盖 scale 而不是 transform。 */
 html[data-wall-hover-zoom='off'] .ps-hover-zoom {
   scale: 1 !important;
+}
+
+/* ==========================================================================
+ * 0.9.4 界面打磨 —— 滚动进度、列表键盘选中、呼吸骨架、错峰密度
+ * ========================================================================== */
+
+/* —— 长列表的滚动进度 ——
+ * 贴在顶栏下沿，按「已经看了多少」长出长度。它不是装饰：评分页能长到两千多像素，
+ * 没有比例感就不知道自己还要看多少。手一停就淡出，因为它只在「正在滚」时有用。
+ * 藏的时候不用 display:none —— 那会在每一帧重新布局；只退透明度，成本为零。 */
+.ps-scroll-progress {
+  position: fixed;
+  top: var(--header-h);
+  right: 0;
+  left: 0;
+  z-index: 31;
+  height: 2px;
+  pointer-events: none;
+  transform-origin: left center;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--color-copper) 55%, transparent),
+    color-mix(in srgb, var(--color-copper) 92%, transparent)
+  );
+  will-change: transform, opacity;
+}
+
+html[data-motion='off'] .ps-scroll-progress {
+  transition: none !important;
+}
+
+/* —— 列表键盘选中（j / k 移动，Enter 打开）——
+ * 只加一圈极细的铜色描边 + 一点底色，不用默认的 focus ring：
+ * 那一圈是「焦点」的语义，而这里表达的是「待打开的那一张」，两者不该长得一样。 */
+.ps-list-active {
+  border-color: color-mix(in srgb, var(--color-copper) 52%, var(--hairline)) !important;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-copper) 18%, transparent);
+}
+
+/* —— 骨架的呼吸 ——
+ * 光条扫过（shimmer）说明「这里正在加载」；叠一层 0.45↔0.75 的呼吸说明「系统还活着」。
+ * 1.6s 接近静息呼吸，比 1s 的闪烁安静，长时间盯着加载不会觉得被催。
+ * 两个动画都只动 opacity / background-position，不触发重排。 */
+@keyframes ps-breathe {
+  0%,
+  100% {
+    opacity: 0.75;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.ps-skeleton,
+.ps-sample-line {
+  animation:
+    ps-shimmer 1.8s var(--ease-in-out) infinite,
+    ps-breathe 1.6s ease-in-out infinite;
+}
+
+html[data-motion='off'] .ps-skeleton,
+html[data-motion='off'] .ps-sample-line {
+  animation: none !important;
+  opacity: 1;
+}
+
+/* 0.9.4 尺寸与对比度：让字看得清、让手点得到 */
+/* 辅助信息（.ps-cap / 计数 / 版本号 / 元信息）原来用 #b4afa4，落在白底上只有 2.19 的对比度，
+   小字号下几乎读不出来；把它压到能看清又不抢主次的灰，一眼扫过不费劲。 */
+:root {
+  --color-ink-faint: #726d63;
+}
+[data-theme='dark'] {
+  --color-ink-faint: #9a968c;
+}
+
+/* 分组标题原来叠了 62%~78% 的透明度，本来字就小，再半透明就糊成一片装饰；
+   去掉这层衰减，只靠字号和字距区分层级。 */
+.ps-navgroup-title {
+  color: var(--color-ink-mid);
+}
+.ps-recent-label {
+  color: var(--color-ink-mid);
+}
+
+/* 侧栏 12 条导航原本为了塞进 900px 高的窗口被压到 30px，
+   指针会滑过、手指会点偏；实测把间距和标题收紧后能恢复 32px 而不溢出，
+   于是导航、最近项目、更多链接都回到能稳稳点中的高度。 */
+.ps-sidebar .ps-navlink {
+  height: 2rem;
+}
+.ps-sidebar .ps-scroll-thin {
+  gap: 4px;
+}
+.ps-navgroup-title {
+  line-height: 1;
+  padding: 0 0.625rem 3px;
+}
+.ps-recent-label {
+  line-height: 1;
+  padding: 2px 0.625rem 0;
+}
+.ps-sidebar .ps-recent-item {
+  height: 1.75rem;
+}
+.ps-sidebar .ps-recent-more {
+  height: 1.5rem;
+}
+
+/* 胶囊按钮用 min-height 而不是 height：显式写了 h-9 的地方照样保持更高，
+   只把 h-7 / h-8 这类被 .ps-chip 压扁的补回 32px 的点击区。 */
+.ps-chip {
+  min-height: 2rem;
 }

@@ -554,6 +554,42 @@ export function buildFlowPhotoSection(params: FlowSectionParams): (Paragraph | T
   return out;
 }
 
+export const NARROW_TEXT_INSET_CM = 0.55;
+export const PAGE_TAIL_RESERVE_CM = 0.8;
+/** 竖构图并排页右栏真正能写的宽度：栏宽减掉内边距 */
+export const narrowTextWidthCm = (columnCm: number): number => columnCm - NARROW_TEXT_INSET_CM;
+
+const IMAGE_MIN_CM = 4.6;
+const IMAGE_MAX_CM = 18;
+
+/**
+ * 一页里照片到底能占多高。
+ *
+ * 为什么单独抽出来：这段算式原来在「初算」和「让位后重算」两处各写一遍，
+ * 改一处漏一处，估算的图高就和实际排出来的不一致 —— 表现为 Word 多排一行、
+ * 多出一整页只有两行字的空白页（0.9.1 实测 26 页里有 4 页是这样来的）。
+ *
+ * 为什么还要按宽度再取一次 min：高度预算是「文字之后剩下的」，但横构图照片的
+ * 宽度会先顶到版心宽（3:2 的图吃满 16.6cm 只有 11.07cm 高），多给的高度它用不上。
+ * 这是纸宽与画幅比决定的物理上限，不是排版没排满 —— 富余只能分给上下呼吸。
+ */
+export function imageBudgetCm(input: {
+  contentHeightCm: number;
+  contentCm: number;
+  headingCm: number;
+  textHeightCm: number;
+  aspect: number;
+  reserveCm?: number;
+}): { frameCm: number; fillCm: number } {
+  const reserve = input.reserveCm ?? PAGE_TAIL_RESERVE_CM;
+  const frameCm = Math.max(
+    IMAGE_MIN_CM,
+    Math.min(IMAGE_MAX_CM, input.contentHeightCm - input.headingCm - input.textHeightCm - reserve),
+  );
+  const fillCm = Math.min(frameCm, input.contentCm / Math.max(0.2, input.aspect));
+  return { frameCm, fillCm };
+}
+
 export interface CanvasBandsParams {
   photo: Photo;
   index: number;
@@ -698,52 +734,56 @@ export function buildCanvasBandsSection(params: CanvasBandsParams): (Paragraph |
     const lines = measureLines(body, Math.max(12, widthCm * 10 - 6), font);
     return (lines * lineHeightMm(font)) / 10;
   };
-  // 字号与行距跟 body.ts 的 compact 口径一致（×0.8 / ×0.84），
-  // 估高用同一套数，才不会「以为装得下、实际溢出一页」。
+  // 字号与行距必须跟 body.ts 的 compact 口径完全一致，估高才不会「以为装得下、实际溢出一页」。
+  // 0.9.4：0.9.0 把 compact 行距从 ×0.84 放宽到 ×0.92、字号取 0.5pt 网格，
+  // 这里没跟着改 —— 每页文字高度少算 9.5%，正是「类别」被挤成孤行页的直接原因。
+  const compactPt = (pt: number): number => Math.round(pt * 0.8 * 2) / 2;
+  const compactLine = (pt: number): number => pt * 0.92;
   const estimateCm = (id: PhotoBlockId, widthCm: number): number => {
     switch (id) {
       case 'image':
         return 0;
       case 'title':
-        return textCm(analysis?.title ?? '', widthCm, 14.5 * 0.8, 19 * 0.84) + 0.55;
+        return textCm(analysis?.title ?? '', widthCm, compactPt(14.5), compactLine(19)) + 0.55;
       case 'story':
-        return textCm(analysis?.story ?? '', widthCm, 9.2 * 0.8, 15.5 * 0.84) + 0.5;
+        return textCm(analysis?.story ?? '', widthCm, compactPt(9.2), compactLine(15.5)) + 0.5;
       case 'technique': {
         if (!analysis) return 0;
         const used = TECHNIQUE_KEYS.filter((key) => (analysis.technique[key] ?? '').trim().length > 0);
         if (used.length === 0) return 0;
         const each = used.reduce(
           (sum, key) =>
-            sum + textCm(`${key} · ${analysis.technique[key]}`, widthCm, 8.4 * 0.8, 14.3 * 0.84),
+            sum + textCm(`${key} · ${analysis.technique[key]}`, widthCm, compactPt(8.4), compactLine(14.3)),
           0,
         );
         return 0.65 + each + used.length * 0.12;
       }
       case 'score':
-        return widthCm < 6 ? 3.4 : 2.6;
+        // flat-blocks 窄栏时 6 个维度一行一个（7 行），宽栏两列（4 行）。
+        return widthCm < 6 ? 3.85 : 2.85;
       case 'advice': {
         if (!analysis) return 0;
         const all = [...(analysis.whyGood ?? []), ...(analysis.improve ?? []), ...(analysis.imitate ?? [])]
           .join('');
-        return all.trim() ? textCm(all, widthCm, 9 * 0.8, 12 * 0.84) + 1.2 : 0;
+        return all.trim() ? textCm(all, widthCm, compactPt(9), compactLine(12)) + 1.2 : 0;
       }
       case 'params':
       case 'exif':
         return 1.05;
       case 'tags':
         return analysis && analysis.tags.length > 0
-          ? textCm(analysis.tags.map((t) => '#' + t).join(' '), widthCm, 9 * 0.8, 12 * 0.84) + 0.75
+          ? textCm(analysis.tags.map((t) => '#' + t).join(' '), widthCm, compactPt(9), compactLine(12)) + 0.75
           : 0;
       case 'mood':
         return analysis && analysis.mood.trim()
-          ? textCm(`氛围：${analysis.mood}`, widthCm, 9 * 0.8, 12 * 0.84) + 0.6
+          ? textCm(`氛围：${analysis.mood}`, widthCm, compactPt(9), compactLine(12)) + 0.6
           : 0;
       case 'alt':
         return analysis && analysis.alt.trim()
-          ? textCm(analysis.alt, widthCm, 8.5 * 0.8, 11.5 * 0.84) + 0.55
+          ? textCm(analysis.alt, widthCm, compactPt(8.5), compactLine(11.5)) + 0.55
           : 0;
       case 'category':
-        return 0.9;
+        return 1.05;
       default:
         return 0.9;
     }
@@ -774,6 +814,12 @@ export function buildCanvasBandsSection(params: CanvasBandsParams): (Paragraph |
       return sum + Math.max(leftH, rightH) + 0.3;
     }, 0);
 
+  // 0.9.4：Word 的断页比我们的估算宽松不了多少，留 0.55cm 时仍有整块元数据掉到下一页、
+  // 单独印出「氛围 / 类别」两行（实测 56% 空白页）。留够两行正文（1.2cm）让它落在页内，
+  // 代价是极少数页会少排一块元数据 —— 比多出一整页空白划算。
+  // 并排页右栏的真实文字宽度比「栏宽 − 0.25」还要窄 0.28cm：表格单元格里侧压着
+// COLUMN_GAP_TWIPS(300) 的栏间距，Word 拿它当内边距。估算、渲染、让位三处必须用同一个数，
+// 否则估算说「放得下」而 Word 多排一行，就多出一整页空白。
   const MIN_IMAGE_CM = 5.6;
   const YIELD_ORDER: PhotoBlockId[] = [
     'alt',
@@ -788,7 +834,7 @@ export function buildCanvasBandsSection(params: CanvasBandsParams): (Paragraph |
   let kept: Block[] = blocksWithContent();
   let textHeightCm = textHeightOf(kept);
   for (;;) {
-    if (textHeightCm + MIN_IMAGE_CM <= contentHeightCm - headingCm - 0.3) break;
+    if (textHeightCm + MIN_IMAGE_CM <= contentHeightCm - headingCm - PAGE_TAIL_RESERVE_CM) break;
     const victim = YIELD_ORDER.find(
       (id) =>
         !dropped.has(id) &&
@@ -806,13 +852,108 @@ export function buildCanvasBandsSection(params: CanvasBandsParams): (Paragraph |
   // 而这一页预算算的是 13cm —— 差出来的 2cm 全变成页底的空白，
   // 一张张翻过去就是「每页都排到一半」。现在上限放到 18cm（A4 版心高才 25.3），
   // 横构图仍然被宽度卡住，竖构图则真的能吃满高度。
-  const imageHeightCm = Math.max(
-    4.6,
-    Math.min(18, contentHeightCm - headingCm - textHeightCm - 0.3),
-  );
-  // 实际占多高要看图的长边：竖构图吃满 imageHeightCm，横构图被版心宽卡住。
   const imageAspect = params.image ? params.image.width / Math.max(1, params.image.height) : 1.5;
-  const imageFillCm = Math.min(imageHeightCm, contentCm / Math.max(0.2, imageAspect));
+  let { frameCm: imageHeightCm, fillCm: imageFillCm } = imageBudgetCm({
+    contentHeightCm,
+    contentCm,
+    headingCm,
+    textHeightCm,
+    aspect: imageAspect,
+  });
+
+  for (;;) {
+    if (textHeightCm + imageFillCm <= contentHeightCm - headingCm - PAGE_TAIL_RESERVE_CM) break;
+    const victim = YIELD_ORDER.find(
+      (id) =>
+        !dropped.has(id) &&
+        kept.some((b) =>
+          'wide' in b
+            ? b.wide.id === id
+            : [...b.region.left, ...b.region.right].some((c) => c.id === id),
+        ),
+    );
+    if (!victim) break;
+    dropped.add(victim);
+    kept = blocksWithContent();
+    textHeightCm = textHeightOf(kept);
+    ({ frameCm: imageHeightCm, fillCm: imageFillCm } = imageBudgetCm({
+      contentHeightCm,
+      contentCm,
+      headingCm,
+      textHeightCm,
+      aspect: imageAspect,
+    }));
+  }
+
+  // 标题区是正文上方的一个 wide 块，竖构图并排页的右栏预算必须扣掉它，
+  // 否则右栏会多排两行，Word 再把末尾几块推到下一页。
+  const TITLE_ZONE_CM = 2.6;
+  const hasTitleBlock = kept.some((b) => 'wide' in b && b.wide.id === 'title');
+  // estimateCm('title') 只算字，不含「分隔线段 + 题后 6pt + 图前 10pt」这些固定开销，
+  // 这里补 1.0cm 才是标题区的真实高度。
+  const titleNaturalCm = hasTitleBlock ? estimateCm('title', contentCm) + 1.0 : 0;
+  const titlePadCm = hasTitleBlock ? Math.max(0, TITLE_ZONE_CM - titleNaturalCm) : 0;
+  // 并排页里标题实际吃掉的高度（自然高度与保底高度取大者）。
+  const titleZoneCm = hasTitleBlock ? Math.max(TITLE_ZONE_CM, titleNaturalCm) : 0;
+
+  // 0.9.4：竖构图并排页（图左、文字右）走的是另一套预算 —— 图吃满整页高，文字只受
+  // 「版心高 − 章头」约束，而右栏最窄只到 4.9cm，且这条分支原来根本没有让位逻辑。
+  // 一旦右栏搁不下，Word 就把末尾几块（氛围 / 类别）推到下一页，
+  // 于是多出一页只有两行字的、页底空 56% 的页面。这里按同一套优先级先让位：
+  // 宁可这一页少印一条元数据，也不要多印一整页空白。
+  {
+    const narrowImageWidth = Math.min(contentCm, imageFillCm * imageAspect);
+    if (narrowImageWidth < contentCm - 6) {
+      const narrowFullHCm = contentHeightCm - headingCm - 0.4 - titleZoneCm;
+      const narrowMaxTextCm = contentCm - Math.max(contentCm * 0.45, 0.25);
+      // 必须按 narrowPair 真正会采用的那一栏宽度来判断，否则「最窄放得下」会漏判：
+      // narrowPair 从 4.9cm 往宽扫、取第一个放得下的宽度，一个都不放得下时退回最宽档，
+      // 而估算与 Word 实排之间还有几毫米的差 —— 漏判一次就是一整页空白。
+      const innerIdsNow = (): PhotoBlockId[] => {
+        const ids: PhotoBlockId[] = [];
+        for (const block of kept) {
+          if ('wide' in block) continue;
+          for (const cell of [...block.region.left, ...block.region.right]) ids.push(cell.id);
+        }
+        return ids;
+      };
+      // 再留一行文字的余量：估算与 Word 实排之间还差半个行距（compactLine 比真实行距小 8%）。
+      const narrowFits = (): boolean => {
+        const ids = innerIdsNow();
+        const hi = Math.min(narrowMaxTextCm, 6.4);
+        for (let cand = 4.9; cand <= hi + 0.001; cand += 0.2) {
+          const h = ids.reduce((sum, id) => sum + estimateCm(id, narrowTextWidthCm(cand)), 0);
+          if (h + PAGE_TAIL_RESERVE_CM <= narrowFullHCm) return true;
+        }
+        return false;
+      };
+      const NARROW_YIELD: PhotoBlockId[] = [
+        'category',
+        'alt',
+        'mood',
+        'tags',
+        'advice',
+        'score',
+        'exif',
+      ];
+      for (;;) {
+        if (narrowFits()) break;
+        const victim = NARROW_YIELD.find(
+          (id) =>
+            !dropped.has(id) &&
+            kept.some((b) =>
+              'wide' in b
+                ? b.wide.id === id
+                : [...b.region.left, ...b.region.right].some((c) => c.id === id),
+            ),
+        );
+        if (!victim) break;
+        dropped.add(victim);
+        kept = blocksWithContent();
+      }
+      textHeightCm = textHeightOf(kept);
+    }
+  }
 
   // 0.8.9：把这一页的「处方」记下来，导出后交给体检（不用再解析 docx）
   {
@@ -902,9 +1043,12 @@ export function buildCanvasBandsSection(params: CanvasBandsParams): (Paragraph |
   // 读者看到的是「每页版心都不一样」。现在标题一律紧接页眉，多余的高度留在页底。
   const imageWidthCm = Math.min(contentCm, imageFillCm * imageAspect);
   const besideImage = imageWidthCm < contentCm - 6;
-  const slackCm = contentHeightCm - headingCm - textHeightCm - imageFillCm;
-  if (slackCm > 1.4 && !besideImage) {
-    out.push(spacerParagraph(Math.min(slackCm * 0.5, 0.8)));
+  const slackCm =
+    contentHeightCm - headingCm - textHeightCm - imageFillCm - titlePadCm;
+  // 页首呼吸固定成 0.6cm。0.9.1 起按 slack 浮动（0~0.8），
+  // 同样「图 + 两栏」的两页会差出 0.5cm 以上，翻页时图片上沿一跳一跳。
+  if (slackCm > 0.8 && !besideImage) {
+    out.push(spacerParagraph(0.6));
   }
 
   const cellMargin = { top: 0, bottom: 0, left: 0, right: 0 };
@@ -981,29 +1125,40 @@ export function buildCanvasBandsSection(params: CanvasBandsParams): (Paragraph |
   // 一页上下各空 4cm；改成从窄往宽找，取「最窄还放得下」的宽度 ——
   // 文字栏窄一点（下限 17 个汉字一行），照片就能一路长到 17cm 以上，页面自然排满。
   const aspect = Math.max(0.2, imageAspect);
-  const fullHCm = contentHeightCm - headingCm - 0.4;
+  // 扣掉标题区：标题在正文上方，不占右栏，但占这一页的高度。
+  const fullHCm = contentHeightCm - headingCm - 0.4 - titleZoneCm;
   const maxTextCm = contentCm - Math.max(contentCm * 0.45, 0.25);
   let rightW = Math.min(maxTextCm, 6.4);
   for (let cand = 4.9; cand <= Math.min(maxTextCm, 6.4) + 0.001; cand += 0.2) {
-    const textH = textIds.reduce((sum, id) => sum + estimateCm(id, cand - 0.25), 0);
+    const textH = textIds.reduce((sum, id) => sum + estimateCm(id, narrowTextWidthCm(cand)), 0);
     rightW = cand;
     if (textH <= fullHCm) break;
   }
   rightW = Math.min(maxTextCm, Math.max(4.9, rightW));
       // 照片能长到满页高时，按满页高反推它要多宽；拿不到那么宽就让右栏来兜。
       const leftW = contentCm - rightW;
-      const imageHCm = Math.min(fullHCm, (leftW - 0.25) / aspect);
+      // 文字侧若已经很满，照片再按满页高放就会把最后一行顶到下一页；
+      // 让照片退半厘米，换成整页不留洞。
+      const textNeedCm = textIds.reduce((sum, id) => sum + estimateCm(id, narrowTextWidthCm(rightW)), 0);
+      const roomForImageCm = fullHCm - Math.max(0, textNeedCm + PAGE_TAIL_RESERVE_CM - fullHCm);
+      const imageHCm = Math.max(6.6, Math.min(fullHCm, roomForImageCm, (leftW - 0.25) / aspect));
       const leftTwips = Math.round(leftW * 567);
       const rightTwips = Math.round(rightW * 567);
       const imageKids = renderWithFrame(['image'], leftW - 0.25, false, imageHCm);
-      const textKids = render(textIds, rightW - 0.25, false);
+      // 渲染宽度必须和估算一致，否则 Word 按更窄的宽度折行、多出一两行
+      const textKids = render(textIds, narrowTextWidthCm(rightW), false);
       // 0.9.1：原来整块在页心里居中，页首留白最多 5.5cm。
       // 实际印出来是「标题在上面，图片往下掉两厘米才开始」，翻页时标题位置一页一个样，
       // 读起来像没排完。改成只在页首留一指呼吸（≤0.6cm），标题紧接图片，
       // 多出来的高度全部给照片（右边那个 rightW 的扫描方向已经改过）。
-      const textHCm = textIds.reduce((sum, id) => sum + estimateCm(id, rightW - 0.25), 0);
+      const textHCm = textIds.reduce((sum, id) => sum + estimateCm(id, narrowTextWidthCm(rightW)), 0);
       const blockHCm = Math.max(imageHCm, textHCm + 0.4);
-      const padCm = Math.max(0, Math.min(0.6, (contentHeightCm - headingCm - blockHCm) / 2));
+      // 标题区已经补过呼吸，这里再补一次就是「并排页整体下移 0.6cm」，
+      // 翻页时图片上沿和通栏页不在一条线上。没有标题区时才补。
+      const padCm =
+        titleZoneCm > 0
+          ? 0
+          : Math.max(0, Math.min(0.6, (contentHeightCm - headingCm - blockHCm) / 2));
       if (padCm > 0.25) out.push(spacerParagraph(padCm));
       out.push(
         new Table({
@@ -1037,6 +1192,10 @@ export function buildCanvasBandsSection(params: CanvasBandsParams): (Paragraph |
     }
     if ('wide' in block) {
       out.push(...render([block.wide.id], contentCm, false));
+      // 标题区的固定开销补在这里，图片上沿才是同一条线。
+      if (block.wide.id === 'title' && titlePadCm > 0.05) {
+        out.push(spacerParagraph(titlePadCm));
+      }
       continue;
     }
     const { region } = block;

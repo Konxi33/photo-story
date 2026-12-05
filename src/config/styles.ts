@@ -130,6 +130,25 @@ export const NARRATIVE_STYLES: StyleOption<NarrativeStyle>[] = [
   },
 ];
 
+/**
+ * 叙事风格的可数动作（v18）。
+ *
+ * 为什么单独加这张表：v17 的 buildStyleBlock 里，narrativeStyle 只贡献一行
+ * 「叙事风格：冷静纪实 —— <hint>」，而 hint 说的是气质（「几乎不用形容词」
+ * 「像现场笔记」）。气质没法验收，模型照旧写成通用散文，随后被后面二十条
+ * 结构硬指标淹没 —— 也就是说这个选项此前**看起来生效、实际没生效**。
+ *
+ * 这里给每种风格配一条数得出来的动作：句数、能不能出现某个词、
+ * 必须出现哪种成分。数得出来，模型才不敢糊过去，本地也才有希望校验。
+ */
+export const NARRATIVE_ACTIONS: Record<NarrativeStyle, string> = {
+  essay: '句数三到五句；第一句必须是画面里的一处细节（不许是对照片的判断），最后一句停在物上。',
+  documentary: '句数四到六句；全篇不许出现「我」「我们」「仿佛」「似乎」；至少要有一处数量和一处位置。',
+  'prose-poem': '句数三到六句，且必须有一句不超过八字；比喻最多一处，不许用「仿佛 / 似乎 / 宛如 / 犹如」。',
+  diary: '句数三到五句；必须出现一个钟点或一个日期（「五点四十」「第二天」都算），允许出现一次「我」。',
+  terse: '句数三到五句；最长一句不许超过二十字；不许出现「因为」「所以」「于是」「而」「但」。',
+};
+
 export interface LengthOption {
   id: StoryLength;
   label: string;

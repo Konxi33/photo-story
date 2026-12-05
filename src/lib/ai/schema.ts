@@ -4,7 +4,7 @@
 import { z } from 'zod';
 
 import { polishAnalysis } from '@/lib/ai/polish';
-import { auditCopy, auditCopyConsistency, repairStory } from '@/lib/ai/quality-gate';
+import { auditCopy, auditCopyConsistency, auditTitleBatch, repairStory } from '@/lib/ai/quality-gate';
 import type {
   PhotoAnalysis,
   PhotoScore,
@@ -317,6 +317,17 @@ export function normalizePhotoAnalysis(
     improve: finalAnalysis.improve,
   })) {
     warnings.push(`评分口径：${issue.message}（建议：${issue.suggestion}）`);
+  }
+
+  // 0.9.4（v18）：一批标题排在一起像不像同一个模具印出来的。
+  // 单条标题再合格，二十条都用「X 的 Y」也会读成模板 —— 这件事只有把
+  // 「已经用掉的标题 + 这一条」摆在一起才数得出来。最多报 2 条：
+  // 首字/尾字/骨架/长度四条一起涌出来时，用户只需先改最扎眼的两处。
+  if (options.usedTitles && options.usedTitles.length > 0) {
+    const batchTitleIssues = auditTitleBatch([...options.usedTitles, finalAnalysis.title]);
+    for (const issue of batchTitleIssues.slice(0, 2)) {
+      warnings.push(`标题重复：${issue.message}（建议：${issue.suggestion}）`);
+    }
   }
 
   return { data: finalAnalysis, warnings };

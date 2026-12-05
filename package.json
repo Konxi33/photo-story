@@ -1,6 +1,6 @@
 {
   "name": "photo-story",
-  "version": "0.9.3",
+  "version": "0.9.4",
   "private": true,
   "license": "MIT",
   "description": "把一组照片写成一册能直接打印的图文册：AI 看图写作 + 评分挑片 + 编排 + 打印级排版导出（Word/PPT/PDF）",
@@ -10,9 +10,11 @@
     "node": ">=20.11"
   },
   "scripts": {
-    "dev": "next dev -H 127.0.0.1 -p 3939",
-    "build": "next build",
-    "start": "next start -H 127.0.0.1 -p 3939",
+    "dev": "next dev -H 127.0.0.1 -p 3940",
+    "build": "next build && node scripts/build-api.cjs",
+    "preview": "node scripts/preview-web.js",
+    "start": "node scripts/preview-web.js",
+    "build:api": "node scripts/build-api.cjs",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "typecheck": "tsc --noEmit",
@@ -23,7 +25,7 @@
     "format": "prettier --write .",
     "electron:start": "electron electron/main.cjs",
     "electron:dev": "node scripts/dev-electron.js",
-    "electron:build": "npm run check:secrets && next build && node scripts/copy-standalone.js && npm run check:secrets:built && node scripts/build-release.cjs",
+    "electron:build": "npm run check:secrets && next build && node scripts/build-api.cjs && node scripts/prepare-web.js && npm run check:secrets:built && node scripts/build-release.cjs",
     "release:collect": "node scripts/collect-release.cjs"
   },
   "dependencies": {

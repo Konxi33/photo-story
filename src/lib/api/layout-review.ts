@@ -1,6 +1,9 @@
-import 'server-only';
+// src/lib/api/layout-review.ts
+// 0.9.4：/api/layout-review 的业务逻辑（与宿主无关）。
+//
+// 不许 import 任何 Next 的宿主 API —— 同一份代码要被 Next 路由（薄壳）和
+// Electron 主进程（esbuild 打包后 require）两边共用。
 
-import { NextResponse, type NextRequest } from 'next/server';
 import OpenAI from 'openai';
 import { z } from 'zod';
 
@@ -36,6 +39,8 @@ import type {
   PhotoErrorCode,
   ResponseFormatMode,
 } from '@/types/domain';
+
+import { json, type ApiResult } from './http';
 
 /**
  * /api/layout-review —— AI 排版检查。
@@ -409,7 +414,7 @@ function fail(
   message: string,
   httpStatus: number,
   raw?: string,
-): NextResponse {
+): ApiResult {
   const body: { ok: false; error: PhotoError } = {
     ok: false,
     error: {
@@ -421,21 +426,19 @@ function fail(
       raw,
     },
   };
-  return NextResponse.json(body, { status: httpStatus, headers: NO_STORE });
+  return json(body, { status: httpStatus, headers: NO_STORE });
 }
 
-export const runtime = 'nodejs';
-export const dynamic = 'force-dynamic';
-
-export async function POST(request: NextRequest): Promise<NextResponse> {
-  let payload: unknown;
-  try {
-    payload = await request.json();
-  } catch {
+/**
+ * @param body 已经解析好的请求体；`undefined` 表示调用方解析失败
+ *   （原来 `await request.json()` 抛异常的那条分支）。
+ */
+export async function handleLayoutReview(body: unknown): Promise<ApiResult> {
+  if (body === undefined) {
     return fail('SCHEMA_INVALID', '请求体不是合法 JSON', 400);
   }
 
-  const parsed = LayoutRequestSchema.safeParse(payload);
+  const parsed = LayoutRequestSchema.safeParse(body);
   if (!parsed.success) {
     const first = parsed.error.issues[0];
     const detail = first
@@ -456,19 +459,19 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     const config = await readAiConfig();
     const result = await askModel(config, buildLayoutUserPrompt(input));
 
-    const json = extractJson(result.raw);
-    if (json === null) {
+    const parsedJson = extractJson(result.raw);
+    if (parsedJson === null) {
       return fail('JSON_PARSE', PHOTO_ERROR_LABELS.JSON_PARSE, 422, result.raw.slice(0, 500));
     }
 
-    const suggestionParsed = ModelSuggestionSchema.safeParse(json);
+    const suggestionParsed = ModelSuggestionSchema.safeParse(parsedJson);
     if (!suggestionParsed.success) {
       return fail('SCHEMA_INVALID', PHOTO_ERROR_LABELS.SCHEMA_INVALID, 422, result.raw.slice(0, 500));
     }
 
     const { suggestion, warnings } = buildSuggestion(suggestionParsed.data, input.layout);
 
-    const body: LayoutReviewResponse = {
+    const responseBody: LayoutReviewResponse = {
       ok: true,
       suggestion,
       meta: {
@@ -481,7 +484,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       },
       usage: result.usage,
     };
-    return NextResponse.json(body, { headers: NO_STORE });
+    return json(responseBody, { headers: NO_STORE });
   } catch (error) {
     if (error instanceof AiServiceError) {
       return fail(error.code, error.message, error.code === 'CONFIG_MISSING' ? 400 : 502);

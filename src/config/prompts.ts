@@ -81,9 +81,10 @@
 //
 // 字数上限不在这里管：由 schema.ts 归一化与 polish.ts 兜底。
 
-export const PROMPT_VERSION = 'v17' as const;
+export const PROMPT_VERSION = 'v18' as const;
 
 import {
+  NARRATIVE_ACTIONS,
   TITLE_BANNED_WORDS,
   TITLE_EXAMPLES,
   clampTitleRange,
@@ -393,6 +394,47 @@ const BATCH_RHYTHM_RULES = `【同一批之间不许重复（这六条数得出�
    且不许每张都是「短—中—短」的同一个节奏。
 （本地会按这六条检查生成结果并报出不合格的那一条；被报出来就按它说的改，别换个说法硬交。）`;
 
+/**
+ * 0.9.4（v18）：正文节奏与标题分布，从「一句原则」变成**数得出来**的七条。
+ *
+ * 为什么必须单独成块、且必须可选：上面那六条（BATCH_RHYTHM_RULES）是 v16 定的，
+ * 已经被 prompt-v17 的测试逐字钉住；直接改会让基线无法回退。v18 的做法与 v17 的
+ * batchHint 一致 —— 用一个独立可选参数把这七条挂在最后，不传时全文与 v17 逐字相同。
+ *
+ * 这一块同时修掉三处**互相矛盾**的指令（这是本次真正找到的缺陷，不是风格偏好）：
+ *
+ * ① 起手连排：BATCH_RHYTHM_RULES 第 1 条写「不许连着出现两次」，而本地判定码
+ *    （BATCH_OPENING_REPEAT）数的是「整批过半」，两处口径对不上，模型不知道该听谁。
+ *    v18 明确：连着两次是提醒，连着三次才算不合格 —— 与新增的
+ *    BATCH_OPENING_CONSECUTIVE 判定码同一口径。
+ *
+ * ② 句数：BATCH_RHYTHM_RULES 第 6 条要求「三句、四句、五句都要有」，可
+ *    QUALITY_SAMPLES 里九条合格线样本**每条都是三句**。模型照范例学，于是整批
+ *    永远三段式，第 6 条永远落实不了。v18 把两者说清：九条样例子是**单条**合格线，
+ *    不是整批节奏模板；由新增的 BATCH_SENTENCE_COUNT_UNIFORM 在本地兜底。
+ *
+ * ③ 静物：v17 的七种局面里，静物与时间痕迹共用一个失败形态，但没有任何一条
+ *    要求「写出看不见的时间」，于是静物最容易被写成一份说明书。v18 补上
+ *    可执行动作，并由 STORY_NO_TIME_TRACE 在本地提示。
+ */
+const STORY_RHYTHM_RULES = `【节奏硬规则 · 这一批（v18 追加，七条都能数）】
+1. 连着两张用同一种起手（A–E 里的同一个字母），是提醒；**连着三张，就是不合格**，必须换掉中间那张的开头。
+   这条与上面「同一种起手不许连着出现两次」同源，只是把红线落在「三张」上 —— 两张同形读者未必察觉，三张一定察觉。
+2. 一张照片的正文里，**连续两句不许用同一种方式起头**：不许连着两句都以物件开头、连着两句都以动作为开头。
+   读第二句时如果觉得「又是这个句式」，就把它改成「这件东西在哪」或「它之前是什么样」。
+3. 静物、时间痕迹这两类局面，正文里**必须有一句写出看不见的时间**：
+   从当下状态反推出刚才发生过什么 —— 「水渍还没干」「烟灰是满的」「灯泡还温着」。
+   只写有什么、什么颜色、摆在哪儿，就是说明书，不是图注。
+4. 一批十张里，句数要拉开：**三句的、四句的、五句的都要有**，不许十张全是三句。
+   上面九条合格线样本每条都是三句，那是**单条**的合格线，不是整批的节奏模板 —— 单条达标之后，
+   整批还得有起伏。
+5. 标题的句式骨架（「X 的 Y」「X 与 Y」「破折号并置」「逗号分句」「两个字的词」「一个专名」）
+   同一批里**同一种最多出现两次**；第三条同骨架就是模板，必须换字数与断句。
+6. 一批标题不许都以同一个字起头，也不许都以同一个字收尾；字数档至少用到三个 ——
+   翻页时读者是靠这两样认「这是一个模子」的，不是靠内容。
+7. 90 分以上的照片，「好在哪」必须说得出画面里的那处证据：光落在哪、哪一块是实的、谁的手停在半空。
+   只写「构图很棒」「光感很好」这类换一张照片照样成立的话，分数就得往下调。`;
+
 export const USER_PROMPT_TEMPLATE = `请观察这张照片，输出严格 JSON（不要 Markdown、不要解释）。
 
 字段与字数（务必严格遵守，超长会破坏排版）：
@@ -491,10 +533,21 @@ export interface BuildAnalyzePromptOptions {
    * 这里。不传时行为与 v16 完全一致（prompt 里不会多出一个字）。
    */
   batchHint?: string;
+  /**
+   * 0.9.4（v18）：正文节奏与标题分布的可数规则（STORY_RHYTHM_RULES）。
+   *
+   * 与 batchHint 同一套约定：不传 / 传 false 时，prompt 与 v17 **逐字节相同**。
+   * 之所以不做成默认开启，是因为 v17 的提示词已经被 prompt-v18 的测试逐字钉住，
+   * 需要一个可以整体回退的开关：线上若发现节奏块把正文写僵，关掉它就退回 v17。
+   *
+   * 位置在 pageHint 之后、batchHint 之前：批次注入（这一张具体该避开什么）
+   * 永远最后说，越靠后越管用。
+   */
+  rhythmRules?: boolean;
 }
 
 /** 把风格选项拼成一段“本次写作要求”，没有传就用默认风格 */
-function buildStyleBlock(style?: AnalyzeStyleOptions, batchHint?: string): string {
+function buildStyleBlock(style?: AnalyzeStyleOptions, batchHint?: string, rhythmRules = false): string {
   const title = getTitleStyle(style?.titleStyle);
   const narrative = getNarrativeStyle(style?.narrativeStyle);
   const length = getStoryLength(style?.storyLength);
@@ -571,6 +624,14 @@ function buildStyleBlock(style?: AnalyzeStyleOptions, batchHint?: string): strin
     '16. 这批的起手方式：数一遍你这几张分别用了 A–E 哪一种，有没有连着两次一样、有没有超过一半集中在两种里。',
   ];
 
+  // 0.9.4（v18）：叙事风格此前只贡献一行「气质」（「像现场笔记」），没法验收，
+  // 模型照旧写成通用散文，于是这个选项看起来生效、实际被后面的结构硬指标淹没。
+  // 显式选了叙事风格时补一条数得出来的动作，紧跟在那行之后；没传 narrativeStyle
+  // 时一个字都不加 —— 这样不传参的 prompt 与 v17 逐字节相同。
+  if (style?.narrativeStyle) {
+    lines.splice(3, 0, `叙事风格要落到动作上：${NARRATIVE_ACTIONS[narrative.id]}`);
+  }
+
   const existing = (style?.existingTitles ?? []).filter((t) => t.trim().length > 0);
   if (existing.length > 0) {
     lines.push(`以下标题已被同批照片占用，禁止重复或近义改写：${existing.slice(-40).join('、')}`);
@@ -628,6 +689,12 @@ function buildStyleBlock(style?: AnalyzeStyleOptions, batchHint?: string): strin
     );
   }
 
+  // 0.9.4（v18）：正文节奏与标题分布的可数规则。位置在 pageHint 之后、
+  // batchHint 之前 —— 通用的节奏规则先讲，这一张具体要避开什么最后说。
+  if (rhythmRules) {
+    lines.push('', STORY_RHYTHM_RULES);
+  }
+
   // 0.9.2（v17）：批次写作前的约束注入 —— 前几张已经用掉的起手方式。
   // 放在最后，是因为它会推翻上面「四种起笔轮换」里的若干选项，越靠后越管用。
   const batch = batchHint?.trim() ?? '';
@@ -643,7 +710,8 @@ export function buildAnalyzePrompt(options: BuildAnalyzePromptOptions): string {
   const description = userDescription?.trim() ?? '';
   // 0.9.2（v17）：批次约束是一段可选的追加块，不传时（undefined / 空白）prompt 与 v16 逐字相同
   const batchHint = options.batchHint?.trim() ?? '';
-  const styleBlock = buildStyleBlock(options.style, batchHint);
+  // 0.9.4（v18）：节奏块同样可选，不传时与 v17 逐字相同
+  const styleBlock = buildStyleBlock(options.style, batchHint, options.rhythmRules === true);
 
   if (hasImage) {
     return `${USER_PROMPT_TEMPLATE}\n\n${styleBlock}\n\n照片随本条消息附带，请直接观察后输出 JSON。`;

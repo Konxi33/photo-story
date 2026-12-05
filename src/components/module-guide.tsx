@@ -92,7 +92,7 @@ export function ModuleGuide({ moduleId, autoOpen = true, className, onTry }: Mod
         onClick={() => setOpen(true)}
         aria-expanded={false}
         className={cn(
-          'ps-chip group h-7 gap-1.5 pr-2.5 text-[11.5px] text-ink-faint hover:text-ink',
+          'ps-chip group h-8 gap-1.5 pr-2.5 text-[11.5px] text-ink-faint hover:text-ink',
           className,
         )}
       >
@@ -156,7 +156,7 @@ export function ModuleGuide({ moduleId, autoOpen = true, className, onTry }: Mod
         </span>
         <span className="ml-auto flex shrink-0 items-center gap-1.5">
           {onTry && (
-            <Button size="sm" className="h-7 rounded-full px-3 text-[11.5px]" onClick={dismiss}>
+            <Button size="sm" className="h-8 rounded-full px-3 text-[11.5px]" onClick={dismiss}>
               {doc.action ?? '现在试一下'}
               <ArrowRight className="ml-1 h-3.5 w-3.5" />
             </Button>
@@ -164,7 +164,7 @@ export function ModuleGuide({ moduleId, autoOpen = true, className, onTry }: Mod
           <Button
             size="sm"
             variant="ghost"
-            className="h-7 rounded-full px-2.5 text-[11.5px] text-ink-faint hover:text-ink"
+            className="h-8 rounded-full px-2.5 text-[11.5px] text-ink-faint hover:text-ink"
             onClick={dismiss}
           >
             知道了

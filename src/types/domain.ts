@@ -69,6 +69,13 @@ export interface AnalyzeStyleOptions {
    * 不传时提示词与 v16 逐字相同（见 `buildAnalyzePrompt`）。
    */
   batchHint?: string;
+  /**
+   * 0.9.4（v18）：是否追加「正文节奏」规则块（句子怎么排、长短怎么错开、静物怎么写时间）。
+   *
+   * 批量生成时由 `src/lib/ai/client-queue.ts` 打开；单张重写时不传，
+   * 提示词与 v17 **逐字节相同**（见 `buildAnalyzePrompt` 的约定）。
+   */
+  rhythmRules?: boolean;
 }
 
 

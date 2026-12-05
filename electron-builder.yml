@@ -18,12 +18,22 @@ asar: true
 # 压缩级别拉满（安装包体积更小；构建慢一点没关系）
 compression: maximum
 
+# 0.9.4：界面变成静态导出（out/），由主进程的协议层直接读文件。
+# 以前这里放的是 .next/standalone（自带一个 node 服务器 + 56MB 的 node_modules），
+# 不再需要了 —— 这就是这次瘦身最大的一块。
 extraResources:
-  - from: .next/standalone
-    to: standalone
+  - from: out
+    to: web
     filter:
       - '**/*'
       - '!**/*.map'
+
+# 0.9.4：Electron 自带 55 个语言包（40MB），我们只有中文界面。
+# 只留简体中文与英文，其余在 afterPack 里删掉（见 scripts/after-pack.cjs）。
+electronLanguages:
+  - zh-CN
+  - en-US
+afterPack: scripts/after-pack.cjs
 
 win:
   icon: build/icon.ico

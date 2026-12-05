@@ -69,10 +69,15 @@ export type AuditCode =
   | 'STORY_CAUSAL_TELL'
   | 'STORY_PLACE_STATE_OPENING'
   | 'STORY_ABSTRACT_NOUN'
+  // 故事 · 节奏（v18：可数的节奏规则，prompt 里给了判据，这里给判定）
+  | 'STORY_SENTENCE_START_REPEAT'
+  | 'STORY_NO_TIME_TRACE'
   // 评分与文案的一致性（v17）
   | 'COPY_SCORE_TONE_MISMATCH'
   | 'COPY_SCORE_PRAISE_ON_LOW'
   | 'COPY_SCORE_ADVICE_ON_HIGH'
+  // 评分与文案的一致性（v18：90 分以上必须是具体赞美）
+  | 'COPY_SCORE_VAGUE_PRAISE'
   // 整批
   | 'BATCH_TITLE_SHAPE_REPEAT'
   | 'BATCH_TITLE_DASH_BUDGET'
@@ -81,7 +86,15 @@ export type AuditCode =
   | 'BATCH_TITLE_NEAR_DUPLICATE'
   | 'BATCH_OPENING_REPEAT'
   | 'BATCH_OPENING_TIME_OVERFLOW'
-  | 'BATCH_RHYTHM_UNIFORM';
+  | 'BATCH_RHYTHM_UNIFORM'
+  // 整批 · 标题多样性（v18）
+  | 'BATCH_TITLE_HEAD_REPEAT'
+  | 'BATCH_TITLE_TAIL_REPEAT'
+  | 'BATCH_TITLE_SKELETON_REPEAT'
+  | 'BATCH_TITLE_LENGTH_FLAT'
+  // 整批 · 正文节奏（v18）
+  | 'BATCH_OPENING_CONSECUTIVE'
+  | 'BATCH_SENTENCE_COUNT_UNIFORM';
 
 /**
  * 一条自检结论。
@@ -322,6 +335,46 @@ const PUNCT_TONE = /([！!]|…{2,}|\.{3,})/;
  */
 const QUANTIFIED_TITLE = /^[一二两三四五六七八九十几][个把堵只条张盏片块根扇棵株辆台部架对双串束]/;
 
+/**
+ * 能推断出时间的痕迹（v18）。
+ *
+ * 「静物必须有一句写不在画面里但能推出来的时间」这条规则，靠的不是「某天」
+ * 这种填空，而是「水渍还没干」「烟灰是满的」「灯泡还亮着」——
+ * 从当下的状态反推出刚刚发生过什么。所以这里把时间分成两路：写明的钟点日期，
+ * 和只有现场才成立的状态词，两样都算「读得出时间」。
+ */
+const TIME_TRACE =
+  /(?:(?:凌晨|清晨|清早|早晨|早上|一早|上午|中午|正午|午后|下午|傍晚|入夜|夜里|夜晚|深夜|午夜|半夜|天亮|天刚亮|天还没亮|天快黑|天黑|黄昏|日落|日出|雪后|雨后|雪停|雨停|散场后|收工后|当晚|第二天)|(?:[0-9０-９]{1,2}|[一二三四五六七八九十两零〇]{1,3})点|(?:19|20)\d{2}年|(?:今天|昨天|前天|明天|上周|去年|那天|这时|刚刚|刚才|后来|清晨前|天黑前)|(?:留着|还剩|剩下|没喝完|没拧干|没干|还热|还亮|还湿|湿着|空了|歪了|缺了|落了一层|落满|积了|蒙着|结了|化开|凉了|温的|新擦|刚擦|刚扫|刚拖|刚洗))/;
+
+/**
+ * 篇内连续两句同一起头（v18）。
+ *
+ * 只比前两个字，不比语义：让读者出戏的往往不是意思重复，而是眼睛连着
+ * 读两遍同一个词的那种「模板感」。数字起头（「三只」「十二号」）不算，
+ * 那是有意的并列，不是笔力不够。
+ */
+function consecutiveStartRepeat(sentences: string[]): [string, string, string] | null {
+  for (let i = 1; i < sentences.length; i += 1) {
+    const prev = (sentences[i - 1] ?? '').trim();
+    const cur = (sentences[i] ?? '').trim();
+    const head = prev.slice(0, 2);
+    if (head.length < 2 || head !== cur.slice(0, 2)) continue;
+    if (/^[0-9０-９一二三四五六七八九十]/.test(head)) continue;
+    return [prev, cur, head];
+  }
+  return null;
+}
+
+/**
+ * 全篇没有人物、没有动作、也没有说话，只有物件与状态 —— 这就是静物。
+ * 静物最容易写成说明书，所以「读不出时间」这一条只盯它，不去打扰人像与街拍。
+ */
+const STATIC_SUBJECT = /[人他她我你手走站坐跑举抱搬推拉说笑看喊叫蹲靠坐]/;
+
+function looksStatic(text: string): boolean {
+  return !STATIC_SUBJECT.test(text);
+}
+
 /** 第一句是不是「时间 + 场景」起笔 */
 export function opensWithTime(story: string): boolean {
   const first = splitSentences(story)[0] ?? '';
@@ -521,6 +574,39 @@ export function auditStory(story: string, options: StoryAuditOptions = {}): Audi
     issues.push(issue(hit.code, hit.severity, hit.message, hit.suggestion, hit.excerpt));
   }
 
+  // 9.5) 篇内节奏（v18）：prompt 里给了五条「数得出来」的节奏规则，
+  //      其中开头方式这一条可以在单篇内自查 —— 连续两句用同一种开头，
+  //      读起来就是同一个模子复读，哪怕每句本身都合格。
+  //      这一条只记 warn：句子本身没错，是排列顺序的问题，能改就改。
+  const repeatedStart = consecutiveStartRepeat(sentences);
+  if (repeatedStart) {
+    issues.push(
+      issue(
+        'STORY_SENTENCE_START_REPEAT',
+        'warn',
+        `连续两句用同一种方式开头（「${repeatedStart[0]}」「${repeatedStart[1]}」都以「${repeatedStart[2]}」起头）`,
+        '把其中一句换个开头：改成这件东西在哪、或它之前是什么样',
+        repeatedStart[1],
+      ),
+    );
+  }
+
+  // 9.6) 静物类缺「不在画面里却能推出来的时间」（v18）：
+  //      静物最容易被写成一份说明书 —— 有什么、什么颜色、摆在哪儿。
+  //      真正让静物活起来的，是那点只能推出来、看不见的时间（还热、刚擦过、
+  //      水渍还是湿的）。这一条只对「全篇都读不出时间」的短正文报 info：
+  //      它不判错，只提醒这里还有一层没写。
+  if (sentences.length >= 2 && looksStatic(text) && !TIME_TRACE.test(text)) {
+    issues.push(
+      issue(
+        'STORY_NO_TIME_TRACE',
+        'info',
+        '整段读不出时间：既没有钟点日期，也没有「还热、没干、落了一层」这类能推断先后的痕迹',
+        '补一句只有这一张才成立的时间证据（「水渍还没干」「烟灰是满的」），不要写「某天」',
+      ),
+    );
+  }
+
   // 10) 太短：一两句撑不起一段
   const total = charCount(text);
   const minChars = options.minChars ?? 40;
@@ -697,6 +783,211 @@ export function auditBatch(photos: BatchPhotoCopy[], options: BatchAuditOptions 
     }
   }
 
+  // 8) 连续三张同一种起手（v18）：BATCH_OPENING_REPEAT 数的是「整批过半」，
+  //    但真正让人翻页时觉得「又是这个开头」的，是**连着**三张都一样。
+  //    中间隔一张就断掉了，所以这里只认连续段落，且把 time/boilerplate 也算进来
+  //    —— 连续三个时间开头比整批三分之一更刺眼。
+  if (photos.length >= 3) {
+    let run = 1;
+    let runKind: OpeningKind = kinds[0]!;
+    let worstKind: OpeningKind | null = null;
+    let worstRun = 1;
+    for (let i = 1; i < kinds.length; i += 1) {
+      if (kinds[i] === runKind) {
+        run += 1;
+        if (run > worstRun) {
+          worstRun = run;
+          worstKind = runKind;
+        }
+      } else {
+        run = 1;
+        runKind = kinds[i]!;
+      }
+    }
+    if (worstKind && worstRun >= 3) {
+      issues.push(
+        issue(
+          'BATCH_OPENING_CONSECUTIVE',
+          'warn',
+          `连着 ${String(worstRun)} 篇都以「${OPENING_LABELS[worstKind]}」起笔`,
+          '把中间那一篇的开头换掉：宁可从半句动作写起，也不要连排三个同形开头',
+        ),
+      );
+    }
+  }
+
+  // 9) 句数整批一样（v18）：BATCH_RHYTHM_RULES 第 6 条要求「三句、四句、五句都要有」，
+  //    这一条此前没有任何本地判据，模型可以一直交三段式而不会被发现。
+  //    句数是最粗的节奏，先把它管住，再谈句长分布（第 7 条）。
+  if (photos.length >= 4) {
+    const counts = photos.map((p) => splitSentences(p.story).length);
+    const first = counts[0] ?? 0;
+    const same = counts.filter((n) => n === first).length;
+    if (first > 0 && same === photos.length) {
+      issues.push(
+        issue(
+          'BATCH_SENTENCE_COUNT_UNIFORM',
+          'warn',
+          `${String(same)}/${String(photos.length)} 篇都是 ${String(first)} 句，整批没有节奏起伏`,
+          '挑两三篇各加一句或减一句：长的那篇多写一处痕迹，短的那篇停在最要紧的东西上',
+        ),
+      );
+    }
+  }
+
+  return issues;
+}
+
+
+/* -------------------------- 整批 · 标题多样性（v18） -------------------------- */
+
+/**
+ * 标题的「句式骨架」（v18）。
+ *
+ * 和 title-doctor 的 shapeOf 分工不同：shapeOf 判的是命名法（并置 / 地名+时刻 /
+ * 单一实物词…），用来管「同一种命名法用太多」；这里判的是**词组结构**，
+ * 用来管「一批标题长得像一个人写的」。「X 的 Y」是最典型的模板：
+ * 每一条单看都合格，排成一页就露出同一个模具。
+ * 顺序按特异性从强到弱排，先命中的骨架为准，避免一条标题被数进两组。
+ */
+export type TitleSkeleton = 'de' | 'parallel' | 'dash' | 'clause' | 'short' | 'proper';
+
+export const TITLE_SKELETON_LABELS: Record<TitleSkeleton, string> = {
+  de: '「X 的 Y」',
+  parallel: '「X 与 / 和 Y」',
+  dash: '破折号并置',
+  clause: '逗号分句',
+  short: '两个字的词',
+  proper: '一个专名',
+};
+
+export function titleSkeletonOf(title: string): TitleSkeleton {
+  const t = title.trim();
+  if (charCount(t) <= 2) return 'short';
+  if (/[与和]/.test(t)) return 'parallel';
+  if (/[—–-]/.test(t)) return 'dash';
+  if (/[，,、]/.test(t)) return 'clause';
+  if (/的/.test(t)) return 'de';
+  return 'proper';
+}
+
+/** 标题长度档（v18）：字数分布也是一批标题的指纹 */
+export type TitleLengthBand = 'two' | 'threeFour' | 'fiveSix' | 'sevenPlus';
+
+const TITLE_LENGTH_BAND_LABELS: Record<TitleLengthBand, string> = {
+  two: '两字',
+  threeFour: '三到四字',
+  fiveSix: '五到六字',
+  sevenPlus: '七字以上',
+};
+
+export function titleLengthBandOf(title: string): TitleLengthBand {
+  const n = charCount(title.trim());
+  if (n <= 2) return 'two';
+  if (n <= 4) return 'threeFour';
+  if (n <= 6) return 'fiveSix';
+  return 'sevenPlus';
+}
+
+/**
+ * 一批标题排在一起像不像同一个模具印出来的（v18）。
+ *
+ * 为什么单看合格还要判整批：用户说的「像模板」不是某一条写坏了，
+ * 而是二十条里十九条都以「的」结尾、都是五到六字、都以同一个字起头 ——
+ * 单条自检（auditTitle）永远看不到这件事，只有把整批放在一起才数得出来。
+ *
+ * 四条判据都要求「至少三条标题」且「某一类明显过半（或达到三条）」才报，
+ * 目的不是把正常的一批也打回去：三张照片全用「X 的 Y」确实会读成模板，
+ * 但三张里只有两张同骨架，那是节奏，不是模板。
+ */
+export function auditTitleBatch(titles: string[]): AuditIssue[] {
+  const issues: AuditIssue[] = [];
+  const list = titles.map((t) => t.trim()).filter(Boolean);
+  // 两条以下谈不上一批的分布；空数组让调用方少写一个 if
+  if (list.length < 3) return issues;
+
+  // 1) 首字重复：同一个字起头的标题多到一眼就看出来
+  const heads = new Map<string, number>();
+  for (const t of list) {
+    const head = Array.from(t)[0] ?? '';
+    if (head) heads.set(head, (heads.get(head) ?? 0) + 1);
+  }
+  for (const [head, count] of heads) {
+    if (count >= 3 && count * 3 >= list.length * 2) {
+      issues.push(
+        issue(
+          'BATCH_TITLE_HEAD_REPEAT',
+          'warn',
+          `${String(count)}/${String(list.length)} 条标题都以「${head}」开头`,
+          `把其中几条的开头换成照片里另一件东西，别都从同一个字起手`,
+          head,
+        ),
+      );
+      break;
+    }
+  }
+
+  // 2) 尾字重复：中文标题最容易在结尾同构（「…的人」「…的灯」「…之后」）
+  const tails = new Map<string, number>();
+  for (const t of list) {
+    const chars = Array.from(t);
+    const tail = chars[chars.length - 1] ?? '';
+    if (tail) tails.set(tail, (tails.get(tail) ?? 0) + 1);
+  }
+  for (const [tail, count] of tails) {
+    if (count >= 3 && count * 3 >= list.length * 2) {
+      issues.push(
+        issue(
+          'BATCH_TITLE_TAIL_REPEAT',
+          'warn',
+          `${String(count)}/${String(list.length)} 条标题都以「${tail}」收尾`,
+          '换几条把结尾落在另一个具体名词上（人 / 物 / 地点），不要都收在同一个字',
+          tail,
+        ),
+      );
+      break;
+    }
+  }
+
+  // 3) 句式骨架重复：「X 的 Y」「X 与 Y」这类骨架出现三次就成模板了
+  const skeletons = new Map<TitleSkeleton, number>();
+  for (const t of list) {
+    const key = titleSkeletonOf(t);
+    skeletons.set(key, (skeletons.get(key) ?? 0) + 1);
+  }
+  for (const [skeleton, count] of skeletons) {
+    if (count >= 3 && count * 2 >= list.length) {
+      issues.push(
+        issue(
+          'BATCH_TITLE_SKELETON_REPEAT',
+          'warn',
+          `${String(count)}/${String(list.length)} 条标题是同一个骨架 ${TITLE_SKELETON_LABELS[skeleton]}`,
+          '至少换掉一条：改成一个具体的物名，或改写成一句话式的处境',
+          TITLE_SKELETON_LABELS[skeleton],
+        ),
+      );
+      break;
+    }
+  }
+
+  // 4) 长度分布单一：二十条全在五到六字，翻页就像在念同一份清单
+  const bands = new Map<TitleLengthBand, number>();
+  for (const t of list) {
+    const key = titleLengthBandOf(t);
+    bands.set(key, (bands.get(key) ?? 0) + 1);
+  }
+  const crowdedBand = [...bands.entries()].sort((a, b) => b[1] - a[1])[0];
+  if (crowdedBand && crowdedBand[1] >= 3 && crowdedBand[1] * 3 > list.length * 2) {
+    issues.push(
+      issue(
+        'BATCH_TITLE_LENGTH_FLAT',
+        'warn',
+        `${String(crowdedBand[1])}/${String(list.length)} 条标题都在 ${TITLE_LENGTH_BAND_LABELS[crowdedBand[0]]}，字数几乎没有起伏`,
+        '至少留两条两字以内的短标题、一条七字以上的长标题，让长短拉开',
+      ),
+    );
+  }
+
   return issues;
 }
 
@@ -868,6 +1159,40 @@ const PRAISE_WORDS = /(完美|无可挑剔|惊艳|绝佳|顶级|教科书|一流
 /** 「这张别用了」级别的建议：出现在高分照片的「还能怎么改」里，过于苛刻 */
 const RETRY_WORDS = /(重拍|换一张|不要用|别用|废片|留不下来|不能用)/;
 
+/**
+ * 空泛形容词（v18）：夸了，但没夸出任何只有这张照片才成立的东西。
+ *
+ * 「构图很棒」「画面很美」这类话，换一张照片照样成立 —— 恰恰是标题段一直在
+ * 反对的「通用词」。90 分以上的照片是这本册子的门面，它的「好在哪」必须能
+ * 指到画面里的一处具体证据，否则读者只会觉得这套评分是自说自话。
+ */
+const VAGUE_PRAISE =
+  /(很美|太美|好看|漂亮|出色|优秀|精彩|惊艳|生动|舒服|不错|完美|到位|高级|有质感|有氛围|很稳|水准很高|质感很好|氛围很好|很有感觉|很有味道|很打动人|非常棒|很棒)/;
+
+/**
+ * 具体锚点（v18）：数字、方位、颜色、光线 —— 只要「好在哪」里出现任何一个，
+ * 就说明它落到了画面上的某个位置，不再是飘着的形容词。
+ *
+ * 这里刻意不用「名词」做判据：中文里形容词化的名词太多（「构图感」「氛围感」），
+ * 用词表判会误判，用可以数的锚点更稳。
+ */
+const CONCRETE_ANCHOR =
+  /(?:[0-9０-９]|[一二三四五六七八九十两半几]|左|右|上沿|下沿|上方|下方|左边|右边|中间|中央|角落|边缘|前景|背景|近处|远处|红|蓝|黄|绿|白|黑|灰|金|银|橙|紫|褐|反光|逆光|侧光|顺光|硬光|柔光|高光|阴影|暗部|亮部|光只|光从|光落|打亮|照亮|虚化|焦外|实处|落在|贴着|压住|撑满|空着)/;
+
+/** 把「好在哪」拆成一条条理由，逐条判，避免一条具体就掩盖了其余全是空话 */
+function splitReasons(value: string | string[] | null | undefined): string[] {
+  if (!value) return [];
+  const raw = Array.isArray(value) ? value : [value];
+  const out: string[] = [];
+  for (const item of raw) {
+    for (const piece of String(item ?? '').split(/[。；;！!？?\n]/)) {
+      const line = piece.trim().replace(/^[、，,\s—–-]+/, '');
+      if (line) out.push(line);
+    }
+  }
+  return out;
+}
+
 export interface CopyConsistencyInput {
   /** 总分：可以直接给数字，也可以给带 overall 的评分对象 */
   score?: { overall: number } | number | null;
@@ -892,12 +1217,14 @@ function textOf(value: string | string[] | null | undefined): string {
 }
 
 /**
- * 评分与文案语气的一致性（v17）。
+ * 评分与文案语气的一致性（v17 / v18 加第四档）。
  *
- * 只判三件数得出来的事，不管文笔：
+ * 只判数得出来的事，不管文笔：
  * 1. 高分（≥85）却在「好在哪」里挑毛病 —— 分数和图注各说各的；
  * 2. 低分（≤60）却在「好在哪」里无保留夸奖 —— 图注吹得比分数高；
- * 3. 高分（≥85）却建议重拍 / 换一张 —— 建议和分数打架。
+ * 3. 高分（≥85）却建议重拍 / 换一张 —— 建议和分数打架；
+ * 4. 极高分（≥90）的「好在哪」全是空泛形容词（v18）—— 分数给到门面级别，
+ *    理由却换一张照片照样成立，读者会怀疑这套分数本身。
  *
  * 全部记 warn：这类偏差不影响照片能不能用，只影响这页读起来可不可信。
  */
@@ -951,9 +1278,27 @@ export function auditCopyConsistency(input: CopyConsistencyInput): AuditIssue[] 
     }
   }
 
+  // 4) 极高分（≥90）却只有空泛形容词（v18）：
+  //    必须**每一条**理由都空泛才报 —— 一条指出「光只照亮半张桌」，
+  //    其余说得笼统也不该被判，那是写作习惯问题，不是分数问题。
+  if (overall >= 90) {
+    const reasons = splitReasons(input.whyGood);
+    const vague = reasons.filter((line) => VAGUE_PRAISE.test(line) && !CONCRETE_ANCHOR.test(line));
+    if (reasons.length > 0 && vague.length === reasons.length) {
+      issues.push(
+        issue(
+          'COPY_SCORE_VAGUE_PRAISE',
+          'warn',
+          `总分 ${String(overall)} 分，「好在哪」却只有空泛形容词：「${whyGood.slice(0, 30)}」`,
+          '90 分以上要说得出画面里的那处证据：光落在哪、哪一块是实的、谁的手停在半空',
+          whyGood.slice(0, 40),
+        ),
+      );
+    }
+  }
+
   return issues;
 }
-
 /* ----------------------------- 正文安全改写 ----------------------------- */
 
 export type RepairStoryOptions = StoryAuditOptions;

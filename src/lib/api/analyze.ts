@@ -1,6 +1,9 @@
-import 'server-only';
+// src/lib/api/analyze.ts
+// 0.9.4：/api/analyze 的业务逻辑（与宿主无关）。
+//
+// 这个文件里不许 import 任何 Next 的宿主 API —— 同一份代码要被 Next 路由（薄壳）和
+// Electron 主进程（esbuild 打包后 require）两边共用。
 
-import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
 
 import { PHOTO_ERROR_LABELS, PHOTO_ERROR_RETRYABLE } from '@/config/app';
@@ -10,6 +13,8 @@ import { normalizeTitleStyle } from '@/config/styles';
 import { AiServiceError, analyzeImage, readAiConfig } from '@/lib/ai/server';
 import { parsePhotoAnalysis, parsePhotoScore } from '@/lib/ai/schema';
 import type { AnalyzeErrorResponse, AnalyzeResponse, PhotoErrorCode } from '@/types/domain';
+
+import { json, type ApiResult } from './http';
 
 const NO_STORE = { 'Cache-Control': 'no-store' } as const;
 
@@ -58,6 +63,8 @@ const AnalyzeRequestSchema = z
         // 0.9.2：同批前面几张已经用掉的起手方式（buildBatchContextHint 生成），
         // 由 client-queue 每张现算后随 style 一起发上来，服务端原样塞进提示词。
         batchHint: z.string().max(1200).optional(),
+        // 0.9.4（v18）：批量生成时打开「正文节奏」规则块；不传时提示词与 v17 逐字节相同。
+        rhythmRules: z.boolean().optional(),
       })
       .optional(),
   })
@@ -71,7 +78,7 @@ const AnalyzeRequestSchema = z
     path: ['mimeType'],
   });
 
-function fail(code: PhotoErrorCode, message: string, httpStatus: number, raw?: string) {
+function fail(code: PhotoErrorCode, message: string, httpStatus: number, raw?: string): ApiResult {
   const body: AnalyzeErrorResponse = {
     ok: false,
     error: {
@@ -83,18 +90,19 @@ function fail(code: PhotoErrorCode, message: string, httpStatus: number, raw?: s
       raw,
     },
   };
-  return NextResponse.json(body, { status: httpStatus, headers: NO_STORE });
+  return json(body, { status: httpStatus, headers: NO_STORE });
 }
 
-export async function POST(request: NextRequest): Promise<NextResponse> {
-  let payload: unknown;
-  try {
-    payload = await request.json();
-  } catch {
+/**
+ * @param body 已经解析好的请求体；`undefined` 表示调用方解析失败
+ *   （原来 `await request.json()` 抛异常的那条分支）。
+ */
+export async function handleAnalyze(body: unknown): Promise<ApiResult> {
+  if (body === undefined) {
     return fail('SCHEMA_INVALID', '请求体不是合法 JSON', 400);
   }
 
-  const parsed = AnalyzeRequestSchema.safeParse(payload);
+  const parsed = AnalyzeRequestSchema.safeParse(body);
   if (!parsed.success) {
     const first = parsed.error.issues[0];
     const detail = first
@@ -123,7 +131,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         return fail(scored.error.code, scored.error.message, 422, scored.error.raw);
       }
 
-      return NextResponse.json(
+      return json(
         {
           ok: true,
           score: scored.score,
@@ -151,6 +159,8 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       // 0.9.2：批次约束跟着 style 一起上来，单独取出来传给提示词；
       // 不传时 buildAnalyzePrompt 的产物与 v16 逐字相同。
       batchHint: req.style?.batchHint,
+      // 0.9.4（v18）：批量生成才带节奏规则；单张重写保持 v17 的提示词。
+      rhythmRules: req.style?.rhythmRules,
     });
 
     // 0.8.0：把同批已占用的标题传下去，收尾时才能把「空椅 / 一把空椅」这类近义改写换掉
@@ -165,7 +175,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       return fail(outcome.error.code, outcome.error.message, 422, outcome.error.raw);
     }
 
-    const body: AnalyzeResponse = {
+    const responseBody: AnalyzeResponse = {
       ok: true,
       analysis: outcome.data,
       meta: {
@@ -178,7 +188,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       },
       usage: result.usage,
     };
-    return NextResponse.json(body, { headers: NO_STORE });
+    return json(responseBody, { headers: NO_STORE });
   } catch (error) {
     if (error instanceof AiServiceError) {
       return fail(error.code, error.message, error.code === 'CONFIG_MISSING' ? 400 : 502);

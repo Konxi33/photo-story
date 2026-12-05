@@ -1,5 +1,9 @@
 // electron/main.cjs
-// Electron 主进程：启动 Next.js standalone server → 等待就绪 → 打开窗口。
+// Electron 主进程。
+//
+// 0.9.4：从「内置 node 服务器」改成真本地程序 —— 不再 spawn server.js、不再扫端口，
+// 页面与接口都由 electron/web-server.cjs 在**本进程内**用 protocol.handle('http') 应答。
+// 对外 URL 仍然是 http://127.0.0.1:3939（IndexedDB 按 origin 存，换地址等于丢数据）。
 // 命名为 .cjs 是因为 package.json 里是 "type": "module"。
 
 const {
@@ -13,8 +17,7 @@ const {
   screen,
   net,
 } = require('electron');
-const { spawn, execFileSync } = require('node:child_process');
-const nodeNet = require('node:net');
+const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -26,230 +29,45 @@ const {
   fitBoundsToWorkArea,
 } = require('./window-state.cjs');
 
-const { linkOriginData: linkOrigin } = require('./origin-link.cjs');
+const { ORIGIN, registerWebProtocol } = require('./web-server.cjs');
 
+// 0.9.4：端口不再是「扫出来的」，只是 IndexedDB 的 origin 前缀 —— 没有人真的监听它。
 const HOST = '127.0.0.1';
-// 0.7.1：端口不再写死。老版本固定 3939，一旦 3939 被别的程序（例如开发时的
-// `npm run dev`，或上次异常退出留下的孤儿 server.js）占着，用户就会看到
-// 「启动失败：Next.js 服务进程意外退出，可能原因：3939 端口被占用」。
-// 现在从 3939 开始往后找一个真正空闲的端口，用哪个就开哪个。
 const PREFERRED_PORT = Number(process.env.PHOTO_STORY_PORT) || 3939;
-const PORT_SCAN_RANGE = 40;
 let PORT = PREFERRED_PORT;
-let APP_URL = 'http://' + HOST + ':' + PORT;
-// 0.9.0：如果没能用回默认端口，记下来告诉渲染进程（数据按 origin 隔离，换端口 = 换库）。
-let portFallback = null;
+let APP_URL = ORIGIN;
+// 0.9.4 起不再有端口回退（没有真实监听，也就不会撞端口），保留字段是为了
+// 老前端读 storageInfo 时结构不变。
+const portFallback = null;
+// 协议层句柄（web-server.cjs 返回），退出前 dispose。
+let webProtocol = null;
 
-/** 在 [start, start+range) 里找一个能 listen 的空闲端口 */
-function findFreePort(start, range) {
-  return new Promise((resolve) => {
-    const tryPort = (port, attempt) => {
-      if (attempt >= range) {
-        resolve(0); // 全被占了：交给系统分配
-        return;
-      }
-      const srv = nodeNet.createServer();
-      srv.unref();
-      srv.on('error', () => {
-        srv.close(() => tryPort(port + 1, attempt + 1));
-      });
-      srv.listen(port, HOST, () => {
-        srv.close(() => resolve(port));
-      });
-    };
-    tryPort(start, 0);
-  });
-}
-
-let serverProcess = null;
 let mainWindow = null;
 
-/* ───────────────────────── 端口 / 数据位置（0.9.0b） ─────────────────────────
- * 本地数据（项目、照片、文案）全部存在 Chromium 的 IndexedDB 里，而 IndexedDB
- * 是按 origin 分目录的：%APPDATA%\photo-story\IndexedDB\http_127.0.0.1_<端口>。
- * 以前端口一变（3939 被占 → 换 3940），用户打开就是一个空库，以为项目丢了。
- * 现在两步：
- *   1) 先尽力把默认端口收回来 —— 占用者如果是上次异常退出留下的自己的
- *      standalone server（cmdline 里带 standalone\server.js），直接结束它；
- *   2) 真的收不回（别的程序占着），才换端口，并把默认端口的两个库目录
- *      用 junction（目录软链）接到新端口上，两个端口读写同一份数据。
- * ─────────────────────────────────────────────────────────────────────────── */
-
-/** 返回在指定端口 LISTENING 的进程 pid，没有则 0 */
-function pidListeningOn(port) {
-  try {
-    const out = execFileSync('netstat', ['-ano', '-p', 'TCP'], {
-      encoding: 'utf8',
-      windowsHide: true,
-      timeout: 8000,
-    });
-    for (const line of out.split(/\r?\n/)) {
-      const m = line
-        .trim()
-        .match(/^TCP\s+\S+:(\d+)\s+\S+\s+LISTENING\s+(\d+)$/i);
-      if (m && Number(m[1]) === port) return Number(m[2]);
-    }
-  } catch {
-    /* netstat 不可用就算了 */
-  }
-  return 0;
-}
-
-/** 读进程命令行（拿不到返回空串） */
-function commandLineOf(pid) {
-  if (!pid) return '';
-  try {
-    const out = execFileSync(
-      'powershell',
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        '(Get-CimInstance Win32_Process -Filter "ProcessId=' + pid + '").CommandLine',
-      ],
-      { encoding: 'utf8', windowsHide: true, timeout: 10000 },
-    );
-    return out.trim();
-  } catch {
-    return '';
-  }
-}
-
-/** 端口现在是否能被我们 listen */
-function isPortFree(port) {
-  return new Promise((resolve) => {
-    const probe = nodeNet.createServer();
-    probe.once('error', () => resolve(false));
-    probe.listen(port, HOST, () => probe.close(() => resolve(true)));
-  });
-}
-
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-/**
- * 尝试把默认端口收回来。只有当占用者是「我们自己的残留 server」时才动手，
- * 别人的程序一律不碰（返回 false，交给 findFreePort 换端口）。
+/* ─────────────────────────── 本地资源位置（0.9.4） ───────────────────────────
+ * 打包后静态文件在 resources/web（由 electron-builder 的 extraResources 放进去），
+ * 开发时是 out/（next build 的静态导出产物）。
+ * 接口包是 electron/api-bundle.cjs，由 scripts/build-api.cjs 在构建时生成。
  */
-async function reclaimPreferredPort() {
-  if (await isPortFree(PREFERRED_PORT)) return true;
-
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    const pid = pidListeningOn(PREFERRED_PORT);
-    if (!pid) break;
-    const cmd = commandLineOf(pid).toLowerCase();
-    // 只认「我们自己的 Next standalone server」：cmdline 里同时有 standalone 与 server.js。
-    // 别人的程序（开发服务器、别的 Node 服务）一律不碰。
-    const ours = cmd.includes('standalone') && cmd.includes('server.js');
-    if (!ours) return false;
-    try {
-      execFileSync('taskkill', ['/F', '/PID', String(pid)], {
-        windowsHide: true,
-        stdio: 'ignore',
-        timeout: 8000,
-      });
-      console.warn('[photo-story] 清掉了占用端口 ' + PREFERRED_PORT + ' 的残留进程 ' + pid);
-    } catch {
-      return false;
-    }
-    // 等端口真正释放（Windows 上进程退出到句柄回收有几十毫秒延迟）
-    for (let i = 0; i < 20; i += 1) {
-      await sleep(120);
-      if (await isPortFree(PREFERRED_PORT)) return true;
-    }
-  }
-  return isPortFree(PREFERRED_PORT);
+function resolveWebRoot() {
+  return app.isPackaged ? path.join(process.resourcesPath, 'web') : path.join(__dirname, '..', 'out');
 }
 
-/** 把默认端口的库接到实际端口上（实现在 origin-link.cjs，有单测兜底） */
-function linkOriginData(fromPort, toPort) {
-  const result = linkOrigin({ userData: app.getPath('userData'), fromPort, toPort, log: console.warn });
-  return result.ok;
+function resolveApiBundle() {
+  return app.isPackaged
+    ? path.join(app.getAppPath(), 'electron', 'api-bundle.cjs')
+    : path.join(__dirname, 'api-bundle.cjs');
 }
 
-
-function resolveServerEntry() {
-  const base = app.isPackaged
-    ? path.join(process.resourcesPath, 'standalone')
-    : path.join(__dirname, '..', '.next', 'standalone');
-
-  return { dir: base, entry: path.join(base, 'server.js') };
-}
-
-function startServer() {
-  const resolved = resolveServerEntry();
-
-  serverProcess = spawn(process.execPath, [resolved.entry], {
-    cwd: resolved.dir,
-    env: {
-      ...process.env,
-      ELECTRON_RUN_AS_NODE: '1',
-      NODE_ENV: 'production',
-      PORT: String(PORT),
-      HOSTNAME: HOST,
-      // 配置目录固定到用户数据目录，避免 portable 版每次解压到临时目录导致 Key 丢失
-      PHOTO_STORY_DATA_DIR: path.join(app.getPath('userData'), 'data'),
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-    windowsHide: true,
-  });
-
-  serverProcess.stdout?.on('data', (chunk) => {
-    console.log('[next]', String(chunk).trimEnd());
-  });
-  serverProcess.stderr?.on('data', (chunk) => {
-    console.error('[next]', String(chunk).trimEnd());
-  });
-  serverProcess.on('exit', (code) => {
-    console.log('[next] exited with code', code);
-    serverProcess = null;
-  });
-}
-
-async function waitForServer(timeoutMs) {
-  const limit = timeoutMs || 40000;
-  const deadline = Date.now() + limit;
-
-  while (Date.now() < deadline) {
-    if (serverProcess === null) {
-      throw new Error('Next.js 服务进程意外退出，请查看日志');
-    }
-    try {
-      const res = await fetch(APP_URL + '/api/settings', {
-        signal: AbortSignal.timeout(1500),
-      });
-      if (res.ok || res.status === 400) return;
-    } catch {
-      // 还没起来，继续等
-    }
-    await new Promise((resolve) => setTimeout(resolve, 250));
-  }
-
-  throw new Error('Next.js 服务启动超时（40 秒）');
-}
-
-function stopServer() {
-  if (!serverProcess) return;
-  const child = serverProcess;
-  serverProcess = null;
-
-  try {
-    child.kill();
-  } catch {
-    // 忽略
-  }
-
-  if (process.platform === 'win32' && child.pid) {
-    try {
-      spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
-        windowsHide: true,
-        stdio: 'ignore',
-      });
-    } catch {
-      // 忽略
-    }
-  }
+/** 兜底：静态目录缺失时给出人能看懂的话，而不是一片白屏 */
+function assertWebRoot() {
+  const root = resolveWebRoot();
+  if (fs.existsSync(path.join(root, 'index.html'))) return root;
+  throw new Error(
+    '界面文件缺失：' +
+      root +
+      '\n\n安装包可能不完整，请重新安装；如果是自己打的包，请确认先跑了 next build 与 npm run build:api。',
+  );
 }
 
 /** 窗口状态文件放在 userData 下，随用户配置一起保留 */
@@ -583,7 +401,7 @@ let updateCheckCache = null; // { at: number, payload: object }
  * 否则已经装了同版本旧包的人永远得到「已是最新」。
  * 每次重新打包都要改这里，并且 Release 正文里写同值的 <!-- build:20261128b -->。
  */
-const BUILD_STAMP = '20261205a';
+const BUILD_STAMP = '20261205c';
 
 const {
   parseVersionParts,
@@ -627,15 +445,17 @@ function sendToRenderer(channel, payload) {
 }
 
 function registerIpc() {
-  // 0.9.0：告诉渲染进程「本地数据是按端口存的那一个库」以及这次有没有换过端口。
+  // 0.9.0：告诉渲染进程「本地数据是按 origin 存的那一个库」。
+  // 0.9.4：不再有端口回退（没有真实监听），字段保留成固定值，前端结构不用改。
   ipcMain.handle('app:storageInfo', () => ({
     origin: APP_URL,
     port: PORT,
     preferredPort: PREFERRED_PORT,
     fallbackPort: portFallback ? portFallback.actual : 0,
-    // true = 换端口时已经把默认端口的库接了过来，项目照常可见
     dataRelinked: Boolean(portFallback && portFallback.relinked),
     userData: app.getPath('userData'),
+    // 0.9.4 新增：本地程序标记，前端据此显示「本地运行」而不是「网页」
+    local: true,
   })),
   ipcMain.handle('app:paths', () => ({
     userData: app.getPath('userData'),
@@ -1095,51 +915,41 @@ if (!gotLock) {
     registerIpc();
     ensureUninstallShortcut();
 
+    // 0.9.4：接口跑在主进程里，AI 配置的落盘位置必须在这里定好。
+    // 以前是 spawn 服务器时通过 env 传的，现在没人替我们传了 ——
+    // 不设的话配置会写到「当前工作目录/data」，换个启动方式就找不到自己的 Key。
+    if (!process.env.PHOTO_STORY_DATA_DIR) {
+      process.env.PHOTO_STORY_DATA_DIR = path.join(app.getPath('userData'), 'data');
+    }
+
     const isDev = process.env.PHOTO_STORY_DEV === '1';
 
     try {
       if (isDev) {
-        // 开发模式：不自带 Next 服务，直接连 `npm run dev` 起的那个端口
-        // （用 PHOTO_STORY_PORT 指定，默认 3939）。
-        PORT = PREFERRED_PORT;
-        APP_URL = 'http://' + HOST + ':' + PORT;
+        // 开发模式：Next 的 dev server 负责热更新（跑在 3940），
+        // 3939 这个 origin 归协议层，非接口请求转发给 dev server。
+        APP_URL = ORIGIN;
+        webProtocol = registerWebProtocol({
+          webRoot: resolveWebRoot(),
+          apiBundle: resolveApiBundle(),
+          devOrigin: process.env.PHOTO_STORY_DEV_ORIGIN || 'http://127.0.0.1:3940',
+        });
         createWindow();
         return;
       }
-      // 0.9.0：数据是按 origin 存在 IndexedDB 里的（http://127.0.0.1:<端口>）。
-      // 端口一变，Chromium 就换一套库目录，用户看到空库，以为项目丢了。
-      // 先尽力收回默认端口（只清自己的残留进程），收不回才换端口，
-      // 换端口时把默认端口的库接过去，保证两个端口看到的是同一份数据。
-      const reclaimed = await reclaimPreferredPort();
-      PORT = (await findFreePort(PREFERRED_PORT, PORT_SCAN_RANGE)) || PREFERRED_PORT;
-      if (PORT !== PREFERRED_PORT) {
-        const linkedOk = linkOriginData(PREFERRED_PORT, PORT);
-        portFallback = { preferred: PREFERRED_PORT, actual: PORT, relinked: linkedOk };
-        console.warn(
-          '[photo-story] ' +
-            PREFERRED_PORT +
-            ' 被其他程序占用，改用 ' +
-            PORT +
-            (linkedOk ? '（库已接到原端口，项目照常可见）' : '（数据目录接续失败，可能看不到原来的项目）'),
-        );
-      } else if (!reclaimed) {
-        console.warn('[photo-story] 端口 ' + PREFERRED_PORT + ' 上一次没收回，本次已可用');
-      }
-      APP_URL = 'http://' + HOST + ':' + PORT;
-      startServer();
-      await waitForServer(40000);
+      // 0.9.4：不再有服务器要等。静态文件与接口都在本进程里应答，
+      // 窗口打开的那一瞬间页面就已经能画了（启动时间是 0.9.3 的零头）。
+      const webRoot = assertWebRoot();
+      webProtocol = registerWebProtocol({
+        webRoot,
+        apiBundle: resolveApiBundle(),
+      });
+      PORT = PREFERRED_PORT;
+      APP_URL = ORIGIN;
       createWindow();
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
-      dialog.showErrorBox(
-        '启动失败',
-        detail +
-          '\n\n已尝试端口 ' +
-          PORT +
-          '。如果反复出现，请检查任务管理器里是否还有残留的「照片故事」进程，' +
-          '结束它之后再打开。',
-      );
-      stopServer();
+      dialog.showErrorBox('启动失败', detail);
       app.quit();
     }
   });
@@ -1149,13 +959,23 @@ if (!gotLock) {
   });
 
   app.on('before-quit', () => {
-    stopServer();
+    disposeWebProtocol();
   });
+}
+
+/** 退出前摘掉协议处理器（不摘的话热重启会报「already handled」） */
+function disposeWebProtocol() {
+  if (!webProtocol) return;
+  try {
+    webProtocol.dispose();
+  } catch {
+    // 退出路径上失败也没关系
+  }
+  webProtocol = null;
 }
 
 process.on('uncaughtException', (error) => {
   console.error('[main] uncaught exception', error);
-  stopServer();
 });
 
 process.on('unhandledRejection', (reason) => {

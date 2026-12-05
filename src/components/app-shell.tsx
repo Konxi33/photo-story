@@ -46,6 +46,8 @@ import {
 } from '@/lib/appearance';
 import { KvRepository, ProjectRepository, AssetRepository } from '@/lib/db';
 import { RailScrollbar } from '@/components/ui/rail-scrollbar';
+import { ScrollProgress } from '@/components/ui/scroll-progress';
+import { useSearchFocus } from '@/components/ui/use-list-keys';
 import { applyMotion, motionEnabled, motionScale, normalizeMotion, readStoredMotion } from '@/lib/motion-prefs';
 import { applyUiPrefs, readStoredUiPrefs, uiPrefsFromSettings } from '@/lib/ui-prefs';
 import { veilIn, veilOut } from '@/lib/page-veil';
@@ -123,6 +125,22 @@ interface IndicatorGeom extends IndicatorPos {
 }
 
 let lastIndicatorValue: (IndicatorPos & { compact: boolean }) | null = null;
+
+/**
+ * 0.9.4：换页转场的「跨页记忆」。
+ *
+ * 每个页面各自渲染一个 <AppShell>，换页时整棵重挂（DOM 实测：.ps-page-shell 每次都换新节点）。
+ * 于是原来放在 useRef 里的 firstTransition 每页都重新变成 true，「首帧不播转场」的分支
+ * 永远提前返回 —— 0.8.8 加的转场其实一次都没播过，用户看到的还是硬切。
+ * 现在把判断依据挪到模块作用域：只记「上一次落定在哪一页」，
+ * 上一次为空（刚启动）或与当前相同（同页重渲染）才算「不是导航」。
+ */
+const shellTransition = {
+  /** 上一次真正落定的 pathname；null 表示还没落定过（软件刚打开） */
+  lastPathname: null as string | null,
+  /** 程序化跳转（启动页 replace）的静音计数 */
+  suppress: 0,
+};
 
 /**
  * 0.7.2：侧栏滚动位置。
@@ -244,15 +262,12 @@ export function AppShell({ children, actions, showTopBar = true }: AppShellProps
   const appearanceReady = useRef(false);
   const [usage, setUsage] = useState<StorageUsage | null>(null);
   /**
-   * 0.8.8：转场不再用 `key={pathname}` 卸载重挂整页，也不再靠 CSS 类。
-   *  - shellRef 指向内容容器，pathname 变化时用 WAAPI 播一次 240ms 的位移+淡入；
-   *  - suppressTransition 是「启动页跳转」这类程序化 replace 的静音开关：
-   *    用户没点任何导航，就不要再播一次可见转场（#7 的第二次导航）。
+   * 0.8.8：转场不再用 `key={pathname}` 卸载重挂整页，也不再靠 CSS 类，
+   * 而是 shellRef 指向内容容器、pathname 变化时用 WAAPI 播一次淡入 + 轻抬。
+   * 0.9.4：与「这算不算一次导航」有关的状态（lastPathname / suppress）已经挪到
+   * 模块级的 shellTransition —— 组件每次换页都会重挂，ref 留不住这类跨页信息。
    */
   const shellRef = useRef<HTMLDivElement | null>(null);
-  const suppressTransition = useRef(0);
-  /** 首帧那次「页面出现」不算一次导航：别让刚打开软件就看到内容位移 8px。 */
-  const firstTransition = useRef(true);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   /**
    * 0.8.0 修：折叠状态也不能在 useState 初始化里读 localStorage。
@@ -265,7 +280,6 @@ export function AppShell({ children, actions, showTopBar = true }: AppShellProps
    * `html[data-sidebar='compact'] aside.ps-sidebar` 早把宽度和文字藏好了，所以看不出闪。
    */
   const [collapsed, setCollapsed] = useState(false);
-  const prevIndex = useRef<number>(FLAT.findIndex((i) => pathname.startsWith(i.href)));
 
   const hoverSidebar = settings?.sidebarMode === 'hover';
 
@@ -491,7 +505,7 @@ export function AppShell({ children, actions, showTopBar = true }: AppShellProps
     const startOnce = (target: string | null): void => {
       if (!target || target === pathname || window.location.pathname !== pathname) return;
       veilIn();
-      suppressTransition.current += 1;
+      shellTransition.suppress += 1;
       router.replace(target);
     };
 
@@ -636,51 +650,51 @@ export function AppShell({ children, actions, showTopBar = true }: AppShellProps
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [router]);
 
+  // 0.9.4：`/` 聚焦当前页搜索框（在哪都用同一个键，不用先去找那个框在哪）
+  useSearchFocus();
+
   /**
-   * 页面转场（0.8.8 第三版）。
+   * 页面转场（0.9.4 第四版）。
    *
-   * 换掉了两样东西：
-   *  1. `key={pathname}` —— 它让整棵页面树在每次路由时卸载重挂，所有 mount effect
-   *     重跑（包括再查一次 KvRepository.get）。现在 DOM 保留，路由只换 children。
-   *  2. CSS 里的 `perspective(1600px) … rotateY(-5.5deg)` 380ms —— 整页在 3D 层里
-   *     转，文字被重新栅格化，边缘发虚、滚动像在水里游（用户的「发糊」）。
-   *
-   * 现在只播 8px 位移 + opacity，240ms，用 WAAPI：播完在 finish 里把 will-change
-   * 摘掉，页面不会永久挂在合成层上。开关和时长仍归「动效 · 页面转场」管。
+   * 为什么从「横向滑入」改成「往上轻抬」：
+   *  1. 横向位移会让侧栏和内容之间那道固定的缝看起来也在动 —— 明明侧栏纹丝不动，
+   *     眼睛却读到「整个界面在平移」，转得越快越晃。
+   *  2. 纵向 6px 加淡入更接近「翻过一页纸」的感觉，而且方向恒定（不按上一页 /
+   *     下一页左右翻转），来回跳页时不会忽左忽右地晃。
+   * 时长收到 220ms：内容已经在 DOM 里（不再重挂），220ms 足够交代「换好了」，
+   * 又不会在连点两下导航时叠成拖影。仍然只碰 opacity 与 transform，播完摘掉
+   * will-change，不常驻合成层。
    */
   useEffect(() => {
     const el = shellRef.current;
     if (!el) return;
 
-    const index = FLAT.findIndex((i) => pathname.startsWith(i.href));
-    const dir: 'next' | 'prev' = index !== -1 && index < prevIndex.current ? 'prev' : 'next';
-    if (index !== -1) prevIndex.current = index;
+    const previous = shellTransition.lastPathname;
+    shellTransition.lastPathname = pathname;
 
-    // 首帧不算导航：软件刚打开时页面本来就是「从无到有」，再位移 8px 只是多一次闪。
-    if (firstTransition.current) {
-      firstTransition.current = false;
-      return;
-    }
+    // 刚打开软件（previous 为空）：页面是从空白里长出来的，再抬一下只是多闪一次；
+    // 同一页里重渲染（previous 与当前相同）：不是导航，不该动。
+    if (previous === null || previous === pathname) return;
 
     // 程序化跳转（启动页）：不播，直接落定
-    if (suppressTransition.current > 0) {
-      suppressTransition.current -= 1;
+    if (shellTransition.suppress > 0) {
+      shellTransition.suppress -= 1;
       return;
     }
 
     if (typeof el.animate !== 'function') return;
     const scale = motionScale();
+    // 「动效 · 页面转场」关掉、或总闸拉到 off 时，连一帧都不播
     if (!motionEnabled('page') || scale <= 0) return;
 
-    const offset = dir === 'next' ? 8 : -8;
     el.style.willChange = 'transform, opacity';
     const animation = el.animate(
       [
-        { opacity: 0, transform: `translate3d(${offset}px, 0, 0)` },
+        { opacity: 0, transform: 'translate3d(0, 6px, 0)' },
         { opacity: 1, transform: 'translate3d(0, 0, 0)' },
       ],
       {
-        duration: Math.round(240 * scale),
+        duration: Math.round(220 * scale),
         easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
         fill: 'backwards',
       },
@@ -696,7 +710,7 @@ export function AppShell({ children, actions, showTopBar = true }: AppShellProps
       animation.cancel();
       clear();
     };
-    // prevIndex 是 ref，不需要进依赖
+    // 转场状态在模块级（shellTransition），不进依赖
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pathname]);
 
@@ -1001,6 +1015,7 @@ export function AppShell({ children, actions, showTopBar = true }: AppShellProps
 
         {showTopBar && (
           <>
+            <ScrollProgress />
             <header
               data-glass-bar
               className="sticky top-0 z-30 flex h-[var(--header-h)] items-center gap-3 px-5 md:px-8"

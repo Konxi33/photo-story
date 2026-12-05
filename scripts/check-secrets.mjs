@@ -20,13 +20,21 @@ const withBuilt = process.argv.includes('--built');
 // 只扫这些目录（源码 + 脚本 + 壳），不碰 node_modules
 const SOURCE_DIRS = ['src', 'scripts', 'electron', 'public', 'docs'];
 const SOURCE_FILES = ['package.json', 'next.config.ts', 'README.md', '项目现状.md', '设计决策与历史档案.md'];
-const BUILT_DIRS = ['.next/standalone', 'dist-electron/win-unpacked/resources', 'dist-build'];
+const BUILT_DIRS = ['out', 'dist-electron/win-unpacked/resources', 'dist-build'];
 
 const SKIP_DIR = /(^|\/)(node_modules|\.next|dist-electron|dist-build|安装包|\.devtools|\.shots|\.git)(\/|$)/;
 const BINARY_RE = /\.(png|jpe?g|gif|webp|avif|ico|icns|woff2?|ttf|otf|asar|exe|zip|7z|gz|br|docx|pptx|pdf|mp4|mov|wasm|db|bin|node)$/i;
 
 // 真实 Key：DeepSeek/OpenAI 形制；占位符不算
+// 真实 Key：DeepSeek/OpenAI 形制；占位符不算
+//
+// 0.9.4：原来是 /sk-[A-Za-z0-9_-]{20,}/，会把 Tailwind 的工具类名当成 Key ——
+// 打包后的 CSS 产物里有 sk-image-linear-from-pos、sk-image-radial-to-color 这类
+// 名字（由 mask-image-* 生成），全部字母小写、没有数字，被误判了 8 处，
+// 直接把 check:secrets:built 卡死。真 Key 是 base62 混杂，一定含数字或大写，
+// 所以再要求「至少一个数字或大写字母」就能干净区分。
 const KEY_RE = /sk-[A-Za-z0-9_-]{20,}/g;
+const KEY_SHAPE_RE = /[0-9A-Z]/;
 const PLACEHOLDER_RE = /sk-(your|replace|xxx+|placeholder|test|demo|example)/i;
 
 // 本机真实 Key 的指纹：用于「构建产物里绝不能出现」这最后一道闸
@@ -97,6 +105,9 @@ for (const file of targets) {
   }
   for (const match of text.matchAll(KEY_RE)) {
     if (PLACEHOLDER_RE.test(match[0])) continue;
+    // 全小写、无数字的「sk-xxx」是 Tailwind 的工具类名（mask-image-* 会生成
+    // sk-image-linear-from-pos 这种），不是 Key —— 真 Key 必含数字或大写。
+    if (!KEY_SHAPE_RE.test(match[0])) continue;
     if (localKey && match[0] === localKey) continue; // 上面已单独报过
     const line = text.slice(0, match.index).split('\n').length;
     hits.push(`${rel}:${line}  ${match[0].slice(0, 8)}…`);

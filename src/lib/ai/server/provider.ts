@@ -33,6 +33,14 @@ export interface AnalyzeImageParams {
    * 让「这一张别再这么开头」在生成时就成立，而不是生成完再靠自检挑出来重写。
    */
   batchHint?: string;
+  /**
+   * v18：是否把「整批节奏硬规则」一并下发（连着三张同起手 / 句数要拉开 /
+   * 静物必须写出看不见的时间）。默认 false，与 v17 逐字节相同，可整体回退。
+   *
+   * 只在这一层开关、不写进 API 的 style 白名单：那条 zod schema 是 strict，
+   * 加字段属于 API 契约变更，由 API 层自己决定什么时候放开。
+   */
+  rhythmRules?: boolean;
   /** 'full' 整篇生成（默认）/ 'score' 只评分 */
   mode?: 'full' | 'score';
   /** 评审室：指定评委身份，只对 mode='score' 生效 */
@@ -161,6 +169,7 @@ export async function analyzeImage(params: AnalyzeImageParams): Promise<AnalyzeI
         userDescription: params.userDescription,
         style: params.style,
         batchHint: params.batchHint,
+        rhythmRules: params.rhythmRules,
       });
   const systemPrompt = scoreOnly
     ? buildJudgeSystemPrompt(params.judge)

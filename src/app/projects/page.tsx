@@ -49,6 +49,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
+import { useListKeys } from '@/components/ui/use-list-keys';
 import { Label } from '@/components/ui/label';
 import {
   APP_DESCRIPTION,
@@ -88,6 +89,21 @@ export default function ProjectsPage() {
 
   const [projects, setProjects] = useState<ProjectSummary[] | null>(null);
   const [usage, setUsage] = useState<StorageUsage | null>(null);
+
+  // 0.9.4：书架先扫一遍再决定打开哪一本 —— j / k 移一格、Enter 打开。
+  // 书架最多八本，用键盘扫比把指针从页面中间移到右上角再点省事得多。
+  const listKeys = useListKeys({
+    count: projects?.length ?? 0,
+    onOpen: useCallback(
+      (index: number) => {
+        const target = projects?.[index];
+        if (target) openProject(target.id, target.name);
+      },
+      // openProject 是每次渲染新建的函数，但它只依赖 router，用不到进依赖
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+      [projects],
+    ),
+  });
 
   const [open, setOpen] = useState(false);
   const [name, setName] = useState('');
@@ -462,6 +478,7 @@ export default function ProjectsPage() {
               <ProjectCard
                 key={project.id}
                 project={project}
+                active={listKeys.activeIndex === index}
                 // 0.7.5：第一本占两格、封面更宽 —— 书架不该是等大的九宫格，
                 // 最近在做的这一本应该一眼就能认出来。
                 featured={index === 0}
@@ -579,6 +596,7 @@ export default function ProjectsPage() {
 function ProjectCard({
   project,
   featured = false,
+  active = false,
   onOpen,
   onRename,
   onBackup,
@@ -587,6 +605,8 @@ function ProjectCard({
 }: {
   project: ProjectSummary;
   featured?: boolean;
+  /** 键盘扫书架时，当前正停在这一本上（j / k 移动） */
+  active?: boolean;
   onOpen: () => void;
   onRename: () => void;
   onBackup: () => void;
@@ -599,6 +619,7 @@ function ProjectCard({
       className={cn(
         'group relative overflow-hidden rounded-[14px] border border-line/60 bg-surface transition-[transform,box-shadow,border-color] duration-[380ms] ease-[var(--ease-out)] hover:-translate-y-1 hover:border-ink/15 hover:shadow-[var(--elev-hover)]',
         featured && 'sm:col-span-2',
+        active && 'ps-list-active',
       )}
     >
       {/* 0.6.4 修：整张卡改成真正的链接。重生成进行中时 React 的 onClick 偶发丢失，

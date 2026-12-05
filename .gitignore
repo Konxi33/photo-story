@@ -5,6 +5,8 @@ node_modules/
 # 构建产物
 .next/
 out/
+# 主进程用的 API 单文件包，由 scripts/build-api.cjs 在构建时生成
+electron/api-bundle.cjs
 dist/
 dist-electron/
 dist-build/

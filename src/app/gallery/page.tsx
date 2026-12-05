@@ -17,6 +17,7 @@ import { loadPreview, peekPreview } from '@/components/photo-wall/preview-cache'
 import { PhotoStoryPreview } from '@/components/workbench/PhotoStoryPreview';
 import { FadeImg } from '@/components/ui/fade-img';
 import { Input } from '@/components/ui/input';
+import { useListKeys } from '@/components/ui/use-list-keys';
 import { Segmented } from '@/components/ui/segmented';
 import { CATEGORY_GROUPS, matchCategories } from '@/config/categories';
 import { ROUTES, STORAGE_KEY_APP_SETTINGS } from '@/config/app';
@@ -305,6 +306,23 @@ export default function GalleryPage() {
     return { ...out, ...previews };
   }, [photos, previews]);
 
+  // 0.9.4：照片库最常做的事是「往下一张一张看」。
+  // j / k 挪高亮、Enter 看大图；照片墙视图有自己的拖动和方向键，这里不接管。
+  const openPreviewRef = useRef<(index: number, rect: DOMRect) => void>(() => {});
+
+  const listKeys = useListKeys({
+    count: view === 'wall' ? 0 : visible.length,
+    onOpen: useCallback(
+      (index: number) => {
+        const tile = document.querySelector<HTMLElement>(`[data-ps-tile="${index}"]`);
+        const rect = tile?.getBoundingClientRect();
+        if (!rect) return;
+        openPreviewRef.current(index, rect);
+      },
+      [],
+    ),
+  });
+
   const openPreview = useCallback(
     (index: number, rect: DOMRect) => {
       setPreviewOrigin({ x: rect.x, y: rect.y, w: rect.width, h: rect.height });
@@ -313,6 +331,8 @@ export default function GalleryPage() {
     },
     [hydratePreviews, photos],
   );
+
+  openPreviewRef.current = openPreview;
 
   const navigatePreview = useCallback(
     (index: number) => {
@@ -370,6 +390,7 @@ export default function GalleryPage() {
             value={keyword}
             onChange={(e) => setKeyword(e.target.value)}
             placeholder="模糊搜索：标题 / 标签 / 调色 / 文件名"
+            data-ps-search
             className="h-8 w-64 pr-8 pl-8 text-xs"
           />
           {keyword && (
@@ -608,6 +629,8 @@ export default function GalleryPage() {
                     <AlbumTile
                       key={item.photo.id}
                       item={item}
+                      index={orderOf.get(item.photo.id) ?? 0}
+                      active={listKeys.activeIndex === (orderOf.get(item.photo.id) ?? 0)}
                       url={previewMap[item.photo.id]}
                       /* 0.9.1：一天只有一两张时按原尺寸缩在左上角太像「没加载完」，
                          把稀疏的日子放大成大块。
@@ -638,6 +661,8 @@ export default function GalleryPage() {
               <GalleryTile
                 key={item.photo.id}
                 item={item}
+                index={index}
+                active={listKeys.activeIndex === index}
                 url={previewMap[item.photo.id]}
                 selectMode={selectMode}
                 onToggle={(next) => void toggleSelected(item.photo.id, next)}
@@ -682,6 +707,8 @@ function WallHint({ icon: Icon, text }: { icon: typeof Hand; text: string }) {
 function AlbumTile({
   item,
   url,
+  index,
+  active = false,
   spanClass,
   selectMode,
   onOpen,
@@ -689,6 +716,10 @@ function AlbumTile({
 }: {
   item: Item;
   url: string | undefined;
+  /** 在可见列表里的序号：键盘 j / k 要靠它找到这一格 */
+  index?: number;
+  /** 键盘扫照片时正停在这一张上 */
+  active?: boolean;
   spanClass?: string;
   selectMode?: boolean;
   onOpen: (rect: DOMRect) => void;
@@ -723,6 +754,8 @@ function AlbumTile({
     <button
       ref={ref}
       type="button"
+      data-ps-tile={index}
+      data-list-active={active ? 'true' : 'false'}
       onClick={() => {
         // 0.9.2：设置里选了「单击 = 选片」时，单击只勾选，看大图走双击
         if (selectMode) {
@@ -737,6 +770,7 @@ function AlbumTile({
       className={cn(
         'group relative aspect-square w-full overflow-hidden rounded-[3px] bg-surface-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink/40',
         spanClass,
+        active && 'ps-list-active',
       )}
     >
       {src ? (
@@ -773,12 +807,18 @@ function AlbumTile({
 function GalleryTile({
   item,
   url,
+  index,
+  active = false,
   selectMode,
   onOpen,
   onToggle,
 }: {
   item: Item;
   url: string | undefined;
+  /** 在可见列表里的序号：键盘 j / k 要靠它找到这一格 */
+  index?: number;
+  /** 键盘扫照片时正停在这一张上 */
+  active?: boolean;
   selectMode?: boolean;
   onOpen: (rect: DOMRect) => void;
   onToggle?: (next: boolean) => void;
@@ -814,6 +854,8 @@ function GalleryTile({
     <button
       ref={ref}
       type="button"
+      data-ps-tile={index}
+      data-list-active={active ? 'true' : 'false'}
       onClick={() => {
         if (selectMode) {
           onToggle?.(!photo.selected);
@@ -886,7 +928,7 @@ function CategoryChip({
       type="button"
       onClick={onClick}
       className={cn(
-        'ps-pressable flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-[12px] whitespace-nowrap transition-all duration-[240ms] ease-[var(--ease-out)]',
+        'ps-pressable flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 text-[12px] whitespace-nowrap transition-all duration-[240ms] ease-[var(--ease-out)]',
         active
           ? 'border-ink/15 bg-ink text-paper shadow-[0_1px_3px_rgba(0,0,0,0.18)]'
           : 'border-line/60 bg-surface-2/60 text-ink-mid hover:border-ink/20 hover:bg-surface hover:text-ink',

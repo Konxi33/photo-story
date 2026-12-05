@@ -20,7 +20,17 @@ const nextConfig: NextConfig = {
     optimizePackageImports: ['lucide-react', 'date-fns'],
   },
 
-  output: 'standalone',
+  // 0.9.4：从「内置 node 服务器 + 端口」改成真本地程序。
+  // 原来 output:'standalone' 会打出一套 node server 进安装包（56MB node_modules），
+  // 启动时还要 spawn 它、扫端口、等它起来。现在直接静态导出成一堆 html，
+  // 由 Electron 的 protocol.handle('http') 在进程内应答 —— 不起服务器、不占端口，
+  // 但 origin 仍然是 http://127.0.0.1:3939，用户已有的 IndexedDB 数据零迁移。
+  output: 'export',
+
+  // 不启用 trailingSlash：URL 保持 /projects/abc 这种原样，
+  // 产物是 projects/abc.html（而不是 projects/abc/index.html），协议层只需按
+  // 「有扩展名就直接读、没扩展名就试 .html/.txt」的规则找文件。
+  trailingSlash: false,
 
   images: {
     unoptimized: true,

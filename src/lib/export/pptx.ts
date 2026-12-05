@@ -26,7 +26,7 @@ import { isBlockId, type PhotoBlockId } from './blocks';
 import { resolveEdition } from './edition';
 import { applyFrame } from './frame';
 import { renderFileName } from './file-name';
-import { planSlide } from './slide-plan';
+import { planSlide, type SlidePlan } from './slide-plan';
 import { applyPptxMotion, DEFAULT_MOTION_LEVEL } from './pptx-motion';
 import { paramLineInline } from './params';
 import { formatCamera, formatExifLine } from '@/lib/image/exif';
@@ -259,6 +259,248 @@ function planFullBand(
   const need = 0.14 + titleFitted.height + 0.12 + subFitted.height + 0.2;
   const height = Math.max(FULL_BAND_MIN_H, Math.min(FULL_BAND_MAX_H, need));
   return { height, titleFitted, subFitted };
+}
+
+// ── 0.9.4：book 版式右栏改成「整栏一个字号」──────────────────────────────
+//
+// 0.9.1 的写法是「每块各自 fitBlock 到自己的格子里，再把单页富余放大一轮」：
+// 同一页里评分拿到 13.42pt、拍摄手法被格子卡在 12.92pt，一本文档实测出现
+// 24.4 / 13.42 / 12.92 / 7.4 四档字，翻页时正文忽大忽小，像两本书拼的。
+//
+// 现在先把全书每一栏「最大能放多大」解出来，取全书最小值当唯一正文字号：
+// 一本文档只剩三档 —— 标签 7.4 / 正文 S / 标题 T。剩下的高度全给段间呼吸，
+// 所以满页自然收紧、空页自然拉开（这正是「页与页之间的呼吸」），
+// 而不再靠逐页换字号去填，那会让字号档数跟着页数一起散掉。
+export const GAP_BASE = 0.18;
+const GAP_AFTER_TITLE = 0.12;
+const LINE_BODY = 1.35;
+const LINE_TITLE = 1.16;
+const PLACE_SLACK = 1.1;
+const LABEL_PT = 7.4;
+export const BODY_PT_MAX = 14;
+export const BODY_PT_MIN = 9;
+const TITLE_PT_MAX = 30;
+/** 段间最宽拉到多少：空页要靠它撑满，满页则由下面的算式自然收紧到 GAP_BASE */
+const GAP_FILL_MAX = 1.1;
+/**
+ * 页底目标尾巴。留一点而不是贴到底：版心边界是看不见的，
+ * 贴到底反而像内容被裁掉了；0.22in 约等于一个标签的高度，视觉上「收住了」。
+ */
+export const PAGE_TAIL_AIR = 0.22;
+
+export interface BookItem {
+  id: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  fontPt: number;
+  text: string;
+  label?: string;
+  isTitle: boolean;
+  boxW: number;
+  inline: boolean;
+  labelH: number;
+}
+
+/** 一页 book 版式上要写的字（与坐标无关的纯数据，两遍式排版各取一次） */
+function bookTexts(photo: Photo, index: number): Record<string, { text: string; label?: string }> {
+  const a = photo.status === 'success' ? photo.analysis : undefined;
+  const titleText = (a?.title || photo.fileName || '').trim();
+  const paramLine = paramLineInline(a?.params);
+  const storyText = (a?.story ?? '').trim();
+  const scoreLine = a?.score
+    ? '总分 ' +
+      a.score.overall.toFixed(1) +
+      '　构图 ' +
+      a.score.breakdown.composition.toFixed(0) +
+      '　光线 ' +
+      a.score.breakdown.lighting.toFixed(0) +
+      '　调色 ' +
+      a.score.breakdown.color.toFixed(0)
+    : '';
+  const techLines = a
+    ? ([
+        ['构图', a.technique.composition],
+        ['光线', a.technique.lighting],
+        ['色彩', a.technique.color],
+      ] as const)
+        .filter(([, v]) => v && v.trim())
+        .map(([k, v]) => k + ' · ' + v)
+        .join('\n')
+    : '';
+  const tagLine = a && a.tags.length > 0 ? a.tags.slice(0, 5).map((t) => '#' + t).join(' ') : '';
+  const adviceList = (list: unknown): string[] =>
+    Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string') : [];
+  const adviceText = adviceList(a?.improve ?? a?.scoreAdvice)
+    .map((x) => x.trim())
+    .filter(Boolean)
+    .slice(0, 2)
+    .join('\n');
+  const exifLine = photo.exif
+    ? [formatCamera(photo.exif), formatExifLine(photo.exif)].filter(Boolean).join('  ·  ')
+    : a?.params
+      ? [a.params.focalLength, a.params.aperture].filter((v) => v && v.trim()).join('  ·  ')
+      : '';
+  const categoryText = a?.tags?.[0]?.trim() || a?.mood?.trim() || '';
+  return {
+    title: { text: titleText },
+    story: { text: storyText },
+    params: { text: paramLine, label: '参数' },
+    exif: { text: exifLine, label: '机身' },
+    score: { text: scoreLine, label: '评分' },
+    advice: { text: adviceText, label: '改进' },
+    technique: { text: techLines, label: '拍摄手法' },
+    tags: { text: tagLine, label: '标签' },
+    mood: { text: (a?.mood ?? '').trim(), label: '氛围' },
+    alt: { text: (a?.alt ?? '').trim(), label: '无障碍' },
+    category: { text: categoryText, label: '类别' },
+    index: { text: 'No.' + String(index).padStart(2, '0') },
+  };
+}
+
+function buildBookItems(
+  plan: SlidePlan,
+  texts: Record<string, { text: string; label?: string }>,
+): BookItem[] {
+  const out: BookItem[] = [];
+  for (const box of plan.boxes) {
+    if (box.id === 'image') continue;
+    const content = texts[box.id];
+    if (!content || !content.text) continue;
+    const isTitle = box.id === 'title';
+    const boxW = Math.max(0.5, box.w - 0.06);
+    // 矮格（一行高）把标签与内容压在同一行，省掉标签行
+    const inline = box.h < 0.42 || box.inline === true || !content.label;
+    out.push({
+      id: box.id,
+      x: box.x,
+      y: box.y,
+      w: box.w,
+      h: box.h,
+      fontPt: box.fontPt,
+      text: content.text,
+      label: content.label,
+      isTitle,
+      boxW,
+      inline,
+      labelH: inline ? 0 : 0.17,
+    });
+  }
+  return out;
+}
+
+/** 按左边界归栏（同一栏的块 x 相同），栏内按画布上的先后排 */
+export function groupBookColumns(items: BookItem[]): Map<number, BookItem[]> {
+  const columns = new Map<number, BookItem[]>();
+  for (const item of items) {
+    const key = Math.round(item.x * 100);
+    const list = columns.get(key);
+    if (list) list.push(item);
+    else columns.set(key, [item]);
+  }
+  for (const list of columns.values()) list.sort((a, b) => a.y - b.y);
+  return columns;
+}
+
+/** 某块在指定字号下占的高度（含标签行与摆放余量），与摆的时候同一套算式 */
+export function bookBlocks(item: BookItem, sizePt: number): number {
+  const lineMult = item.isTitle ? LINE_TITLE : LINE_BODY;
+  const body = item.inline && item.label ? item.label + '　' + item.text : item.text;
+  return (
+    (item.inline ? 0 : item.labelH) +
+    Math.max(0.12, textInches(body, sizePt, item.boxW, lineMult) * PLACE_SLACK)
+  );
+}
+
+/** 一栏在给定字号下总共多高 */
+export function columnHeightAt(list: BookItem[], bodyPt: number, titlePt: number, gap: number): number {
+  let sum = 0;
+  for (const item of list) sum += bookBlocks(item, item.isTitle ? titlePt : bodyPt);
+  return sum + Math.max(0, list.length - 1) * gap;
+}
+
+/** 这一栏最大能撑到多大正文（按 GAP_BASE 的紧间距算，留得住就是满页的样子） */
+export function bodyFitFor(list: BookItem[], titlePt: number, budget: number, cap: number): number {
+  for (let size = cap; size >= BODY_PT_MIN; size -= 0.25) {
+    if (columnHeightAt(list, size, titlePt, GAP_BASE) <= budget) return size;
+  }
+  return BODY_PT_MIN;
+}
+
+/**
+ * 两遍式的第一遍：只量版面，不出图。
+ * 产物是「全书共用的标题字号」和「全书共用的正文字号」——
+ * 有了它们，同一本册子里不会出现第三种正文字号。
+ */
+function planBookType(
+  photos: Photo[],
+  settings: ExportSettings | undefined,
+  slide: { w: number; h: number; margin: number },
+  edition: ReturnType<typeof resolveEdition>,
+): { bodyPt: number; titlePt: number } {
+  // 正文字号上限跟着画幅走：4:3 的版心窄，同样的 pt 会显得更大
+  const cap = Math.min(BODY_PT_MAX, Math.max(BODY_PT_MIN, 11 * (slide.w / 13.333) * 1.22));
+  type Column = { list: BookItem[]; budget: number };
+  const pages: Column[][] = [];
+  for (let i = 0; i < photos.length; i += 1) {
+    const plan = planSlide({
+      photo: photos[i],
+      index: i + 1,
+      layout: edition.layout,
+      settings: settings ?? ({} as ExportSettings),
+      slide,
+      edition: edition.edition,
+      scale: edition.scale,
+      photoRatio: edition.photoRatio,
+    });
+    const items = buildBookItems(plan, bookTexts(photos[i], i + 1));
+    const cols: Column[] = [];
+    for (const list of groupBookColumns(items).values()) {
+      const first = list[0];
+      const last = list[list.length - 1];
+      // 栏的预算一律延长到版心底（与 0.9.1 的 PAGE_BOTTOM 口径一致）
+      const budget = Math.max(
+        last.y + last.h - first.y,
+        slide.h - slide.margin - first.y,
+      );
+      cols.push({ list, budget });
+    }
+    pages.push(cols);
+  }
+
+  // 标题：先按各自的格子求出能用多大，再取全书最小 —— 大标题落到小格子里
+  // 会压到下面的块，所以整本书跟着最紧的那一页走。
+  let titlePt = TITLE_PT_MAX;
+  for (const cols of pages) {
+    for (const { list } of cols) {
+      for (const item of list) {
+        if (!item.isTitle) continue;
+        const fitted = fitBlock(
+          item.text,
+          Math.min(item.fontPt, TITLE_PT_MAX),
+          item.boxW,
+          Math.max(0.16, (item.h - 0.02) * 0.95),
+          6.5,
+          LINE_TITLE,
+        );
+        titlePt = Math.min(titlePt, fitted.size);
+      }
+    }
+  }
+  titlePt = Math.max(12, titlePt);
+
+  // 正文：每栏各算「最多能撑到多大」，取全书最小值。
+  // 一整本共用一个字号，宁可让空页靠拉大段间去充盈，也不让字号跟着页跑。
+  let bodyPt = cap;
+  for (const cols of pages) {
+    for (const { list, budget } of cols) {
+      // 减掉页底尾巴：这里求的是「排版时刚好放得下」的字号，
+      // 而排版时还会在页底留 PAGE_TAIL_AIR，不减就会每页都差这一点点而溢出。
+      bodyPt = Math.min(bodyPt, bodyFitFor(list, titlePt, budget - PAGE_TAIL_AIR, cap));
+    }
+  }
+  return { bodyPt: Math.max(BODY_PT_MIN, bodyPt), titlePt };
 }
 
 export async function exportToPptx(
@@ -504,6 +746,13 @@ export async function exportToPptx(
   const FULL_BAND_H = Math.max(1.0, Math.min(1.55, SLIDE_H * 0.17));
   const fullImgH = SLIDE_H - MARGIN * 2 - FULL_BAND_H - 0.22;
 
+  // 0.9.4：book 版式要先量一遍全书，才能定下「整本一个标题字号、一个正文字号」
+  const edition = resolveEdition(settings, 'ppt');
+  const bookType =
+    layoutId === 'book'
+      ? planBookType(photos, settings, { w: SLIDE_W, h: SLIDE_H, margin: MARGIN }, edition)
+      : null;
+
   let done = 0;
   // 0.9.2：先把「准备」这一步报出去 —— 21 页的册子光套相框、重编码就要十几秒
   onStage?.('collecting', `正在准备 ${photos.length} 张照片…`, '按导出精度重编码，套相框与水印');
@@ -533,26 +782,10 @@ export async function exportToPptx(
           .join('\n')
       : '';
     const tagLine = a && a.tags.length > 0 ? a.tags.slice(0, 5).map((t) => '#' + t).join(' ') : '';
-    // 0.9.1：老数据里 scoreAdvice 可能是对象（0.3.x 的写法），这里只认数组，
-    // 否则 `.map` 会直接抛错、整本 PPT 导不出来。
-    const adviceList = (list: unknown): string[] =>
-      Array.isArray(list) ? list.filter((s): s is string => typeof s === 'string') : [];
-    const adviceText = adviceList(a?.improve ?? a?.scoreAdvice)
-      .map((s) => s.trim())
-      .filter(Boolean)
-      .slice(0, 2)
-      .join('\n');
-    const moodText = a?.mood?.trim() ?? '';
-    const altText = a?.alt?.trim() ?? '';
-    const categoryText = a?.tags?.[0]?.trim() || a?.mood?.trim() || '';
-    const exifLine = photo.exif
-      ? [formatCamera(photo.exif), formatExifLine(photo.exif)].filter(Boolean).join('  ·  ')
-      : a?.params
-        ? [a.params.focalLength, a.params.aperture].filter((v) => v && v.trim()).join('  ·  ')
-        : '';
+    // book 版式的文字统一由 bookTexts() 出（两遍式排版要在循环外先量一遍全书），
+    // 这里不再逐页拼装，免得同一句话两处各写一遍、日后改一处漏一处。
 
     // 0.8.8：book 版式 —— 位置完全由排版台的画布算出来（见 slide-plan.ts）
-    const edition = resolveEdition(settings, 'ppt');
     const plan =
       layoutId === 'book'
         ? planSlide({
@@ -628,39 +861,7 @@ export async function exportToPptx(
     if (layoutId === 'book' && plan) {
       // ── 跟着排版台排（0.8.8）────────────────────────────────────────
       // 每块的位置/大小都是画布格子换算来的，跟 PDF 同源（slide-plan.ts），
-      // 所以「排版台上怎么摆，PPT 就怎么排」。文字用真实行数收字号，绝不出框。
-      const contentOf = (id: string): { text: string; label?: string } => {
-        switch (id) {
-          case 'title':
-            return { text: titleText };
-          case 'story':
-            return { text: storyText };
-          case 'params':
-            return { text: paramLine, label: '参数' };
-          case 'exif':
-            return { text: exifLine, label: '机身' };
-          case 'score':
-            return { text: scoreLine, label: '评分' };
-          case 'advice':
-            return { text: adviceText, label: '改进' };
-          case 'technique':
-            return { text: techLines, label: '拍摄手法' };
-          case 'tags':
-            return { text: tagLine, label: '标签' };
-          case 'mood':
-            return { text: moodText, label: '氛围' };
-          case 'alt':
-            return { text: altText, label: '无障碍' };
-          case 'category':
-            return { text: categoryText, label: '类别' };
-          case 'index':
-            return { text: 'No.' + String(done + 1).padStart(2, '0') };
-          default:
-            return { text: '' };
-        }
-      };
-
-      // 图片照画布格子放（相框的宽高就是取景框，见 slide-plan.ts）
+      // 所以「排版台上怎么摆，PPT 就怎么排」。
       const imageBox = plan.boxes.find((b) => b.id === 'image');
       if (imageBox && encoded) {
         slide.addImage({
@@ -672,163 +873,87 @@ export async function exportToPptx(
         });
       }
 
-      // ── 右栏节奏（0.9.0）────────────────────────────────────────────
-      // 标题下 0.12in、块与块之间固定 0.18in、段内行距 1.35。
-      // 以前间距在 0.13~0.34in 之间随剩余高度伸缩，同一本画册里相邻两页的
-      // 疏密能差一倍，翻页时右栏像在「跳」；行距 1.24 对中文长段也偏紧。
-      const GAP_BASE = 0.18;
-      const GAP_MAX = 0.2;
-      const LINE_BODY = 1.35;
-      const LINE_TITLE = 1.16;
-      // 量出来的行高比放映软件实际排出来的乐观一点（中文断行位置各家差一两个字，
-      // 行距 1.35 时最后一行容易挤到下一块上，0.9.0 实测 5% 不够、10% 才不再压字）。
-      // 留 10% 余量：量的时候只用到 95% 的高度，摆的时候按量出来高度的 110% 往下走。
-      const MEASURE_SLACK = 0.95;
-      const PLACE_SLACK = 1.1;
-
-      // 文字按「栏」流式堆叠（0.8.10）
-      //
-      // 画布的格子是给纸定的，落到 16:9 上经常「一格比内容高」：照格子摆，块与块
-      // 之间就会留下忽大忽小的空洞，右栏看起来是散架的。这里保留画布给的
-      // 「哪一栏、什么顺序、多宽」，纵向换成「按栏从上往下量着排」：
-      // 每块先用真实行数收字号，再把剩余高度均分成栏内间距 —— 读起来是一条
-      // 连贯的栏，而不是几块各自靠上漂浮。
-      type TextItem = {
-        id: string;
-        x: number;
-        y: number;
-        w: number;
-        h: number;
-        text: string;
-        label?: string;
-        isTitle: boolean;
-        boxW: number;
-        inline: boolean;
-        labelH: number;
-        baseSize: number;
-        fitted: FittedBlock;
-      };
-
-      const items: TextItem[] = [];
-      for (const box of plan.boxes) {
-        if (box.id === 'image') continue;
-        const { text, label } = contentOf(box.id);
-        if (!text) continue;
-        const isTitle = box.id === 'title';
-        const boxW = Math.max(0.5, box.w - 0.06);
-        // 矮格（一行高）把标签与内容压在同一行，省掉标签行
-        const inline = box.h < 0.42 || box.inline === true || !label;
-        const labelH = inline ? 0 : 0.17;
-        const room = Math.max(0.16, box.h - labelH - 0.02) * MEASURE_SLACK;
-        const baseSize = isTitle ? Math.min(box.fontPt, 30) : Math.min(box.fontPt, 11);
-        const fitted = fitBlock(text, baseSize, boxW, room, 6.5, isTitle ? LINE_TITLE : LINE_BODY);
-        if (!fitted.text) continue;
-        items.push({ id: box.id, x: box.x, y: box.y, w: box.w, h: box.h, text, label, isTitle, boxW, inline, labelH, baseSize, fitted });
-      }
-
-      // 按左边界归栏（同一栏的块 x 相同），栏内按画布上的先后排
-      const columns = new Map<number, TextItem[]>();
-      for (const item of items) {
-        const key = Math.round(item.x * 100);
-        const list = columns.get(key);
-        if (list) list.push(item);
-        else columns.set(key, [item]);
-      }
-
-      // 0.9.0：右栏改成固定节奏 —— 标题下 0.12in、块与块之间 0.18in，
-      // 段落行距统一 1.35。以前间距在 0.13~0.34in 之间随剩余空间伸缩，
-      // 同一本画册里相邻两页的疏密能差一倍，翻页时右栏像在「跳」。
-      const GAP_AFTER_TITLE = 0.12;
-      // 0.9.1：版心底。画布格子给的高度常常只到「内容刚好放下」，落到 16:9 上
-      // 右栏在半页处就结束、下面空出 2~3in（实测 21 页里有 19 页这样）。
-      // 所以栏的预算一律延长到版心底，富余按「先放大字号、再拉开段间、最后留页底」
-      // 的顺序吃掉 —— 右栏和左图一样高，翻页时才不像半成品。
+      // 文字按「栏」流式堆叠（0.8.10）：保留画布给的「哪一栏、什么顺序、多宽」，
+      // 纵向换成按栏从上往下量着排 —— 读起来是一条连贯的栏，而不是几块各自靠上漂浮。
+      const items = buildBookItems(plan, bookTexts(photo, done + 1));
+      // 版心底：画布格子给的高度常常只到「内容刚好放下」，落到 16:9 上右栏
+      // 会在半页处就结束、下面空出 2~3in（0.9.1 实测 21 页里有 19 页这样）。
       const PAGE_BOTTOM = SLIDE_H - MARGIN;
-      for (const list of columns.values()) {
-        list.sort((a, b) => a.y - b.y);
+      const bodyPt = bookType?.bodyPt ?? Math.min(11, BODY_PT_MAX);
+      const titlePt = bookType?.titlePt ?? 24;
+
+      for (const list of groupBookColumns(items).values()) {
         const first = list[0];
         const last = list[list.length - 1];
         const canvasBudget = last.y + last.h - first.y;
         const budget = Math.max(canvasBudget, PAGE_BOTTOM - first.y);
-        const heightOf = (item: TextItem) =>
-          (item.inline ? 0 : item.labelH) + Math.max(0.12, item.fitted.height * PLACE_SLACK);
-        let sum = list.reduce((acc, item) => acc + heightOf(item), 0);
-        const gaps = Math.max(0, list.length - 1);
-        // 0.9.0：剩余高度只允许间距微涨 0.02in（0.18 → 0.20），多半塞给段首留白，
-        // 不再让每块之间拉出 0.3in 的空洞；装不下就收字号，绝不出栏。
-        if (sum + GAP_BASE * gaps > budget) {
-          const scale = Math.max(0.55, (budget - GAP_BASE * gaps) / Math.max(0.01, sum));
-          for (const item of list) {
-            const room = Math.max(0.12, item.fitted.height * scale);
-            item.fitted = fitBlock(item.text, item.baseSize, item.boxW, room, 6.2, item.isTitle ? LINE_TITLE : LINE_BODY);
+        let sum = 0;
+        let titleGap = 0;
+        let gaps = 0;
+        for (let k = 0; k < list.length; k += 1) {
+          const item = list[k];
+          sum += bookBlocks(item, item.isTitle ? titlePt : bodyPt);
+          if (k < list.length - 1) {
+            if (item.isTitle) titleGap += GAP_AFTER_TITLE;
+            else gaps += 1;
           }
-          sum = list.reduce((acc, item) => acc + heightOf(item), 0);
         }
-        // 0.9.1：装得下还有富余，就把字号放大一档，让右栏往页底长
-        //
-        // 只放大一轮（约 60% 的富余、上限 1.22 倍、正文 14pt / 标题 34pt 封顶）：
-        // 多轮逼近实测收益为零 —— 中文排版的字高≈字号²/宽度，放大一档后行数同时变多，
-        // 高度涨得比富余快，第二轮就被「不切字」卡住。剩下的富余给段间距和页底。
-        // 每轮都只接受「变大且没多切字」的结果，否则保持原样（宁可留白也不要缺字）。
-        const spare = budget - sum - GAP_BASE * gaps;
-        if (spare > 0.55 && sum > 0.1) {
-          const factor = Math.min(1.22, 1 + (spare / Math.max(0.1, sum)) * 0.6);
-          for (const item of list) {
-            const cap = item.isTitle ? 34 : 14;
-            const next = fitBlock(
-              item.text,
-              Math.min(cap, item.baseSize * factor),
-              item.boxW,
-              Math.max(0.12, (item.fitted.height + (item.inline ? 0 : item.labelH)) * factor),
-              6.2,
-              item.isTitle ? LINE_TITLE : LINE_BODY,
-            );
-            if (next.size >= item.fitted.size && next.text.length >= item.fitted.text.length) {
-              item.fitted = next;
-            }
-          }
-          sum = list.reduce((acc, item) => acc + heightOf(item), 0);
+        // 富余摊给「段与段」而不是塞进某一块：字号是全书统一的，空页唯一能
+        // 表达呼吸的地方就是间距。算到页底只剩 PAGE_TAIL_AIR 为止 ——
+        // 0.9.1 是「按比例分、封顶 0.2」，实测每页剩 1.5in 以上全堆在页底成洞（1.95in）。
+        const room = budget - PAGE_TAIL_AIR - sum - titleGap;
+        const gap = gaps > 0 ? Math.max(GAP_BASE, Math.min(GAP_FILL_MAX, room / gaps)) : 0;
+        // 兜底：统一字号下这一栏确实装不进页底（画布把格子摆过了版心底，
+        // 或正文长到整本书都没法迁就），就只缩这一栏 —— 让一页难看，
+        // 好过为了它把整本书的字号压小一档。
+        let columnScale = 1;
+        if (room < 0 && sum + titleGap > 0) {
+          columnScale = Math.max(
+            0.62,
+            (budget - PAGE_TAIL_AIR - titleGap) / Math.max(0.01, sum),
+          );
         }
-        const slack = budget - sum - GAP_BASE * gaps;
-        // 段间最多拉到 0.42in（富余多时），再多就留在页底，避免块与块之间散架
-        const gapCeil = slack / Math.max(1, gaps) > 0.5 ? 0.42 : GAP_MAX;
-        const gap = gaps > 0 ? GAP_BASE + Math.max(0, Math.min(gapCeil - GAP_BASE, slack / gaps)) : 0;
+        const sizeOf = (item: BookItem): number =>
+          Math.max(BODY_PT_MIN * 0.8, (item.isTitle ? titlePt : bodyPt) * columnScale);
+        const laidGap = room >= 0 ? gap : GAP_BASE;
 
         let cursor = first.y;
         for (const item of list) {
+          const size = sizeOf(item);
+          const lineMult = item.isTitle ? LINE_TITLE : LINE_BODY;
           const labelH = item.inline ? 0 : item.labelH;
-          const blockH = Math.max(0.12, item.fitted.height * PLACE_SLACK);
+          const bodyText = item.inline && item.label ? item.label + '　' + item.text : item.text;
+          const blockH = Math.max(0.12, textInches(bodyText, size, item.boxW, lineMult) * PLACE_SLACK);
           if (!item.inline && item.label) {
             slide.addText(item.label, {
               x: item.x,
               y: cursor,
               w: item.boxW,
               h: labelH,
-              fontSize: 7.4,
+              fontSize: LABEL_PT,
               color: ink.soft,
               fontFace: FACES.body,
               charSpacing: 0.6,
               valign: 'top',
-              // 0.9.0：内边距清零。默认文字框左右各留 0.1in，量宽度时却没扣掉，
-              // 于是纸面上比量出来多折一行 —— 正文最后一行会挤到下一个标签上。
+              // 内边距清零：默认左右各留 0.1in，量宽度时没扣掉，正文最后一行会挤到标签上
               margin: 0,
             });
           }
-          slide.addText(item.inline && item.label ? item.label + '　' + item.fitted.text : item.fitted.text, {
+          slide.addText(bodyText, {
             x: item.x,
             y: cursor + labelH,
             w: item.boxW,
             h: blockH,
-            fontSize: item.fitted.size,
+            fontSize: size,
             bold: item.isTitle,
             color: item.isTitle ? ink.strong : item.id === 'story' ? ink.body : ink.soft,
             fontFace: item.isTitle ? FACES.head : FACES.body,
             valign: 'top',
-            lineSpacingMultiple: item.isTitle ? LINE_TITLE : LINE_BODY,
+            lineSpacingMultiple: lineMult,
             margin: 0,
           });
-          // 标题下面留 0.12in，和下面各块 0.18in 的间距区分开，层级才立得住
-          cursor += labelH + blockH + (item.isTitle ? GAP_AFTER_TITLE : gap);
+          // 标题下面留 0.12in，和下面各块 0.18in 起的间距区分开，层级才立得住
+          cursor += labelH + blockH + (item.isTitle ? GAP_AFTER_TITLE : laidGap);
         }
       }
     } else if (layoutId === 'split') {

@@ -130,6 +130,9 @@ export async function runBatchAnalysis(options: BatchAnalyzeOptions): Promise<Ba
             batchHint: buildBatchContextHint(usedStories, {
               reserved: Math.max(0, total - succeeded - 1),
             }),
+            // 0.9.4（v18）：批量生成打开正文节奏规则 —— 一次二十张最容易写成同一个腔调，
+            // 单张重写（rebuildStory 之类）不走这里，那边仍是 v17 的提示词。
+            rhythmRules: true,
           });
         } finally {
           clearTimeout(timer);

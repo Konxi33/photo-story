@@ -160,12 +160,14 @@ function blockParagraph(options: {
   lead?: LeadFlags;
   /** 这一块里是不是最后一个段落；不是的话保持粘合 */
   tailOfPage?: boolean;
+  /** 无视整页粘合开关，强制与下一段同页（标题必须跟着图片走） */
+  alwaysKeepNext?: boolean;
 }): Paragraph {
   const { ctx } = options;
   return new Paragraph({
     alignment: options.alignment,
     indent: options.indent,
-    keepNext: ctx.sticky && !options.tailOfPage,
+    keepNext: options.alwaysKeepNext || (ctx.sticky && !options.tailOfPage),
     spacing: options.spacing,
     children: options.children,
     pageBreakBefore: options.lead?.pageBreakBefore || undefined,
@@ -328,13 +330,17 @@ export function renderBlock(
             }),
           ],
           lead,
+          // 标题永远是这一页的「第一句话」，它后面紧跟图片；Word 若在两者之间翻页，
+          // 上一页页底就只剩一行字 —— 所以这里无视 sticky 开关，也无视「是不是列表尾」：
+          // 单块渲染时列表只有一个元素，isTail 恒真，靠它判断反而永远粘不上。
+          alwaysKeepNext: true,
         }),
         // 标题下面那条细线（0.5.6 及以前是独立步骤，现在跟着标题走）
         dividerParagraph(Math.min(WORD_BODY.dividerWidthCm, ctx.contentCm), {
           color: WORD_COLORS.lineBeige,
           sizeEighths: WORD_BODY.dividerSizeEighths,
           contentWidthCm: ctx.contentCm,
-          keepNext: ctx.sticky && !isTail,
+          keepNext: true,
         }),
       ];
     }

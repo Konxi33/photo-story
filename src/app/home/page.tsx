@@ -245,7 +245,7 @@ export default function HomePage() {
               </div>
               <Link
                 href={ROUTES.projects}
-                className="group inline-flex items-center gap-1 text-[11px] text-ink-faint transition-colors hover:text-ink"
+                className="group inline-flex min-h-8 items-center gap-1 text-[11px] text-ink-faint transition-colors hover:text-ink"
               >
                 全部
                 <ArrowUpRight className="ps-arrow h-3 w-3" />

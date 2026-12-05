@@ -10,7 +10,6 @@ import {
   ChevronRight,
   Images,
   Layers,
-  Loader2,
   Maximize2,
   Minimize2,
 } from 'lucide-react';
@@ -399,17 +398,38 @@ export default function FlipPage(): React.JSX.Element {
         </header>
 
         {loading ? (
-          <div className="flex items-center justify-center gap-2 py-20 text-[12.5px] text-ink-faint">
-            <Loader2 className="size-4 animate-spin" />
-            正在排版…
+          <div className="grid grid-cols-2 gap-3" aria-busy="true" aria-label="正在排版">
+            <span className="ps-skeleton col-span-2 h-[220px] rounded-[10px]" />
+            <span className="ps-skeleton h-[220px] rounded-[10px]" />
+            <span className="ps-skeleton h-[220px] rounded-[10px]" />
+            <span className="sr-only">正在排版…</span>
           </div>
         ) : pages.length === 0 ? (
-          <div className="grid justify-items-center gap-3 rounded-2xl border border-line/60 bg-surface/40 px-6 py-16 text-center">
-            <Images className="size-7 text-ink-faint" />
-            <p className="text-[13px] text-ink-soft">这个项目还没有照片可以成书。</p>
-            <Button asChild size="sm">
-              <Link href={ROUTES.projects}>去导入照片</Link>
-            </Button>
+          <div className="ps-empty ps-content-in">
+            <div className="ps-empty-inner">
+              <div className="flex min-w-0 gap-3">
+                <span className="ps-empty-mark">
+                  <Images className="h-4 w-4" strokeWidth={1.6} />
+                </span>
+                <div className="min-w-0">
+                  <p className="ps-empty-title">还没有可以翻的页</p>
+                  <p className="ps-empty-desc mt-1">
+                    这本书的每一页都来自项目里的照片：先在项目中导入照片并生成，
+                    再回到这里翻一遍，就知道图够不够大、章分得对不对。
+                  </p>
+                  <Link href={ROUTES.projects} className="mt-3 inline-flex">
+                    <span className="ps-chip gap-1.5 border-transparent bg-ink px-3.5 text-[11.5px] text-paper transition-opacity hover:opacity-90">
+                      去项目里导入照片
+                    </span>
+                  </Link>
+                </div>
+              </div>
+              <div aria-hidden className="hidden w-[236px] shrink-0 grid-cols-2 gap-2 sm:grid">
+                <span className="ps-skeleton col-span-2 h-[104px] rounded-[6px]" />
+                <span className="ps-skeleton h-[76px] rounded-[6px]" />
+                <span className="ps-skeleton h-[76px] rounded-[6px]" />
+              </div>
+            </div>
           </div>
         ) : (
           <>

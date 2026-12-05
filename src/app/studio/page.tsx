@@ -901,21 +901,37 @@ export default function StudioPage() {
               onClick={() => switchSample(-1)}
               disabled={renderable.length < 2}
               aria-label="上一张样片"
-              className="grid size-5 shrink-0 place-items-center rounded-full text-ink-faint transition hover:bg-surface-2 hover:text-ink disabled:opacity-40"
+              className="relative grid size-5 shrink-0 place-items-center rounded-full text-ink-faint transition before:absolute before:-inset-1.5 before:content-[''] hover:bg-surface-2 hover:text-ink disabled:opacity-40"
             >
               <ChevronLeft className="size-3.5" aria-hidden />
             </button>
-            <span className="min-w-0 flex-1 truncate text-[11.5px] text-ink-soft">
-              {sample
-                ? `${sampleAnalysis?.title || sample.fileName}${sampleIndex >= 0 ? ` · 第 ${sampleIndex + 1}/${renderable.length} 张` : ''}`
-                : '这个项目还没有可显示的照片'}
-            </span>
+            {sample ? (
+              <span className="min-w-0 flex-1 truncate text-[11.5px] text-ink-soft">
+                {`${sampleAnalysis?.title || sample.fileName}${sampleIndex >= 0 ? ` · 第 ${sampleIndex + 1}/${renderable.length} 张` : ''}`}
+              </span>
+            ) : (
+              <span className="flex min-w-0 flex-1 items-center gap-2">
+                <span className="truncate text-[11.5px] text-ink-soft">
+                  {photos.length === 0
+                    ? '这个项目还没有照片，画布上先摆好版式也行'
+                    : '照片还在生成中，稍等片刻'}
+                </span>
+                {photos.length === 0 ? (
+                  <Link
+                    href={projectId ? ROUTES.project(projectId) : ROUTES.projects}
+                    className="shrink-0 rounded-full border border-line/70 px-2 py-0.5 text-[10.5px] text-ink-mid transition-colors hover:border-ink/20 hover:text-ink"
+                  >
+                    去导入照片
+                  </Link>
+                ) : null}
+              </span>
+            )}
             <button
               type="button"
               onClick={() => switchSample(1)}
               disabled={renderable.length < 2}
               aria-label="下一张样片"
-              className="grid size-5 shrink-0 place-items-center rounded-full text-ink-faint transition hover:bg-surface-2 hover:text-ink disabled:opacity-40"
+              className="relative grid size-5 shrink-0 place-items-center rounded-full text-ink-faint transition before:absolute before:-inset-1.5 before:content-[''] hover:bg-surface-2 hover:text-ink disabled:opacity-40"
             >
               <ChevronRight className="size-3.5" aria-hidden />
             </button>

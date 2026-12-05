@@ -1,12 +1,9 @@
 // src/app/layout.tsx
 import type { Metadata } from 'next';
-import type { CSSProperties } from 'react';
-import { cookies } from 'next/headers';
 import { Toaster } from '@/components/ui/sonner';
 import { APP_DESCRIPTION, APP_NAME, APP_NAME_EN } from '@/config/app';
-import { UI_COOKIE, SIDEBAR_COOKIE } from '@/lib/appearance';
-import { MOTION_COOKIE, MOTION_REGIONS, readMotionCookie, resolveMotion } from '@/lib/motion-prefs';
-import { UI_PREFS_COOKIE, readUiPrefsCookie } from '@/lib/ui-prefs';
+import { DEFAULT_MOTION } from '@/lib/motion-prefs';
+import { DEFAULT_UI_PREFS } from '@/lib/ui-prefs';
 import './globals.css';
 
 export const metadata: Metadata = {
@@ -21,16 +18,28 @@ export const metadata: Metadata = {
 };
 
 /**
- * 首帧脚本：只在「本地值和服务器渲染出来的值确实不一样」时才动手。
+ * 首帧脚本：把用户存过的外观 / 侧栏 / 动效 / 界面偏好画到 <html> 上。
  *
- * 0.7.3 之前它无条件写 <html> 的 data-* ，React 19 会在根元素上比对属性，
- * 于是一次打开就抛一次水合失败（React #418，args=HTML）、整棵树重画。
- * 现在服务端会按 cookie（`ps_ui` / `ps_side`）把同样一份值渲染进 HTML，
- * 正常情况下脚本一个属性都不碰；只有 cookie 过期、或用户刚好在别处改过设置时才补一次。
+ * 0.9.4：软件改成了静态导出（真本地程序），服务端不再有 cookies() 可以读 ——
+ * 所以这段脚本从「兜底」变成了**唯一**的首帧来源，必须自己把 4 组偏好全读出来：
+ *   ps:appearance      主题、深浅、玻璃、字体  → data-theme / data-theme-mode / data-glass / data-font
+ *   ps:sidebar-collapsed                       → data-sidebar
+ *   ps:motion          动效档位 + 7 个区域     → data-motion / data-motion-* / --motion-scale
+ *   ps:ui-prefs        密度、圆角、侧栏宽等    → data-density / data-corner / …（0.9.4 新补）
+ *
+ * 全部遵循同一条规矩：**只有本地值和 HTML 上已有的值确实不一样才写**。
+ * 0.7.3 之前无条件写属性，React 19 会在根元素上比对属性，一次打开抛一次 React #418、
+ * 整棵树重画；0.8.0 又踩了一次 setProperty 重新序列化 style 导致 15 条路由全红。
+ * 静态导出的首帧 HTML 里画的是默认值，所以这段脚本会真的动手 —— 但路径不变，
+ * 写法的约束也就没变。
+ *
+ * 写 CSS 变量的顺序也重要：--glass-blur / --motion-scale 用 getPropertyValue 先读，
+ * 相同就不写，避免 CSSOM 把 style 重新序列化成不同字符串。
  */
 const APPEARANCE_SCRIPT = `(function(){try{
 var d=document.documentElement;
 function set(k,v){if(d.dataset[k]!==v){d.dataset[k]=v;}}
+function num(v){var n=parseFloat(v);return isFinite(n)?n:null;}
 var raw=localStorage.getItem('ps:appearance');
 if(raw){
   var s=JSON.parse(raw)||{};
@@ -43,26 +52,38 @@ if(raw){
   set('themeMode',s.themeMode||'system');
   set('glass',s.glass?'on':'off');
   set('font',s.fontFamily||'round');
+  if(num(s.glassBlur)>0){var gb=String(num(s.glassBlur))+'px';if(d.style.getPropertyValue('--glass-blur')!==gb){d.style.setProperty('--glass-blur',gb);}}
 }
 try{var c=localStorage.getItem('ps:sidebar-collapsed');if(c!==null){set('sidebar',c==='1'?'compact':'expanded');}}catch(e){}
 try{
   var m=localStorage.getItem('ps:motion');
   if(m){
     var mo=JSON.parse(m)||{};var lv=mo.level||'full';var rg=mo.regions||{};
-    if(lv==='off'){lv='off';}
     set('motion',lv);
     var names=['page','cards','wall','sidebar','dialogs','numbers','background'];
     for(var i=0;i<names.length;i++){
       var n=names[i];var on=rg[n]!==false&&lv!=='off';
       set('motion'+n.charAt(0).toUpperCase()+n.slice(1),on?'on':'off');
     }
-    // 0.8.0：JS 动效（数字滚动、侧栏指示条）按这个倍数算时长。
-    // 不写的话首帧读到的 --motion-scale 是空串，Number('') 是 0，动画会直接跳到终点。
-    // 注意：setProperty 会走 CSSOM 重新序列化整个 style 属性（"a:1" 会变成 "a: 1;"），
-    // 哪怕写进去的值一模一样，<html> 的 style 字符串也变了 —— 根元素上就是一次水合失败。
-    // 所以先读、真的不同才写。（0.8.0 实测：这一行让 15 条路由全部抛 #418。）
     var sc = lv==='off'?0:(lv==='minimal'?0.45:(lv==='normal'?0.8:1));
     if(d.style.getPropertyValue('--motion-scale')!==String(sc)){d.style.setProperty('--motion-scale',String(sc));}
+  }
+}catch(e){}
+// 0.9.4：界面偏好（0.9.2 加的 8 项）。以前靠服务端读 cookie 直出，现在只能在这里读。
+try{
+  var uraw=localStorage.getItem('ps:ui-prefs');
+  if(uraw){
+    var u=JSON.parse(uraw)||{};
+    var DEN=['relaxed','normal','compact'],COR=['soft','normal','sharp'],RW=['narrow','normal','wide'],RS=['auto','always'],PC=['edit','select'];
+    function pick(a,v,f){return a.indexOf(v)>=0?v:f;}
+    set('density',pick(DEN,u.uiDensity,'normal'));
+    set('corner',pick(COR,u.cornerStyle,'normal'));
+    set('railWidth',pick(RW,u.railWidth,'normal'));
+    set('railScrollbar',pick(RS,u.railScrollbar,'auto'));
+    set('hoverLift',u.hoverLift===false?'off':'on');
+    set('autoHideHeader',u.autoHideHeader===true?'on':'off');
+    set('wallHoverZoom',u.wallHoverZoom===false?'off':'on');
+    set('photoClick',pick(PC,u.photoClickAction,'edit'));
   }
 }catch(e){}
 // 0.8.8：启动页（设置里的「打开就进项目列表」/「回到上次的位置」）。
@@ -109,71 +130,43 @@ if(p0==='/'||p0==='/index.html'||p0==='/home'||p0==='/home/'){
 }
 }catch(e){}})();`;
 
-type UiState = {
-  theme: 'dark' | 'light';
-  themeMode: string;
-  glass: 'on' | 'off';
-  font: string;
-  blur: number;
+// 0.9.4：静态导出后没有服务端 cookie 可读，HTML 里画的是**默认偏好**，
+// 再由上面那段首帧脚本按 localStorage 覆盖成用户真正的设置。
+// 这里直接取默认常量，而不是各写一遍字面量 —— 默认值改了只有一处要动。
+const DEFAULT_THEME = 'light';
+const DEFAULT_MOTION_ATTRS: Record<string, string> = {
+  'data-motion-page': 'on',
+  'data-motion-cards': 'on',
+  'data-motion-wall': 'on',
+  'data-motion-sidebar': 'on',
+  'data-motion-dialogs': 'on',
+  'data-motion-numbers': 'on',
+  'data-motion-background': 'on',
 };
 
-function readUi(cookieValue: string | undefined): UiState {
-  const [theme, themeMode, glass, font, blur] = (cookieValue ?? '').split('|');
-  return {
-    theme: theme === 'dark' ? 'dark' : 'light',
-    themeMode: themeMode || 'system',
-    glass: glass === 'on' ? 'on' : 'off',
-    font: font || 'round',
-    blur: Number(blur) > 0 ? Number(blur) : 24,
-  };
-}
-
-export default async function RootLayout({
+export default function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
-  const jar = await cookies();
-  const ui = readUi(jar.get(UI_COOKIE)?.value);
-  const sidebar = jar.get(SIDEBAR_COOKIE)?.value === 'compact' ? 'compact' : 'expanded';
-  // 0.8.0：动效偏好也走 cookie，服务端直接画成 data-motion-* —— 首帧就不会「先动一下再停」
-  const motion = resolveMotion(readMotionCookie(jar.get(MOTION_COOKIE)?.value), false);
-  const motionAttrs = MOTION_REGIONS.reduce<Record<string, string>>((acc, region) => {
-    const key = `data-motion-${region}`;
-    acc[key] = motion.regions[region] && motion.level !== 'off' ? 'on' : 'off';
-    return acc;
-  }, {});
-
-  // 0.9.2：界面偏好（密度/圆角/侧栏宽度/滚动条/悬停抬升）同样走 cookie 服务端直出，
-  // 否则用户改了「紧凑」之后每次冷启动都会先按标准密度画一帧再跳——那一下就是半成品味的来源。
-  const prefs = readUiPrefsCookie(jar.get(UI_PREFS_COOKIE)?.value);
-
-  // 首帧就把主题、玻璃、字体、侧栏密度画进 HTML，React 水合时两边一致。
-  const htmlStyle = {
-    '--glass-blur': `${ui.blur}px`,
-    '--motion-scale': String(motion.scale),
-    colorScheme: ui.theme,
-  } as CSSProperties;
-
   return (
     <html
       lang="zh-CN"
-      data-theme={ui.theme}
-      data-theme-mode={ui.themeMode}
-      data-glass={ui.glass}
-      data-font={ui.font}
-      data-sidebar={sidebar}
-      data-motion={motion.level}
-      {...motionAttrs}
-      data-density={prefs.uiDensity}
-      data-corner={prefs.cornerStyle}
-      data-rail-width={prefs.railWidth}
-      data-rail-scrollbar={prefs.railScrollbar}
-      data-hover-lift={prefs.hoverLift ? 'on' : 'off'}
-      data-auto-hide-header={prefs.autoHideHeader ? 'on' : 'off'}
-      data-wall-hover-zoom={prefs.wallHoverZoom ? 'on' : 'off'}
-      data-photo-click={prefs.photoClickAction}
-      style={htmlStyle}
+      data-theme={DEFAULT_THEME}
+      data-theme-mode="system"
+      data-glass="off"
+      data-font="round"
+      data-sidebar="expanded"
+      data-motion={DEFAULT_MOTION.level}
+      {...DEFAULT_MOTION_ATTRS}
+      data-density={DEFAULT_UI_PREFS.uiDensity}
+      data-corner={DEFAULT_UI_PREFS.cornerStyle}
+      data-rail-width={DEFAULT_UI_PREFS.railWidth}
+      data-rail-scrollbar={DEFAULT_UI_PREFS.railScrollbar}
+      data-hover-lift={DEFAULT_UI_PREFS.hoverLift ? 'on' : 'off'}
+      data-auto-hide-header={DEFAULT_UI_PREFS.autoHideHeader ? 'on' : 'off'}
+      data-wall-hover-zoom={DEFAULT_UI_PREFS.wallHoverZoom ? 'on' : 'off'}
+      data-photo-click={DEFAULT_UI_PREFS.photoClickAction}
       suppressHydrationWarning
     >
       <body className="min-h-dvh bg-paper text-ink antialiased">
@@ -184,3 +177,4 @@ export default async function RootLayout({
     </html>
   );
 }
+

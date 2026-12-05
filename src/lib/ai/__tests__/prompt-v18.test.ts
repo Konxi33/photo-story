@@ -8,6 +8,7 @@ import {
 } from '@/config/prompts';
 import { SITUATION_GUIDE, SITUATION_CODES, formatSituationGuide } from '@/lib/ai/situation';
 import { buildBatchContextHint } from '@/lib/ai/batch-context';
+import { NARRATIVE_ACTIONS } from '@/config/styles';
 
 const prompt = buildAnalyzePrompt({
   hasImage: true,
@@ -15,8 +16,8 @@ const prompt = buildAnalyzePrompt({
 });
 
 describe('PROMPT_VERSION', () => {
-  it('是 v17', () => {
-    expect(PROMPT_VERSION).toBe('v17');
+  it('是 v18', () => {
+    expect(PROMPT_VERSION).toBe('v18');
   });
 });
 
@@ -158,7 +159,7 @@ describe('既有约束不被 v16 推翻', () => {
   });
 });
 
-describe('v17：落笔前先判局面', () => {
+describe('v18：落笔前先判局面', () => {
   it('判局面整段进了 SYSTEM_PROMPT（不是只定义在 situation.ts 里）', () => {
     expect(SYSTEM_PROMPT).toContain('落笔前先判局面');
     expect(SYSTEM_PROMPT).toContain(formatSituationGuide());
@@ -230,7 +231,7 @@ describe('v17：落笔前先判局面', () => {
   });
 });
 
-describe('v17：新范例是原创且干净', () => {
+describe('v18：新范例是原创且干净', () => {
   it('七条正例与七条失败例都不与既有三组范例重复', () => {
     const sampleIndex = prompt.indexOf('合格线样本');
     const section = prompt.slice(sampleIndex, prompt.indexOf('同一批之间不许重复', sampleIndex));
@@ -262,7 +263,7 @@ describe('v17：新范例是原创且干净', () => {
   });
 });
 
-describe('v17：批次约束注入是可选的，不传就与 v16 逐字相同', () => {
+describe('v18：批次约束注入是可选的，不传就与 v16 逐字相同', () => {
   it('不传 batchHint 时 prompt 里没有批次约束段', () => {
     expect(prompt).not.toContain('【这一批已经写过的');
   });
@@ -292,5 +293,82 @@ describe('v17：批次约束注入是可选的，不传就与 v16 逐字相同',
     });
     expect(withHint).toContain(hint);
     expect(withHint).toContain('街角有一辆旧自行车');
+  });
+});
+
+describe('v18：节奏块是可选的，不传时 prompt 与 v17 逐字节相同', () => {
+  it('不传 rhythmRules 时没有节奏块', () => {
+    expect(prompt).not.toContain('【节奏硬规则');
+    expect(prompt).not.toContain('这一批（v18 追加');
+  });
+
+  it('传 false 与不传完全等价（逐字节比较，防止以后偷偷改成默认开启）', () => {
+    const without = buildAnalyzePrompt({ hasImage: true });
+    expect(buildAnalyzePrompt({ hasImage: true, rhythmRules: false })).toBe(without);
+  });
+
+  it('传 true 时七条规则才出现，且排在交付前自检之后、批次注入之前', () => {
+    const withRules = buildAnalyzePrompt({ hasImage: true, rhythmRules: true });
+    const section = withRules.slice(withRules.indexOf('【节奏硬规则'));
+    expect(section).toContain('连着三张，就是不合格');
+    expect(section).toContain('连续两句不许用同一种方式起头');
+    expect(section).toContain('必须有一句写出看不见的时间');
+    expect(section).toContain('三句的、四句的、五句的都要有');
+    expect(section).toContain('同一种最多出现两次');
+    expect(withRules.indexOf('【节奏硬规则')).toBeGreaterThan(withRules.indexOf('交付前自检'));
+
+    const hint = buildBatchContextHint(['五点四十，雾还没散。船横在浅水里。']);
+    const both = buildAnalyzePrompt({ hasImage: true, rhythmRules: true, batchHint: hint });
+    // 通用节奏在前、这一张的具体约束在后：越靠后越能推翻上面
+    expect(both.indexOf(hint)).toBeGreaterThan(both.indexOf('【节奏硬规则'));
+  });
+
+  it('节奏块本身不自我矛盾：与九条范例「都是三句」说清关系，不留下两个指令打架', () => {
+    const withRules = buildAnalyzePrompt({ hasImage: true, rhythmRules: true });
+    expect(withRules).toContain('那是**单条**的合格线，不是整批的节奏模板');
+  });
+
+  it('无图（只有文字描述）时节奏块同样生效', () => {
+    const withRules = buildAnalyzePrompt({
+      hasImage: false,
+      userDescription: '街角的椅子上放着一只铝饭盒，盖子没扣严。',
+      rhythmRules: true,
+    });
+    expect(withRules).toContain('【节奏硬规则');
+    expect(withRules).toContain('街角的椅子上放着一只铝饭盒');
+  });
+});
+
+describe('v18：叙事风格从「气质」变成可数动作', () => {
+  it('每种叙事风格都有一条数得出来的动作（句数 / 禁词 / 必须出现的成分）', () => {
+    for (const action of Object.values(NARRATIVE_ACTIONS)) {
+      expect(action.length).toBeGreaterThan(20);
+      expect(action).toMatch(/句数|不许|必须/);
+    }
+    expect(Object.keys(NARRATIVE_ACTIONS).sort()).toEqual(
+      ['diary', 'documentary', 'essay', 'prose-poem', 'terse'].sort(),
+    );
+  });
+
+  it('显式选了叙事风格，动作才进 prompt；不选时不加一个字', () => {
+    const without = buildAnalyzePrompt({ hasImage: true });
+    expect(without).not.toContain('叙事风格要落到动作上');
+
+    const withDiary = buildAnalyzePrompt({
+      hasImage: true,
+      style: { narrativeStyle: 'diary' },
+    });
+    expect(withDiary).toContain('叙事风格要落到动作上');
+    expect(withDiary).toContain(NARRATIVE_ACTIONS.diary);
+    // 动作紧跟在「叙事风格：…」那一行之后，模型才不会把它当成又一条并列建议
+    expect(withDiary.indexOf('叙事风格要落到动作上')).toBeGreaterThan(
+      withDiary.indexOf('叙事风格：日记体'),
+    );
+    expect(withDiary.indexOf('叙事风格要落到动作上')).toBeLessThan(withDiary.indexOf('故事长度：'));
+  });
+
+  it('五种叙事风格各自的动作互不复用（不是同一句话套五个标签）', () => {
+    const actions = Object.values(NARRATIVE_ACTIONS);
+    expect(new Set(actions).size).toBe(actions.length);
   });
 });

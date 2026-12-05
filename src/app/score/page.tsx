@@ -16,6 +16,7 @@ import { PhotoStoryPreview } from '@/components/workbench/PhotoStoryPreview';
 import { Button } from '@/components/ui/button';
 import { FadeImg } from '@/components/ui/fade-img';
 import { Input } from '@/components/ui/input';
+import { useListKeys } from '@/components/ui/use-list-keys';
 import { Segmented } from '@/components/ui/segmented';
 import {
   Select,
@@ -260,6 +261,19 @@ export default function ScorePage() {
 
   const photos = visible.map((item) => item.photo);
 
+  // 0.9.4：评分这件事是一张接一张往下过，手不该在键盘和鼠标之间来回搬。
+  // j / k 换一张、Enter 看大图；预览层自己还接管 ← → 与 j / k 翻页。
+  const listKeys = useListKeys({
+    count: visible.length,
+    onOpen: useCallback(
+      (index: number) => {
+        if (!photos[index]) return;
+        setPreviewIndex(index);
+      },
+      [photos],
+    ),
+  });
+
   const applyScore = useCallback(async (id: string): Promise<boolean> => {
     const target = photos.find((p) => p.id === id) ?? items?.find((i) => i.photo.id === id)?.photo;
     if (!target) return false;
@@ -413,6 +427,7 @@ export default function ScorePage() {
                   value={keyword}
                   onChange={(e) => setKeyword(e.target.value)}
                   placeholder="搜索标题 / 文件名 / 项目"
+                  data-ps-search
                   className="h-8 w-56 rounded-full pr-8 pl-8 text-[12.5px]"
                 />
                 {keyword && (
@@ -633,8 +648,12 @@ export default function ScorePage() {
               return (
                 <article
                   key={item.photo.id}
-                  className="ps-enter group overflow-hidden rounded-[14px] border border-line/60 bg-surface transition-[transform,box-shadow,border-color] duration-[380ms] ease-[var(--ease-out)] hover:-translate-y-1 hover:border-ink/15 hover:shadow-[var(--elev-hover)]"
-                  style={{ ['--ps-delay' as string]: `${Math.min(index, 18) * 40}ms` }}
+                  data-list-active={listKeys.activeIndex === index ? 'true' : 'false'}
+                  className={cn(
+                    'ps-enter group overflow-hidden rounded-[14px] border border-line/60 bg-surface transition-[transform,box-shadow,border-color] duration-[380ms] ease-[var(--ease-out)] hover:-translate-y-1 hover:border-ink/15 hover:shadow-[var(--elev-hover)]',
+                    listKeys.activeIndex === index && 'ps-list-active',
+                  )}
+                  style={{ ['--ps-delay' as string]: `${Math.min(index, 8) * 30}ms` }}
                 >
                   <div className="flex gap-3 p-3">
                     <button
@@ -763,7 +782,7 @@ export default function ScorePage() {
                       <button
                         type="button"
                         onClick={() => setPreviewIndex(index)}
-                        className="-my-1 rounded-md px-1.5 py-1.5 text-[11px] text-ink-faint transition-colors duration-200 hover:bg-surface-2 hover:text-ink"
+                        className="-my-1 min-h-8 rounded-md px-1.5 py-1.5 text-[11px] text-ink-faint transition-colors duration-200 hover:bg-surface-2 hover:text-ink"
                       >
                         查看详情
                       </button>
@@ -771,7 +790,7 @@ export default function ScorePage() {
                         type="button"
                         onClick={() => void applyScore(item.photo.id)}
                         disabled={busy}
-                        className="-my-1 rounded-md px-1.5 py-1.5 text-[11px] text-ink-faint transition-colors duration-200 hover:bg-surface-2 hover:text-ink disabled:opacity-50"
+                        className="-my-1 min-h-8 rounded-md px-1.5 py-1.5 text-[11px] text-ink-faint transition-colors duration-200 hover:bg-surface-2 hover:text-ink disabled:opacity-50"
                       >
                         {busy ? '评分中…' : '重新评分'}
                       </button>
