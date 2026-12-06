@@ -8,8 +8,8 @@
 
 ## 下载
 
-- **国内下载（Gitee，推荐）**：[Releases → latest](https://gitee.com/konxi33/photo-story/releases/latest)，文件名形如 `照片故事-0.9.4.1-安装版.exe`
-- **GitHub 下载（备用）**：[Releases → latest](https://github.com/Konxi33/photo-story/releases/latest)，文件名形如 `PhotoStory-0.9.4.1-setup.exe`
+- **国内下载（Gitee，推荐）**：[Releases → latest](https://gitee.com/konxi33/photo-story/releases/latest)，文件名形如 `照片故事-1.0.0-安装版.exe`
+- **GitHub 下载（备用）**：[Releases → latest](https://github.com/Konxi33/photo-story/releases/latest)，文件名形如 `PhotoStory-1.0.0-setup.exe`
 - 每个版本都有独立的中文更新日志（Release 说明里就是全文，仓库里也有 `docs/更新日志_<版本>.md`）
 - 只提供 0.5.6 及之后的安装包：更早的构建里编译进了旧的 API Key，不再分发
 
@@ -89,7 +89,7 @@ Next.js 15（App Router，`output: 'standalone'`）· React 19 · TypeScript str
 
 ## 版本与更新日志
 
-当前版本 **0.9.4.1**。每个版本都有一份中文更新日志，见 `docs/更新日志_<版本>.md`；应用内「更新日志」页也能看。
+当前版本 **1.0.0**。每个版本都有一份中文更新日志，见 `docs/更新日志_<版本>.md`；应用内「更新日志」页也能看。
 
 ## 贡献者
 
