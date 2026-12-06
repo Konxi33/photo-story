@@ -218,7 +218,7 @@ function createWindow() {
       /* 日志失败不影响主流程 */
     }
   };
-  writeRuntimeLog('boot', { version: app.getVersion().replace(/^(\d+\.\d+\.\d+)-(\d+)$/, '$1.$2') });
+  writeRuntimeLog('boot', { version: APP_DISPLAY_VERSION });
   mainWindow.on('unresponsive', () => writeRuntimeLog('unresponsive'));
   mainWindow.on('responsive', () => writeRuntimeLog('responsive'));
   mainWindow.webContents.on('render-process-gone', (_e, d) =>
@@ -409,7 +409,23 @@ const {
   decideUpdate,
   normalizeRelease,
   pickLatestRelease,
+  normalizeDisplayVersion,
 } = require('./update-core.cjs');
+
+/**
+ * 本机版本号（用户看到的四段号）。
+ * app.getVersion() 在开发态（未打包）返回的是 Electron 自己的版本 33.4.11，
+ * 直接拿去跟 Release 比会把每个版本都判成「很旧」。所以以 package.json 为准。
+ */
+function readOwnVersion() {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
+    return normalizeDisplayVersion(pkg.displayVersion || pkg.version);
+  } catch {
+    return normalizeDisplayVersion(app.getVersion());
+  }
+}
+const APP_DISPLAY_VERSION = readOwnVersion();
 
 /** 只允许从官方 Release 下载，防止渲染进程被注入任意 URL 后被当成下载器 */
 const UPDATE_DOWNLOAD_ALLOWLIST = [
@@ -731,7 +747,7 @@ function registerIpc() {
       // 0.8.2：判定交给 update-core（版本号优先；同版本但 Release 正文里的
       // <!-- build:… --> 比本机新，也提示更新，用来发同版本修复包）
       const payload = decideUpdate({
-        current: app.getVersion().replace(/^(\d+\.\d+\.\d+)-(\d+)$/, '$1.$2'),
+        current: APP_DISPLAY_VERSION,
         currentBuild: BUILD_STAMP,
         release,
       });

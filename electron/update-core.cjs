@@ -112,6 +112,18 @@ function pickLatestRelease(releases) {
 }
 
 /**
+ * 用户面前的版本号。
+ * package.json 里写 0.9.4-1（semver 不接受四段），这里还原成 0.9.4.1。
+ * 开发态下 app.getVersion() 返回的是 Electron 自身版本，不能用那个。
+ */
+function normalizeDisplayVersion(input) {
+  return String(input || '')
+    .trim()
+    .replace(/^v/i, '')
+    .replace(/^(\d+\.\d+\.\d+)-(\d+)$/, '$1.$2');
+}
+
+/**
  * 决定这次检查的结果。
  * @param {{ current: string, currentBuild?: string|null, release: object }} input
  * release 是 GitHub Release 对象（tag_name / body / assets / published_at）。
@@ -123,7 +135,7 @@ function decideUpdate(input) {
     .trim();
   if (!latest) return { ok: false, error: 'Release 里没有读到版本号（tag_name 为空）' };
 
-  const current = String(input.current || '');
+  const current = normalizeDisplayVersion(input.current);
   const latestBuild = readBuildStamp(release.body);
   const currentBuild = input.currentBuild ? String(input.currentBuild).toLowerCase() : null;
 
@@ -158,5 +170,6 @@ module.exports = {
   pickSetupAsset,
   normalizeRelease,
   pickLatestRelease,
+  normalizeDisplayVersion,
   decideUpdate,
 };

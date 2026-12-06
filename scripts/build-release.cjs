@@ -9,6 +9,7 @@ const path = require('node:path');
 const ROOT = process.cwd();
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 const version = pkg.version;
+const displayVersion = pkg.displayVersion || pkg.version;
 
 function run(command, args, label) {
   console.log(`\n[release] ${label}`);
@@ -51,4 +52,4 @@ if (!run('node', ['scripts/collect-release.cjs', source], '归档到 安装包/'
   process.exit(1);
 }
 
-console.log(`\n[release] 完成：安装包/${version}/`);
+console.log(`\n[release] 完成：安装包/${displayVersion}/`);
