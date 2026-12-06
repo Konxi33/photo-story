@@ -16,8 +16,11 @@ function SelectGroup(props: React.ComponentProps<typeof SelectPrimitive.Group>) 
   return <SelectPrimitive.Group data-slot="select-group" {...props} />
 }
 
-function SelectValue(props: React.ComponentProps<typeof SelectPrimitive.Value>) {
-  return <SelectPrimitive.Value data-slot="select-value" {...props} />
+function SelectValue({ className, ...props }: React.ComponentProps<typeof SelectPrimitive.Value>) {
+  // 0.9.4.1：必须能截断。触发器的宽度是外部写死的（比如排序框 104px），
+  // 而选项文案可能长得多（「手动顺序（拖拽排列）」）—— 不截断就整段溢出，
+  // 压在右边相邻的控件上，看起来像两个控件叠在一起。
+  return <SelectPrimitive.Value data-slot="select-value" className={cn("min-w-0 truncate", className)} {...props} />
 }
 
 function SelectTrigger({

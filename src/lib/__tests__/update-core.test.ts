@@ -39,6 +39,12 @@ const release = (tag: string, body = '', assets: unknown[] = []) => ({
 const setupAsset = { name: 'PhotoStory-0.8.2-setup.exe', browser_download_url: 'https://x/y.exe', size: 86 };
 
 describe('compareVersion', () => {
+  it('识别四段热修版本以及打包用的数字后缀', () => {
+    expect(core.compareVersion('0.9.4.1', '0.9.4')).toBe(1);
+    expect(core.compareVersion('0.9.4-1', '0.9.4.1')).toBe(0);
+    expect(core.compareVersion('0.9.4.2', '0.9.4.1')).toBe(1);
+    expect(core.compareVersion('0.9.5', '0.9.4.1')).toBe(1);
+  });
   it('比主次修订号', () => {
     expect(core.compareVersion('0.8.2', '0.8.1')).toBe(1);
     expect(core.compareVersion('v0.8.1', '0.8.1')).toBe(0);

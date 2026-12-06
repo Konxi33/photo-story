@@ -1180,7 +1180,7 @@ export function ExportDialog({
 
         {/* 0.8.8：一列改两列 —— 左边是「印什么、怎么排」，右边是「存哪、怎么装、印前提醒」 */}
         <div className="grid min-h-0 flex-1 content-start gap-x-6 gap-y-3 overflow-y-auto overscroll-contain pr-1 lg:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]">
-          <div className="grid content-start gap-2.5">
+          <div className="grid min-w-0 content-start gap-2.5 rounded-xl border border-line/60 bg-surface/40 p-3">
         {/* 二段「怎么排」：方案在最上面 —— 先决定这本册子照哪套规矩排，再逐项微调 */}
         <p className="ps-eyebrow -mb-0.5">怎么排</p>
         <ExportPresetBar
@@ -1725,7 +1725,7 @@ export function ExportDialog({
         )}
           </div>
 
-          <div className="grid content-start gap-2.5">
+          <div className="grid min-w-0 content-start gap-2.5 rounded-xl border border-line/60 bg-surface/40 p-3">
         {/* 三段「怎么导」：存哪、叫什么名字、导完怎么看结果 */}
         <p className="ps-eyebrow -mb-0.5">怎么导</p>
 

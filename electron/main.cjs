@@ -218,7 +218,7 @@ function createWindow() {
       /* 日志失败不影响主流程 */
     }
   };
-  writeRuntimeLog('boot', { version: app.getVersion() });
+  writeRuntimeLog('boot', { version: app.getVersion().replace(/^(\d+\.\d+\.\d+)-(\d+)$/, '$1.$2') });
   mainWindow.on('unresponsive', () => writeRuntimeLog('unresponsive'));
   mainWindow.on('responsive', () => writeRuntimeLog('responsive'));
   mainWindow.webContents.on('render-process-gone', (_e, d) =>
@@ -401,7 +401,7 @@ let updateCheckCache = null; // { at: number, payload: object }
  * 否则已经装了同版本旧包的人永远得到「已是最新」。
  * 每次重新打包都要改这里，并且 Release 正文里写同值的 <!-- build:20261128b -->。
  */
-const BUILD_STAMP = '20261205c';
+const BUILD_STAMP = '20261206a';
 
 const {
   parseVersionParts,
@@ -731,7 +731,7 @@ function registerIpc() {
       // 0.8.2：判定交给 update-core（版本号优先；同版本但 Release 正文里的
       // <!-- build:… --> 比本机新，也提示更新，用来发同版本修复包）
       const payload = decideUpdate({
-        current: app.getVersion(),
+        current: app.getVersion().replace(/^(\d+\.\d+\.\d+)-(\d+)$/, '$1.$2'),
         currentBuild: BUILD_STAMP,
         release,
       });

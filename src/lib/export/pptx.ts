@@ -975,6 +975,8 @@ export async function exportToPptx(
       const title = fitBlock(titleText, 26 * fontScale, textW, 1.3, 15, 1.1);
       if (title.text) {
         slide.addText(title.text, {
+          // 与 fitBlock 的有效宽高一致，避免 PowerPoint 默认内边距造成额外换行。
+          margin: 0,
           x: textX,
           y: cursor,
           w: textW,
@@ -992,6 +994,8 @@ export async function exportToPptx(
         const params = fitBlock(paramLine, 8.5 * fontScale, textW, 0.26, 7.5);
         if (params.text) {
           slide.addText(params.text, {
+          // 与 fitBlock 的有效宽高一致，避免 PowerPoint 默认内边距造成额外换行。
+          margin: 0,
             x: textX,
             y: cursor,
             w: textW,
@@ -1028,6 +1032,8 @@ export async function exportToPptx(
           const slack = Math.max(0, storyMaxH - story.height);
           const dy = slack > 1 ? Math.min(slack * 0.32, 1.5) : 0;
           slide.addText(story.text, {
+          // 与 fitBlock 的有效宽高一致，避免 PowerPoint 默认内边距造成额外换行。
+          margin: 0,
             x: textX,
             y: cursor + dy,
             w: textW,
@@ -1036,12 +1042,14 @@ export async function exportToPptx(
             color: ink.body,
             fontFace: FACES.body,
             valign: 'top',
-            lineSpacingMultiple: 1.35,
+            lineSpacingMultiple: 1.3,
           });
         }
       }
       if (techBlock?.text) {
         slide.addText(techBlock.text, {
+          // 与 fitBlock 的有效宽高一致，避免 PowerPoint 默认内边距造成额外换行。
+          margin: 0,
           x: textX,
           y: bottom - footerH - (footerH > 0 ? 0.24 : 0) - techBlock.height,
           w: textW,
@@ -1057,6 +1065,8 @@ export async function exportToPptx(
       footerFitted.forEach((f, i) => {
         if (!f.text) return;
         slide.addText(f.text, {
+          // 与 fitBlock 的有效宽高一致，避免 PowerPoint 默认内边距造成额外换行。
+          margin: 0,
           x: textX,
           y: footerY,
           w: textW,
@@ -1088,6 +1098,8 @@ export async function exportToPptx(
 
       if (title.text) {
         slide.addText(title.text, {
+          // 与 fitBlock 的有效宽高一致，避免 PowerPoint 默认内边距造成额外换行。
+          margin: 0,
           x: MARGIN,
           y: cursor,
           w: bandW,
@@ -1103,6 +1115,8 @@ export async function exportToPptx(
       }
       if (params?.text) {
         slide.addText(params.text, {
+          // 与 fitBlock 的有效宽高一致，避免 PowerPoint 默认内边距造成额外换行。
+          margin: 0,
           x: MARGIN,
           y: cursor,
           w: bandW,
@@ -1123,6 +1137,8 @@ export async function exportToPptx(
         const story = fitBlock(storyText, 11 * fontScale, storyW, availH, 9, 1.3);
         if (story.text) {
           slide.addText(story.text, {
+          // 与 fitBlock 的有效宽高一致，避免 PowerPoint 默认内边距造成额外换行。
+          margin: 0,
             x: MARGIN,
             y: cursor,
             w: storyW,
@@ -1140,6 +1156,8 @@ export async function exportToPptx(
         const side = fitBlock(sideText, 8.5 * fontScale, sideW, availH, 7.5, 1.2);
         if (side.text) {
           slide.addText(side.text, {
+          // 与 fitBlock 的有效宽高一致，避免 PowerPoint 默认内边距造成额外换行。
+          margin: 0,
             x: MARGIN + storyW + 0.45,
             y: cursor,
             w: sideW,
@@ -1178,6 +1196,8 @@ export async function exportToPptx(
       const title = band.titleFitted;
       if (title.text) {
         slide.addText(title.text, {
+          // 与 fitBlock 的有效宽高一致，避免 PowerPoint 默认内边距造成额外换行。
+          margin: 0,
           x: bandX,
           y: bandY + 0.14,
           w: titleW,
@@ -1195,6 +1215,8 @@ export async function exportToPptx(
         const metaBlock = fitBlock(meta, 8.5 * fontScale, metaW, 0.34, 7.5, 1.2);
         if (metaBlock.text) {
           slide.addText(metaBlock.text, {
+          // 与 fitBlock 的有效宽高一致，避免 PowerPoint 默认内边距造成额外换行。
+          margin: 0,
             x: bandX + titleW + 0.3,
             y: bandY + 0.18,
             w: metaW,
@@ -1215,6 +1237,8 @@ export async function exportToPptx(
         const sub = fitBlock(storyText || tagLine, 9 * fontScale, bandW, subRoom, 7.5, 1.25);
         if (sub.text) {
           slide.addText(sub.text, {
+          // 与 fitBlock 的有效宽高一致，避免 PowerPoint 默认内边距造成额外换行。
+          margin: 0,
             x: bandX,
             y: subY,
             w: bandW,

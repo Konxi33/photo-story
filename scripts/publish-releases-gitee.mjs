@@ -46,7 +46,7 @@ const compare = (a, b) => {
 
 const NOTES_DIR = 'docs';
 const notes = readdirSync(NOTES_DIR)
-  .map((name) => /^更新日志_(\d+\.\d+\.\d+)\.md$/.exec(name))
+  .map((name) => /^更新日志_(\d+\.\d+\.\d+(?:\.\d+)?)\.md$/.exec(name))
   .filter(Boolean)
   .map((m) => ({ version: m[1], file: `${NOTES_DIR}/${m[0]}` }))
   .sort((a, b) => compare(a.version, b.version))

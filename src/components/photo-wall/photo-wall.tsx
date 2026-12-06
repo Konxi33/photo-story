@@ -54,6 +54,8 @@ interface WallLayout {
 
 export interface PhotoWallProps {
   photos: Photo[];
+  /** 与照片库的单击偏好保持一致；选片模式仍可双击预览。 */
+  selectMode?: boolean;
   onOpen: (index: number, rect: DOMRect) => void;
   onAddSelected: (ids: string[]) => void;
   className?: string;
@@ -132,6 +134,7 @@ export function PhotoWall({
   tileBase = TILE_WIDE,
   fill = false,
   hint = false,
+  selectMode = false,
 }: PhotoWallProps) {
   const [selected, setSelected] = useState<string[]>([]);
   const [immersive, setImmersive] = useState(false);
@@ -162,6 +165,8 @@ export function PhotoWall({
   const orderRef = useRef<Map<string, number>>(new Map());
   const downRef = useRef<{
     pid: number;
+    button: number;
+    capture: HTMLElement;
     x: number;
     y: number;
     panX: number;
@@ -549,17 +554,21 @@ export function PhotoWall({
     const stage = stageRef.current;
     if (!stage) return;
     if (e.button === 1) e.preventDefault();
+    const tileEl = el.closest('[data-photo-id]') as HTMLElement | null;
+    // 捕获到照片本身：捕获到 stage 会把原生 click/dblclick 的 target 重定向到空墙。
+    const capture = tileEl ?? stage;
     try {
-      stage.setPointerCapture(e.pointerId);
+      capture.setPointerCapture(e.pointerId);
     } catch {
       /* 合成事件没有真实指针，忽略 */
     }
     velRef.current.x = 0;
     velRef.current.y = 0;
     pressedRef.current = true;
-    const tileEl = el.closest('[data-photo-id]') as HTMLElement | null;
     downRef.current = {
       pid: e.pointerId,
+      button: e.button,
+      capture,
       x: e.clientX,
       y: e.clientY,
       panX: panRef.current.x,
@@ -609,14 +618,21 @@ export function PhotoWall({
     const stage = stageRef.current;
     if (stage) {
       try {
-        stage.releasePointerCapture(e.pointerId);
+        d.capture.releasePointerCapture(e.pointerId);
       } catch {
         /* 忽略 */
       }
     }
 
     if (!d.moved) {
-      applyClick(d.photoId, d.shift, d.multi);
+      if (d.button === 0) {
+        const index = d.photoId ? indexRef.current.get(d.photoId) : undefined;
+        if (!selectMode && !d.shift && !d.multi && index !== undefined) {
+          onOpen(index, d.capture.getBoundingClientRect());
+        } else {
+          applyClick(d.photoId, d.shift, d.multi);
+        }
+      }
       if (stage) stage.dataset.moving = '0';
       return;
     }
@@ -637,7 +653,7 @@ export function PhotoWall({
 
   const onDoubleClick = (e: ReactMouseEvent<HTMLDivElement>) => {
     const el = e.target as HTMLElement;
-    if (el.closest('[data-wall-ui]')) return;
+    if (el.closest('[data-wall-ui]') || e.shiftKey || e.ctrlKey || e.metaKey) return;
     const tileEl = el.closest('[data-photo-id]') as HTMLElement | null;
     const id = tileEl?.dataset.photoId;
     if (!id) return;

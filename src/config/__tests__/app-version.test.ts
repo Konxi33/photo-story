@@ -9,10 +9,10 @@ import { APP_VERSION } from '@/config/app';
 
 describe('应用版本号', () => {
   it('APP_VERSION 与 package.json 的 version 一致', () => {
-    expect(APP_VERSION).toBe(packageJson.version);
+    expect(APP_VERSION).toBe(packageJson.displayVersion ?? packageJson.version);
   });
 
   it('版本号是 x.y.z 形式', () => {
-    expect(APP_VERSION).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(APP_VERSION).toMatch(/^\d+\.\d+\.\d+(?:\.\d+)?$/);
   });
 });

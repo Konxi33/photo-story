@@ -12,9 +12,9 @@ function parseVersionParts(input) {
   const matched = String(input || '')
     .trim()
     .replace(/^v/i, '')
-    .match(/^(\d+)\.(\d+)\.(\d+)/);
+    .match(/^(\d+)\.(\d+)\.(\d+)(?:[.-](\d+))?/);
   if (!matched) return null;
-  return [Number(matched[1]), Number(matched[2]), Number(matched[3])];
+  return [Number(matched[1]), Number(matched[2]), Number(matched[3]), Number(matched[4] || 0)];
 }
 
 /** a > b 返回 1，相等 0，小于 -1；解析失败按 0 处理（不会误报有新版） */
@@ -22,7 +22,7 @@ function compareVersion(a, b) {
   const left = parseVersionParts(a);
   const right = parseVersionParts(b);
   if (!left || !right) return 0;
-  for (let i = 0; i < 3; i += 1) {
+  for (let i = 0; i < 4; i += 1) {
     if (left[i] !== right[i]) return left[i] > right[i] ? 1 : -1;
   }
   return 0;

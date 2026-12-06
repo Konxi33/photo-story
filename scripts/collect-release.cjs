@@ -11,7 +11,7 @@ const RELEASE_DIR = path.join(ROOT, '安装包');
 const SOURCE_DIR = path.resolve(ROOT, process.argv[2] || 'dist-electron');
 
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-const version = pkg.version;
+const version = pkg.displayVersion || pkg.version;
 
 function sha256(file) {
   const hash = crypto.createHash('sha256');
@@ -56,7 +56,7 @@ const README = `照片故事 v${version} · 安装说明
 `;
 
 function main() {
-  const installer = path.join(SOURCE_DIR, `照片故事-${version}-安装版.exe`);
+  const installer = path.join(SOURCE_DIR, `照片故事-${pkg.version}-安装版.exe`);
 
   if (!fs.existsSync(installer)) {
     console.error(`[collect] 没找到安装包：${installer}`);
@@ -73,13 +73,13 @@ function main() {
   // 重建索引：以磁盘为准，按版本倒序
   const dirs = fs
     .readdirSync(RELEASE_DIR, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && /^\d+\.\d+\.\d+$/.test(entry.name))
+    .filter((entry) => entry.isDirectory() && /^\d+\.\d+\.\d+(?:\.\d+)?$/.test(entry.name))
     .map((entry) => entry.name)
     .sort((a, b) => {
       const pa = a.split('.').map(Number);
       const pb = b.split('.').map(Number);
-      for (let i = 0; i < 3; i += 1) {
-        if (pa[i] !== pb[i]) return pb[i] - pa[i];
+      for (let i = 0; i < 4; i += 1) {
+        if ((pa[i] || 0) !== (pb[i] || 0)) return (pb[i] || 0) - (pa[i] || 0);
       }
       return 0;
     });

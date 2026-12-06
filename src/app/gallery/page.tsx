@@ -604,6 +604,7 @@ export default function GalleryPage() {
             <PhotoWall
               photos={photos}
               onOpen={openPreview}
+              selectMode={selectMode}
               onAddSelected={(ids) => void addSelection(ids)}
               tileBase={tileSize}
               fill

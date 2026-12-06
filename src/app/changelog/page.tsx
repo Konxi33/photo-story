@@ -1,14 +1,28 @@
 'use client';
 
-// 更新日志：先给「这一版最重要的几件事」，细节按需展开。
-// 0.8.9：以前每个版本的所有条目平铺成一长串，读者抓不到重点。现在：
-//   - 每版按 src/lib/changelog-view.ts 的规则分成「要点 / 细节」，要点字号更大、带编号；
-//   - 细节默认折叠成「还有 N 项改动」；
-//   - 默认只展开最新版本，历史版本收成一行（版本号 · 日期 · 标题 · N 项）；
-//   - 顶部搜索命中高亮、没有结果的版本隐藏；「只看要点」只留要点。
+// 更新日志：模块化呈现 —— 一版一块，块里再分「要点卡片 / 其他改动」两个模块。
+//
+// 0.9.4.1：之前两版各有一个硬伤，这次整体重做：
+//   1. 最新版被写死成「永远展开、点不动」，想收起看一眼历史版本也收不起来；
+//   2. 每条改动都被渲染成一整段 3–4 行的长文字（要点编号 01/02/03…），
+//      九条就是九个大段落，一屏塞满、根本扫不动 —— 这就是「不如以前直观」的来源。
+//
+// 现在的结构（模块化）：
+//   版本行（一行：版本号 · 当前徽标 · 日期 · 标题 · 条数 · 箭头）
+//     └ 展开后
+//         ├ 要点模块：单列条目，铜色序号 + 短标题 + 完整说明
+//         └ 其他改动模块：一个带表头的小块，一条一行，紧凑可扫
+//
+// 任何版本都能收起（含最新版），最新版只是「默认展开」。
+// 顶部只有两件事：搜索 + 只看要点 + 全部收放 —— 不再按「新增/优化/修复」分，
+// 因为后来的条目是散文式写法，按开头动词分类会把九成条目都归进「优化」，
+// 分类本身失真，留着只是看着专业、点进去没区别。
+//
+// 数据层不动：CHANGELOGS 仍是 { version, date, title, items }，分级规则在
+// src/lib/changelog-view.ts（【要点】/【细节】标记、搜索、切词高亮）。
 
 import { useMemo, useState } from 'react';
-import { ChevronDown, Search, X } from 'lucide-react';
+import { ChevronDown, Search, Star, X } from 'lucide-react';
 
 import { AppShell } from '@/components/app-shell';
 import { PageHero } from '@/components/page-hero';
@@ -18,10 +32,10 @@ import { APP_VERSION } from '@/config/app';
 import { CHANGELOGS } from '@/config/changelogs';
 import { groupChangelogItems, isMajorVersion, matchesQuery, splitByQuery } from '@/lib/changelog-view';
 import { cn } from '@/lib/utils';
+import { isChangelogOpen, setChangelogOpen } from '@/lib/changelog-expansion';
 
-/** 正文行宽：中文约 34 字一行，比整页宽读起来稳 */
-const MEASURE = 'max-w-[72ch]';
-/** 折叠动画时长，和设计令牌 --dur-2 一致 */
+/** 正文行宽 */
+const MEASURE = 'max-w-[76ch]';
 const EASE = 'duration-200 ease-[var(--ease-out)]';
 
 /** 把文本按搜索词切开，命中的片段加底色 */
@@ -61,6 +75,7 @@ function Collapse({
     <div
       id={id}
       aria-hidden={!open}
+      inert={!open}
       className={cn(
         'grid transition-[grid-template-rows,opacity]',
         EASE,
@@ -72,11 +87,81 @@ function Collapse({
   );
 }
 
+/**
+ * 把一条改动拆成「领句 + 正文」。
+ * 条目是散文式写法，开头往往先给一句结论，再用冒号/句号展开（「不再是『把网页包进 exe』：界面文件…」）。
+ * 把领句提成一行小标题，扫读时一眼就知道这条在说哪件事，不必逐字读完一整段。
+ * 找不到够短的领句就整条当正文，不硬拆。
+ */
+function splitLead(text: string): { lead: string; rest: string } {
+  const match = /^(.{2,24}?)[：。]\s*/.exec(text);
+  if (match) return { lead: match[1], rest: text.slice(match[0].length) };
+  return { lead: '', rest: text };
+}
+
+/** 要点模块里的一行：铜色序号 + 领句 + 正文 */
+function HighlightRow({
+  index,
+  text,
+  query,
+}: {
+  index: number;
+  text: string;
+  query: string;
+}) {
+  const { lead, rest } = splitLead(text);
+  return (
+    <li className="rounded-xl border border-line/60 bg-surface px-3 py-2.5 transition-colors hover:border-ink/15">
+      <div className="flex items-start gap-2.5">
+        <span
+          aria-hidden
+          className="mt-[2px] grid h-[18px] w-[18px] shrink-0 place-items-center rounded-full bg-copper/12 font-serif text-[9.5px] leading-none text-copper tabular-nums"
+        >
+          {index + 1}
+        </span>
+        <div className="min-w-0 flex-1">
+          {lead && (
+            <p className="text-[12.5px] leading-[1.6] font-medium tracking-[0.005em] text-ink">
+              <Highlighted text={lead} query={query} />
+            </p>
+          )}
+          <p
+            className={cn(
+              'text-[12.5px] leading-[1.72] break-words',
+              lead ? 'mt-0.5 text-ink-mid' : 'text-ink',
+            )}
+          >
+            <Highlighted text={rest} query={query} />
+          </p>
+        </div>
+      </div>
+    </li>
+  );
+}
+
+/** 其他改动的一条 */
+function DetailRow({ text, query }: { text: string; query: string }) {
+  return (
+    <li className="flex gap-2 rounded-lg px-1.5 py-1 transition-colors hover:bg-surface-3/40">
+      <span
+        aria-hidden
+        className="mt-[9px] h-[3px] w-[3px] shrink-0 rounded-full bg-ink-faint/70"
+      />
+      <p className="min-w-0 text-[12.5px] leading-[1.72] break-words text-ink-mid">
+        <Highlighted text={text} query={query} />
+      </p>
+    </li>
+  );
+}
+
 export default function ChangelogPage() {
-  const [query, setQuery] = useState('');
+  const [query, setQueryValue] = useState('');
+  const [searchOpen, setSearchOpen] = useState<Map<string, boolean>>(() => new Map());
+  const setQuery = (value: string) => {
+    setQueryValue(value);
+    setSearchOpen(new Map());
+  };
   const [highlightsOnly, setHighlightsOnly] = useState(false);
-  const [open, setOpen] = useState<Set<string>>(() => new Set());
-  const [openDetails, setOpenDetails] = useState<Set<string>>(() => new Set());
 
   const versions = useMemo(
     () =>
@@ -99,63 +184,62 @@ export default function ChangelogPage() {
     return (hit ?? versions[0])?.entry.version ?? '';
   }, [versions]);
 
+  // 0.9.4.1：最新版只是默认展开，不再写死成「永远展开」。
+  const [open, setOpen] = useState<Set<string>>(() => new Set([latestVersion]));
+
   const searching = query.trim().length > 0;
 
-  // 搜索时版本与条目都过滤一遍：没有命中的版本直接不渲染。
-  // 只展示命中的那几条（要点命中仍用大字号，细节命中用小字），
-  // 版本号/标题/日期命中但条目都没命中的，只留一行「标题命中」。
+  // 搜索时按条目命中过滤；只看要点时去掉细节模块。
   const results = useMemo(() => {
-    if (!searching) {
-      return versions.map((version) => ({
-        ...version,
-        highlights: version.group.highlights,
-        details: version.group.details,
-        versionHit: false,
-        itemHits: version.total,
-        countLabel: `${version.total} 项`,
-      }));
-    }
     return versions.flatMap((version) => {
       const { entry, group } = version;
-      const versionHit = matchesQuery(`${entry.version} ${entry.title} ${entry.date}`, query);
-      const highlights = group.highlights.filter((item) => matchesQuery(item, query));
-      const details = group.details.filter((item) => matchesQuery(item, query));
-      const itemHits = highlights.length + details.length;
-      if (!versionHit && itemHits === 0) return [];
+      const versionHit = searching && matchesQuery(`${entry.version} ${entry.title} ${entry.date}`, query);
+      let highlights = group.highlights;
+      let details = group.details;
+      if (searching) {
+        highlights = highlights.filter((item) => matchesQuery(item, query));
+        details = details.filter((item) => matchesQuery(item, query));
+      }
+      const hits = highlights.length + details.length;
+      if (hits === 0 && !versionHit) return [];
+      if (highlightsOnly && highlights.length === 0 && !versionHit) return [];
       return [
         {
           ...version,
           highlights,
-          details,
+          details: highlightsOnly ? [] : details,
+          hits,
           versionHit,
-          itemHits,
-          countLabel: itemHits > 0 ? `${itemHits} 项命中` : '标题命中',
         },
       ];
     });
-  }, [versions, query, searching]);
+  }, [versions, query, searching, highlightsOnly]);
+
+  const shown = results;
+  const allOpen = shown.length > 0 && shown.every(({ entry }) =>
+    isChangelogOpen(entry.version, open, searching, searchOpen),
+  );
 
   const toggle = (version: string) => {
-    setOpen((prev) => {
-      const next = new Set(prev);
-      if (next.has(version)) next.delete(version);
-      else next.add(version);
-      return next;
-    });
+    if (searching) {
+      setSearchOpen((prev) => new Map(prev).set(version, !(prev.get(version) ?? true)));
+    } else {
+      setOpen((prev) => setChangelogOpen(prev, [version], !prev.has(version)));
+    }
   };
 
-  const toggleDetails = (version: string) => {
-    setOpenDetails((prev) => {
-      const next = new Set(prev);
-      if (next.has(version)) next.delete(version);
-      else next.add(version);
-      return next;
-    });
+  const toggleAll = () => {
+    const ids = shown.map(({ entry }) => entry.version);
+    if (searching) {
+      setSearchOpen((prev) => {
+        const next = new Map(prev);
+        for (const id of ids) next.set(id, !allOpen);
+        return next;
+      });
+    } else {
+      setOpen((prev) => setChangelogOpen(prev, ids, !allOpen));
+    }
   };
-
-  const allOpen = versions.every(
-    (version) => version.entry.version === latestVersion || open.has(version.entry.version),
-  );
 
   return (
     <AppShell>
@@ -169,8 +253,8 @@ export default function ChangelogPage() {
           className="mb-5"
         />
 
-        {/* 搜索 + 只看要点 */}
-        <div className="sticky top-0 z-10 -mx-1 mb-1 flex flex-col gap-2 bg-paper/85 px-1 py-2 backdrop-blur-sm sm:flex-row sm:items-center">
+        {/* 工具栏：搜索 + 只看要点 + 全部收放 */}
+        <div className="sticky top-0 z-10 -mx-1 mb-2 flex flex-col gap-2 bg-paper/85 px-1 py-2 backdrop-blur-sm sm:flex-row sm:items-center">
           <div className="relative min-w-0 flex-1">
             <Search
               aria-hidden
@@ -196,7 +280,7 @@ export default function ChangelogPage() {
             )}
           </div>
 
-          <div className="flex items-center gap-1">
+          <div className="flex shrink-0 items-center gap-1">
             <label
               htmlFor="changelog-highlights-only"
               className="ps-pressable flex cursor-pointer items-center gap-2 rounded-full px-2.5 py-1.5 text-[12px] text-ink-mid transition-colors select-none hover:bg-surface-2/60 hover:text-ink"
@@ -209,17 +293,14 @@ export default function ChangelogPage() {
               />
               只看要点
             </label>
-            {!searching && !highlightsOnly && (
-              <button
-                type="button"
-                onClick={() =>
-                  setOpen(allOpen ? new Set() : new Set(versions.map((v) => v.entry.version)))
-                }
-                className="ps-pressable shrink-0 rounded-full px-3 py-1.5 text-[12px] whitespace-nowrap text-ink-light transition-colors hover:bg-surface-2/70 hover:text-ink"
-              >
-                {allOpen ? '全部收起' : '全部展开'}
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={toggleAll}
+              disabled={shown.length === 0}
+              className="ps-pressable shrink-0 rounded-full px-3 py-1.5 text-[12px] whitespace-nowrap text-ink-light transition-colors hover:bg-surface-2/70 hover:text-ink"
+            >
+              {allOpen ? '全部收起' : '全部展开'}
+            </button>
           </div>
         </div>
 
@@ -228,8 +309,8 @@ export default function ChangelogPage() {
           {searching
             ? `${results.length} 个版本命中`
             : highlightsOnly
-              ? '只显示每个版本的要点'
-              : '最新版本默认展开，点版本行看历史'}
+              ? '只展开每个版本的要点'
+              : '最新版默认展开，点任意一行收放'}
         </p>
 
         {/* 版本列表 */}
@@ -240,15 +321,17 @@ export default function ChangelogPage() {
           />
 
           {results.map((version, index) => {
-            const { entry, major, highlights, details, versionHit, countLabel } = version;
+            const { entry, highlights, details, major, versionHit, total } = version;
             const isLatest = entry.version === latestVersion;
-            const canToggle = !isLatest && !searching && !highlightsOnly;
-            const isOpen = isLatest || searching || highlightsOnly || open.has(entry.version);
-            // 搜索时命中的细节直接摊开（不然命中点藏在折叠区里）；平时按用户点击
-            const detailsOpen = searching || openDetails.has(entry.version);
+            const isOpen = isChangelogOpen(entry.version, open, searching, searchOpen);
             const panelId = `changelog-panel-${entry.version.replace(/\./g, '-')}`;
-            const detailsId = `changelog-details-${entry.version.replace(/\./g, '-')}`;
-            const showDetails = !highlightsOnly && details.length > 0;
+            const countLabel = searching
+              ? highlights.length + details.length > 0
+                ? `${highlights.length + details.length} 项命中`
+                : '标题命中'
+              : total === 1
+                ? '1 项'
+                : `${total} 项`;
 
             return (
               <article
@@ -256,13 +339,13 @@ export default function ChangelogPage() {
                 id={`changelog-v-${entry.version.replace(/\./g, '-')}`}
                 data-version={entry.version}
                 data-open={isOpen ? 'true' : 'false'}
-                className="ps-enter ps-reveal relative scroll-mt-24 pb-2"
-                style={{ ['--ps-delay' as string]: `${Math.min(index, 8) * 45}ms` }}
+                className="ps-enter ps-reveal relative scroll-mt-24 pb-1.5"
+                style={{ ['--ps-delay' as string]: `${Math.min(index, 8) * 30}ms` }}
               >
                 <span
                   aria-hidden
                   className={cn(
-                    'absolute top-[17px] -left-6 h-[11px] w-[11px] rounded-full border-2 transition-colors duration-200',
+                    'absolute top-[15px] -left-6 h-[11px] w-[11px] rounded-full border-2 transition-colors duration-200',
                     isLatest
                       ? 'border-ink bg-ink shadow-[0_0_0_4px_color-mix(in_srgb,var(--color-ink)_10%,transparent)]'
                       : 'border-line bg-paper',
@@ -271,160 +354,113 @@ export default function ChangelogPage() {
 
                 <button
                   type="button"
-                  onClick={() => {
-                    if (canToggle) toggle(entry.version);
-                  }}
+                  onClick={() => toggle(entry.version)}
                   aria-expanded={isOpen}
                   aria-controls={panelId}
                   className={cn(
-                    'group flex w-full items-start gap-3 rounded-xl border px-3 py-2.5 text-left transition-all duration-200 ease-[var(--ease-out)]',
+                    'ps-pressable group flex w-full items-center gap-2.5 rounded-xl border px-3 py-2 text-left transition-all',
+                    EASE,
                     isOpen
                       ? 'border-line/70 bg-surface-2/50'
                       : 'border-transparent hover:border-line/60 hover:bg-surface-2/40',
-                    canToggle ? 'ps-pressable' : 'cursor-default',
                   )}
                 >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-                      <span
-                        className={cn(
-                          'font-serif text-[16px] leading-none font-semibold tracking-[0.01em] transition-colors',
-                          isLatest ? 'text-ink' : 'text-ink-mid group-hover:text-ink',
-                        )}
-                      >
-                        v{entry.version}
-                      </span>
-                      {isLatest && (
-                        <span className="inline-flex items-center rounded-full bg-ink px-1.5 py-0.5 text-[9px] leading-none text-paper">
-                          当前
-                        </span>
-                      )}
-                      {major && (
-                        <span className="inline-flex items-center rounded-full border border-line px-1.5 py-0.5 text-[9px] leading-none text-ink-light">
-                          大版本
-                        </span>
-                      )}
-                      <span className="ml-auto shrink-0 pl-2 text-[10.5px] text-ink-light tabular-nums">
-                        {countLabel}
-                      </span>
-                    </div>
-                    <div className="mt-1.5 flex items-baseline gap-2">
-                      <time className="shrink-0 font-mono text-[10.5px] tracking-tight text-ink-light tabular-nums">
-                        {entry.date}
-                      </time>
-                      <span aria-hidden className="h-2.5 w-px shrink-0 bg-line" />
-                      <span className="min-w-0 flex-1 truncate text-[12.5px] text-ink-mid">
-                        {entry.title}
-                      </span>
-                    </div>
-                  </div>
+                  <span
+                    className={cn(
+                      'shrink-0 font-serif text-[15px] leading-none font-semibold tracking-[0.01em] tabular-nums transition-colors',
+                      isLatest ? 'text-ink' : 'text-ink-mid group-hover:text-ink',
+                    )}
+                  >
+                    v{entry.version}
+                  </span>
+
+                  {isLatest && (
+                    <span className="inline-flex shrink-0 items-center rounded-full bg-ink px-1.5 py-0.5 text-[9px] leading-none text-paper">
+                      当前
+                    </span>
+                  )}
+                  {major && (
+                    <span className="hidden shrink-0 items-center rounded-full border border-line px-1.5 py-0.5 text-[9px] leading-none text-ink-light sm:inline-flex">
+                      大版本
+                    </span>
+                  )}
+
+                  <time className="shrink-0 font-mono text-[10.5px] tracking-tight text-ink-light tabular-nums">
+                    {entry.date}
+                  </time>
+
+                  <span aria-hidden className="h-3 w-px shrink-0 bg-line/70" />
+
+                  <span className="min-w-0 flex-1 truncate text-[12.5px] text-ink-mid">
+                    {versionHit && searching ? (
+                      <Highlighted text={entry.title} query={query} />
+                    ) : (
+                      entry.title
+                    )}
+                  </span>
+
+                  <span className="shrink-0 text-[10.5px] text-ink-light tabular-nums">
+                    {countLabel}
+                  </span>
 
                   <ChevronDown
                     aria-hidden
                     className={cn(
-                      'mt-0.5 h-4 w-4 shrink-0 text-ink-faint transition-transform duration-200 ease-[var(--ease-out)]',
+                      'h-4 w-4 shrink-0 text-ink-faint transition-transform',
+                      EASE,
                       isOpen && 'rotate-180',
                     )}
                   />
                 </button>
 
                 <Collapse id={panelId} open={isOpen}>
-                  <div className="pt-3 pb-4 pl-1 md:pl-2">
+                  <div className={cn('grid gap-2.5 pt-2.5 pr-1 pb-3.5 pl-1 md:pl-2', MEASURE)}>
+                    {/* 模块一：要点 */}
                     {highlights.length > 0 ? (
-                      <ol className={cn('grid gap-3', MEASURE)}>
-                        {highlights.map((item, itemIndex) => (
-                          <li
-                            key={`hl-${itemIndex}`}
-                            className="grid grid-cols-[2.25ch_1fr] items-start gap-x-2"
-                          >
-                            <span
-                              aria-hidden
-                              className="pt-[5px] font-serif text-[11px] leading-none text-copper tabular-nums"
-                            >
-                              {String(itemIndex + 1).padStart(2, '0')}
-                            </span>
-                            <p className="min-w-0 text-[14px] leading-[1.8] tracking-[0.005em] break-words text-ink">
-                              <Highlighted text={item} query={query} />
-                            </p>
-                          </li>
-                        ))}
-                      </ol>
-                    ) : searching ? (
-                      versionHit &&
-                      details.length === 0 && (
-                        <p className="text-[12.5px] leading-[1.75] break-words text-ink-mid">
-                          标题命中：{entry.title}
-                        </p>
-                      )
-                    ) : (
-                      <p className="text-[12.5px] text-ink-light">
-                        {highlightsOnly ? '这一版没有单独标出的要点。' : '这一版没有推断出要点。'}
+                      <section>
+                        <header className="mb-1.5 flex items-center gap-1.5 px-1">
+                          <Star aria-hidden className="h-3 w-3 text-copper" />
+                          <h3 className="text-[11px] font-medium tracking-[0.02em] text-copper">
+                            这一版最值得看的
+                          </h3>
+                          <span className="text-[10.5px] text-ink-faint tabular-nums">
+                            {highlights.length}
+                          </span>
+                        </header>
+                        <ol className="grid gap-1.5">
+                          {highlights.map((item, itemIndex) => (
+                            <HighlightRow
+                              key={`hl-${itemIndex}`}
+                              index={itemIndex}
+                              text={item}
+                              query={query}
+                            />
+                          ))}
+                        </ol>
+                      </section>
+                    ) : searching && versionHit ? (
+                      <p className="text-[12.5px] leading-[1.75] break-words text-ink-mid">
+                        标题命中：{entry.title}
                       </p>
-                    )}
+                    ) : null}
 
-                    {showDetails && (
-                      <div className={cn('mt-4 border-t border-line/50 pt-2.5', MEASURE)}>
-                        {searching ? (
-                          <>
-                            <p className="mb-1.5 text-[11px] tracking-[0.02em] text-ink-light">
-                              细节 · {details.length}
-                            </p>
-                            <ul className="grid gap-1.5">
-                              {details.map((item, itemIndex) => (
-                                <li
-                                  key={`dt-${itemIndex}`}
-                                  className="flex items-start gap-2 rounded-lg px-1 py-0.5"
-                                >
-                                  <span
-                                    aria-hidden
-                                    className="mt-[10px] h-[3px] w-[3px] shrink-0 rounded-full bg-ink-faint/70"
-                                  />
-                                  <p className="min-w-0 text-[12.5px] leading-[1.85] break-words text-ink-mid">
-                                    <Highlighted text={item} query={query} />
-                                  </p>
-                                </li>
-                              ))}
-                            </ul>
-                          </>
-                        ) : (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => toggleDetails(entry.version)}
-                              aria-expanded={detailsOpen}
-                              aria-controls={detailsId}
-                              className="ps-pressable flex items-center gap-1 rounded-md py-1 text-[11.5px] text-ink-light transition-colors hover:text-ink"
-                            >
-                              还有 {details.length} 项改动
-                              <ChevronDown
-                                aria-hidden
-                                className={cn(
-                                  'h-3 w-3 transition-transform duration-200',
-                                  detailsOpen && 'rotate-180',
-                                )}
-                              />
-                            </button>
-                            <Collapse id={detailsId} open={detailsOpen}>
-                              <ul className="grid gap-1.5 pt-1">
-                                {details.map((item, itemIndex) => (
-                                  <li
-                                    key={`dt-${itemIndex}`}
-                                    className="flex items-start gap-2 rounded-lg px-1 py-0.5 transition-colors hover:bg-surface-2/50"
-                                  >
-                                    <span
-                                      aria-hidden
-                                      className="mt-[10px] h-[3px] w-[3px] shrink-0 rounded-full bg-ink-faint/70"
-                                    />
-                                    <p className="min-w-0 text-[12.5px] leading-[1.85] break-words text-ink-mid">
-                                      {item}
-                                    </p>
-                                  </li>
-                                ))}
-                              </ul>
-                            </Collapse>
-                          </>
-                        )}
-                      </div>
+                    {/* 模块二：其他改动 */}
+                    {details.length > 0 && (
+                      <section className="overflow-hidden rounded-xl border border-line/50">
+                        <header className="flex items-center gap-2 border-b border-line/50 bg-surface-2/30 px-3 py-1.5">
+                          <span className="text-[11px] tracking-[0.02em] text-ink-light">
+                            其他改动
+                          </span>
+                          <span className="text-[10.5px] text-ink-faint tabular-nums">
+                            {details.length}
+                          </span>
+                        </header>
+                        <ul className="grid gap-0.5 p-1.5">
+                          {details.map((item, itemIndex) => (
+                            <DetailRow key={`dt-${itemIndex}`} text={item} query={query} />
+                          ))}
+                        </ul>
+                      </section>
                     )}
                   </div>
                 </Collapse>
@@ -434,13 +470,18 @@ export default function ChangelogPage() {
 
           {results.length === 0 && (
             <div className="py-14 text-center">
-              <p className="text-[13px] text-ink-mid">没有找到与「{query.trim()}」相关的改动</p>
+              <p className="text-[13px] text-ink-mid">
+                没有找到与「{query.trim()}」相关的改动
+              </p>
               <button
                 type="button"
-                onClick={() => setQuery('')}
+                onClick={() => {
+                  setQuery('');
+                  setHighlightsOnly(false);
+                }}
                 className="ps-pressable mt-3 rounded-full border border-line px-3 py-1.5 text-[12px] text-ink-mid transition-colors hover:border-ink/20 hover:bg-surface hover:text-ink"
               >
-                清空搜索
+                清空筛选
               </button>
             </div>
           )}

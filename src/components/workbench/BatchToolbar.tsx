@@ -187,7 +187,9 @@ export function BatchToolbar({
   /** 0.9.0：任何一个长任务在跑，其它长任务入口都要关掉（互斥由页面维护，这里只负责显示） */
   const busy = running || regenerating || scoring;
   return (
-    <div className="sticky top-[calc(3.5rem+1px)] z-20 -mx-1 mb-4 flex flex-wrap items-center gap-1.5 rounded-xl border border-line/50 bg-paper/80 px-2 py-1.5 shadow-[0_1px_2px_rgba(0,0,0,0.03)] backdrop-blur-xl">
+    <div className="sticky top-[calc(3.5rem+1px)] z-20 -mx-1 mb-4 rounded-xl border border-line/50 bg-paper/80 px-2 py-1.5 shadow-[0_1px_2px_rgba(0,0,0,0.03)] backdrop-blur-xl">
+      <div role="group" aria-label="生成与选择" className="flex flex-wrap items-center gap-1.5 pb-2">
+      <span className="mr-1 text-[11px] font-medium text-ink-light">生成与选择</span>
       {regenerating ? (
         <Button
           size="sm"
@@ -278,7 +280,7 @@ export function BatchToolbar({
         title="清空选择"
         className="ps-pressable h-8 rounded-full px-2.5 text-[12px] text-ink-mid transition-colors hover:bg-ink/6 hover:text-ink"
       >
-        反选
+        取消选择
       </button>
 
       {/* 搜索：占据剩余空间，宽度足够长标题 */}
@@ -288,7 +290,8 @@ export function BatchToolbar({
           value={keyword}
           onChange={(e) => onKeywordChange?.(e.target.value)}
           placeholder="搜标题 / 文件名 / 标签"
-          className="h-8 rounded-full pl-8 text-[12.5px]"
+          aria-label="搜索照片"
+          className="h-8 rounded-full pr-8 pl-8 text-[12.5px]"
         />
         {keyword && (
           <button
@@ -491,7 +494,9 @@ export function BatchToolbar({
         </DropdownMenuContent>
       </DropdownMenu>
 
-      <div className="flex shrink-0 items-center gap-1.5">
+      </div>
+      <div role="group" aria-label="浏览与筛选" className="flex flex-wrap items-center gap-1.5 border-t border-line/50 pt-2">
+        <span className="mr-1 text-[11px] font-medium text-ink-light">浏览与筛选</span>
         {/* 0.9.0：章节——在工作台里直接归章 */}
         {chapterMenu}
 
@@ -511,7 +516,7 @@ export function BatchToolbar({
         {onColumnsChange && (
           <Select value={String(columns)} onValueChange={(v) => onColumnsChange(Number(v))}>
             <SelectTrigger className="h-8 w-[72px] rounded-full" title="每行几张">
-              <Grid2x2 className="mr-1 h-3.5 w-3.5 text-ink-faint" />
+              <Grid2x2 className="mr-1 h-3.5 w-3.5 shrink-0 text-ink-faint" />
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -531,8 +536,14 @@ export function BatchToolbar({
               className="h-8 w-[104px] rounded-full"
               title={`排序：${findSortOption(sortId ?? 'manual').label}（只改显示顺序，不写成书顺序）`}
             >
-              <ArrowDownUp className="mr-1 h-3.5 w-3.5 text-ink-faint" />
-              <SelectValue />
+              <ArrowDownUp className="mr-1 h-3.5 w-3.5 shrink-0 text-ink-faint" />
+              {/* 0.9.4.1：触发器里显示短名（「手动」「时间 ↓」），完整说明留给下拉列表与 title。
+                  以前直接渲染 <SelectValue />，Radix 会把整段选中项文案塞进来，
+                  「手动顺序（拖拽排列）」比 104px 宽得多，文字溢出后压在右边「全部」上，
+                  看起来就是两个控件重叠。 */}
+              <span className="min-w-0 flex-1 truncate text-left">
+                {findSortOption(sortId ?? 'manual').short}
+              </span>
             </SelectTrigger>
             <SelectContent>
               {SORT_OPTIONS.map((option) => (
