@@ -32,7 +32,7 @@ function splitSentences(text: string): string[] {
 function cutLongSentence(sentence: string, max: number): string {
   const chars = Array.from(sentence);
   if (chars.length <= max) return sentence;
-  const head = chars.slice(0, max);
+  const head = chars.slice(0, Math.max(0, max - 1));
   for (let i = head.length - 1; i > Math.max(4, Math.floor(max * 0.5)); i -= 1) {
     const ch = head[i]!;
     if ('，、；：,;:'.includes(ch)) {
@@ -85,9 +85,8 @@ export function fitStoryToRange(
   const min = Math.max(1, Math.min(Math.floor(range.min), max));
   const total = countStoryChars(text);
   if (total <= max) {
-    // 0.8.9：长度合格也要把截断留下的半句话收干净
-    const tidy = trimDanglingTail(text);
-    return { text: tidy, trimmed: tidy !== text, short: countStoryChars(tidy) < min };
+    // 缺句末标点不等于输出截断；完整正文不能据此丢掉最后一句。
+    return { text, trimmed: false, short: total < min };
   }
 
   const sentences = splitSentences(text);
@@ -102,7 +101,7 @@ export function fitStoryToRange(
     }
     // 这一句装不下：剩下还有余地（≥ 下限的一半）就把它截短放进来
     const room = max - used;
-    if (room >= Math.max(8, Math.floor(min * 0.5)) && size > room) {
+    if (kept.length === 0 && room >= Math.max(8, Math.floor(min * 0.5)) && size > room) {
       kept.push(cutLongSentence(sentence, room));
       used += room;
     }

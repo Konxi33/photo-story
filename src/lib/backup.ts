@@ -188,10 +188,17 @@ export async function importProjectBackup(
   if (!Array.isArray(parsed.photos)) {
     throw new Error('备份文件里的照片列表格式不正确，无法导入');
   }
+  const seenPhotoIds = new Set<string>();
   for (const entry of parsed.photos) {
-    if (!entry || typeof entry !== 'object' || !entry.photo || typeof entry.photo.id !== 'string') {
+    if (!entry || typeof entry !== 'object' || !entry.photo || typeof entry.photo.id !== 'string' || !entry.photo.id.trim()) {
       throw new Error('备份文件里有无法识别的照片记录，无法导入');
     }
+    // 同一个旧 id 会映射到同一个新 id，put 会悄悄覆盖前一张照片。
+    // 必须在第一次写库前拒绝，不能显示「恢复成功」却丢失记录。
+    if (seenPhotoIds.has(entry.photo.id)) {
+      throw new Error('备份文件含有重复的照片编号，无法安全导入');
+    }
+    seenPhotoIds.add(entry.photo.id);
     if (entry.assets != null && (typeof entry.assets !== 'object' || Array.isArray(entry.assets))) {
       throw new Error('备份文件里的图片资源格式不正确，无法导入');
     }

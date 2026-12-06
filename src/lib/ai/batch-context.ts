@@ -103,9 +103,12 @@ export function buildBatchContextHint(
   const stat = summarizeBatchOpenings(stories);
   if (stat.total === 0) return '';
 
-  const lines: string[] = ['【这一批已经写过的（这一张必须换一种起手，不许接着用）】'];
+  const lines: string[] = ['【这一批已经写过的（根据已完成正文调整起手）】'];
 
-  const banned = stat.avoid.filter((kind) => stat.counts[kind] >= 2);
+  // 不能把轮换池三种全部禁掉：六张之后每种都可能已用两次。
+  const leastUsed = Math.min(...ROTATING_OPENINGS.map((kind) => stat.counts[kind]));
+  const banned = stat.avoid.filter((kind) => stat.counts[kind] >= 2 &&
+    (!ROTATING_OPENINGS.includes(kind as RotatingOpening) || stat.counts[kind] > leastUsed));
   if (banned.length > 0) {
     lines.push(
       `· 已经用过两次以上，这一张不许再用：${banned
@@ -123,15 +126,15 @@ export function buildBatchContextHint(
       `· 到这里还一次没用过：${stat.fresh.map((kind) => OPENING_TEXT[kind]).join('、')} —— 优先从里面挑。`,
     );
   } else {
-    lines.push('· 三种起手都用过了，这一张按用得最少的那一种起笔，句式骨架也要换（不许「X 与 Y」）。');
+    lines.push('· 三种起手都用过了，这一张按用得最少的那一种起笔，若次数相同，优先换掉最近一张的起手；以画面证据为准。');
   }
 
   const reserved = options.reserved ?? 0;
   if (reserved > 0) {
-    lines.push(`· 这一页后面还要放 ${String(reserved)} 张，把还没用过的起手留给它们。`);
+    lines.push(`· 这一页后面还要放 ${String(reserved)} 张，结合画面在后续各张继续轮换。`);
   }
 
-  lines.push('· 数得出来的判据：这一张的第一句，不许和上面点名的任何一种同形。');
+  lines.push('· 数得出来的判据：优先减少连续重复；画面没有相应动作或痕迹时，不为轮换编造。');
   return lines.join('\n');
 }
 

@@ -155,8 +155,41 @@ export function planSlide(input: SlidePlanInput): SlidePlan {
       .filter((item) => item.id !== 'image' && item.col >= imageItem.col + imageItem.colSpan)
       .map((item) => slide.margin + (item.col * colCm) / CM_PER_IN);
     const limitW = right.length ? Math.min(...right) - 0.06 - image.x : content.w - (image.x - slide.margin);
+    // 画布给的原图片底：撑满格框之前的高度，下面的文字块都是按它往下排的
+    const packedBottom = image.y + image.h;
     image.w = Math.min(frameW, limitW);
     image.h = frameH;
+
+    // 1.0.0：图片改成「格框就是取景框」之后，它的底边与画布原先留出的位置对不上 ——
+    // 横图会被撑高（实测 16:9 撑高 0.52in，正好盖住标题和正文首行），
+    // 竖图则相反：画布按 2:3 的自然高度留了一整段，图片实际只占格框，
+    // 文字就白停在半页下面，字号被挤到 9pt、页底空出一大块。
+    // 所以这里统一按「图片真实底边」对齐：横向与图片相交、原本在图片下方的块，
+    // 整体平移 shift（可正可负），让它们始终紧贴图片下沿。
+    // 往下推会越过版心底时反过来压图片高度 —— 宁可少撑一点也不能压字。
+    const frameBottom = image.y + image.h;
+    const shift = frameBottom - packedBottom;
+    const below = base.filter(
+      (box) =>
+        box.id !== 'image' &&
+        box.y >= packedBottom - 0.01 &&
+        box.x < image.x + image.w - 0.01 &&
+        box.x + box.w > image.x + 0.01,
+    );
+    if (below.length > 0 && Math.abs(shift) > 0.01) {
+      if (shift > 0) {
+        const pageBottom = slide.margin + content.h;
+        const lowest = Math.max(...below.map((box) => box.y + box.h));
+        const overflow = lowest + shift - pageBottom;
+        if (overflow > 0.01) {
+          image.h = Math.max(1.2, image.h - overflow);
+        }
+      }
+      const applied = image.y + image.h - packedBottom;
+      if (Math.abs(applied) > 0.01) {
+        for (const box of below) box.y += applied;
+      }
+    }
   }
 
   const titleBox = base.find((b) => b.id === 'title');

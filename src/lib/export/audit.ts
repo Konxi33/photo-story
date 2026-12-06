@@ -134,6 +134,7 @@ export function endWordAudit(): WordPageNote[] {
 
 export interface SlideNote {
   photoId: string;
+  note?: string;
   blocks: PhotoBlockId[];
   dropped: PhotoBlockId[];
   /** 文字框占整页面积的比例（估算） */
@@ -271,6 +272,7 @@ export function buildPptxReport(input: {
       blocks: blockNames(note.blocks),
       dropped: note.dropped.length > 0 ? blockNames(note.dropped) : undefined,
       fill: Math.round(note.fill * 100) / 100,
+      note: note.note,
     });
   }
 

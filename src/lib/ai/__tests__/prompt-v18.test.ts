@@ -16,8 +16,8 @@ const prompt = buildAnalyzePrompt({
 });
 
 describe('PROMPT_VERSION', () => {
-  it('是 v18', () => {
-    expect(PROMPT_VERSION).toBe('v18');
+  it('1.0.0 升到 v19（解开批次配额与命名法/字数区间的冲突）', () => {
+    expect(PROMPT_VERSION).toBe('v19');
   });
 });
 
@@ -101,10 +101,10 @@ describe('v16：九条自写范例', () => {
 describe('v16：同批不重复变成可数规则', () => {
   it('六条规则都写进了下发的 prompt', () => {
     const rules = prompt.slice(prompt.indexOf('【同一批之间不许重复'));
-    expect(rules).toContain('不许连着出现两次');
+    expect(rules).toContain('尽量不连着出现三次');
     expect(rules).toContain('不超过三分之一');
-    expect(rules).toContain('最多出现两次');
-    expect(rules).toContain('至少用到三个');
+    expect(rules).toContain('不为配额偏离用户指定的命名法');
+    expect(rules).toContain('不强凑三个档');
   });
 
   it('起手方式有 A–E 五个编号', () => {
@@ -312,9 +312,9 @@ describe('v18：节奏块是可选的，不传时 prompt 与 v17 逐字节相同
     const section = withRules.slice(withRules.indexOf('【节奏硬规则'));
     expect(section).toContain('连着三张，就是不合格');
     expect(section).toContain('连续两句不许用同一种方式起头');
-    expect(section).toContain('必须有一句写出看不见的时间');
+    expect(section).toContain('有可见痕迹时');
     expect(section).toContain('三句的、四句的、五句的都要有');
-    expect(section).toContain('同一种最多出现两次');
+    expect(section).toContain('同一命名法可以重复使用');
     expect(withRules.indexOf('【节奏硬规则')).toBeGreaterThan(withRules.indexOf('交付前自检'));
 
     const hint = buildBatchContextHint(['五点四十，雾还没散。船横在浅水里。']);

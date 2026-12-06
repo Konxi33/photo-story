@@ -314,9 +314,11 @@ export function fitText(
   const ellipsis = opts.ellipsis ?? '…';
   const clean = normalizeText(text);
   const lineH = lineHeightMm(font);
-  const maxLines = maxHeightMm > 0 ? Math.max(1, Math.floor((maxHeightMm + 1e-6) / lineH)) : 1;
+  const maxLines = Math.max(0, Math.floor((maxHeightMm + 1e-6) / lineH));
 
   if (!clean) return { text: '', lines: 0, heightMm: 0, truncated: false, trackingEm: 0 };
+  // 不足一整行时不能硬塞一行；调用方必须据 truncated 处理溢出。
+  if (!(maxLines >= 1)) return { text: '', lines: 0, heightMm: 0, truncated: true, trackingEm: 0 };
 
   const full = wrapDetail(clean, widthMm, font, opts);
   if (full.lines.length <= maxLines) {
@@ -341,7 +343,8 @@ export function fitText(
 
   // ③ 一句都放不下：按行切 + 省略号
   const cutIndex = Math.min(maxLines, full.ends.length) - 1;
-  let cut = clean.slice(0, full.ends[cutIndex]).trimEnd();
+  // wrapDetail 的 ends 是 Unicode 码点下标，不是 UTF-16 下标。
+  let cut = Array.from(clean).slice(0, full.ends[cutIndex]).join('').trimEnd();
   while (cut.length > 0) {
     const chars = Array.from(cut);
     // 省略号不要跟在一个开括号后面

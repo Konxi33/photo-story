@@ -72,6 +72,22 @@ describe('导入备份的结构校验', () => {
     expect(projectCreate).not.toHaveBeenCalled();
   });
 
+  it('重复照片 id 在写库前拒绝，避免第二张覆盖第一张', async () => {
+    await expect(importProjectBackup(backup({ photos: [
+      { photo: { id: 'same', fileName: 'a.jpg' }, assets: {} },
+      { photo: { id: 'same', fileName: 'b.jpg' }, assets: {} },
+    ] }))).rejects.toThrow('重复的照片编号');
+    expect(projectCreate).not.toHaveBeenCalled();
+    expect(photoCreate).not.toHaveBeenCalled();
+  });
+
+  it('空白照片 id 在写库前拒绝', async () => {
+    await expect(importProjectBackup(backup({ photos: [
+      { photo: { id: '   ' }, assets: {} },
+    ] }))).rejects.toThrow('无法识别的照片记录');
+    expect(projectCreate).not.toHaveBeenCalled();
+  });
+
   it('缺项目信息时报错，且不写库', async () => {
     const raw = backup();
     const parsed = JSON.parse(raw) as Record<string, unknown>;

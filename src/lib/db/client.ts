@@ -38,7 +38,7 @@ export async function getDB(): Promise<IDBPDatabase<PhotoStoryDB>> {
     );
   }
 
-  dbPromise = openDB<PhotoStoryDB>(DB_NAME, DB_VERSION, {
+  const opening = openDB<PhotoStoryDB>(DB_NAME, DB_VERSION, {
     upgrade(db, oldVersion) {
       for (let v = oldVersion; v < MIGRATIONS.length; v += 1) {
         MIGRATIONS[v]?.(db);
@@ -49,24 +49,29 @@ export async function getDB(): Promise<IDBPDatabase<PhotoStoryDB>> {
     },
     blocking() {
       console.warn('[db] 当前连接阻止了升级，即将自动关闭');
+      // 仅记录日志不会释放 versionchange 锁，其他窗口会一直卡在升级。
+      if (dbPromise === opening) dbPromise = null;
+      void opening.then((db) => db.close(), () => undefined);
     },
     terminated() {
       console.warn('[db] 连接被浏览器终止，下次调用会重新打开');
-      dbPromise = null;
+      if (dbPromise === opening) dbPromise = null;
     },
   }).catch((error: unknown) => {
-    dbPromise = null;
+    if (dbPromise === opening) dbPromise = null;
     throw new DbError('DB_UNAVAILABLE', '打开本地数据库失败，可能是隐私模式或空间不足', error);
   });
 
-  return dbPromise;
+  dbPromise = opening;
+  return opening;
 }
 
 export async function closeDB(): Promise<void> {
-  if (!dbPromise) return;
-  const db = await dbPromise.catch(() => null);
-  db?.close();
+  const closing = dbPromise;
+  if (!closing) return;
   dbPromise = null;
+  const db = await closing.catch(() => null);
+  db?.close();
 }
 
 export async function isDBAvailable(): Promise<boolean> {

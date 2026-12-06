@@ -97,7 +97,7 @@ function fail(code: PhotoErrorCode, message: string, httpStatus: number, raw?: s
  * @param body 已经解析好的请求体；`undefined` 表示调用方解析失败
  *   （原来 `await request.json()` 抛异常的那条分支）。
  */
-export async function handleAnalyze(body: unknown): Promise<ApiResult> {
+export async function handleAnalyze(body: unknown, signal?: AbortSignal): Promise<ApiResult> {
   if (body === undefined) {
     return fail('SCHEMA_INVALID', '请求体不是合法 JSON', 400);
   }
@@ -120,6 +120,7 @@ export async function handleAnalyze(body: unknown): Promise<ApiResult> {
     if (req.mode === 'score') {
       const result = await analyzeImage({
         config,
+        signal,
         imageBase64: req.imageBase64,
         mimeType: req.mimeType,
         mode: 'score',
@@ -152,6 +153,7 @@ export async function handleAnalyze(body: unknown): Promise<ApiResult> {
 
     const result = await analyzeImage({
       config,
+      signal,
       imageBase64: req.imageBase64,
       mimeType: req.mimeType,
       userDescription: req.userDescription,

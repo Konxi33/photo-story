@@ -25,6 +25,8 @@ export interface AnalyzeImageParams {
   mimeType?: string;
   userDescription?: string;
   timeoutMs?: number;
+  /** 调用者取消时终止格式降级和补生成。 */
+  signal?: AbortSignal;
   /** 标题/叙事/字数风格与同批已用标题 */
   style?: AnalyzeStyleOptions;
   /**
@@ -59,7 +61,7 @@ export interface AnalyzeImageResult {
 /**
  * SDK 侧兜底超时（毫秒）。
  *
- * 真正的超时由 analyzeImage 每次请求传入的 AbortSignal.timeout(timeoutMs) 决定，
+ * 真正的超时由 analyzeImage 整次调用共用的 AbortController 决定，
  * 这里只防止请求永远挂着。以前写死 30000：用户在设置里调到 60/90/180 秒，
  * 30 秒仍会被 SDK 掐断并报 AI_TIMEOUT，随后按重试再跑一遍（双计费）。
  * 因此 SDK 超时必须不小于业务超时，取 Math.max(timeoutMs, 180000)。
@@ -125,11 +127,17 @@ function buildResponseFormat(
  */
 function isFormatUnsupported(error: unknown): boolean {
   if (!(error instanceof OpenAI.APIError)) return false;
-  return error.status === 400;
+  return error.status === 400 &&
+    (error.param === 'response_format' || /response.?format|json.?schema|json.?object|结构化输出|输出格式|响应格式/i.test(error.message));
 }
 
 function mapUpstreamError(error: unknown): AiServiceError {
   if (error instanceof AiServiceError) return error;
+
+  // SDK 的超时/取消异常继承 APIError，必须先于通用 HTTP 映射。
+  if (error instanceof Error && ['APIConnectionTimeoutError', 'APIUserAbortError', 'AbortError', 'TimeoutError'].includes(error.name)) {
+    return new AiServiceError('AI_TIMEOUT', '识别超时，可重试一次', 504, error);
+  }
 
   if (error instanceof OpenAI.APIError) {
     const status = error.status ?? 0;
@@ -195,13 +203,24 @@ export async function analyzeImage(params: AnalyzeImageParams): Promise<AnalyzeI
   const modes: ResponseFormatMode[] = ['json_schema', 'json_object', 'text'];
   const startedAt = Date.now();
 
+  const controller = new AbortController();
+  const onAbort = (): void => controller.abort(params.signal?.reason);
+  params.signal?.addEventListener('abort', onAbort, { once: true });
+  if (params.signal?.aborted) onAbort();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const checkAbort = (): void => {
+    if (params.signal?.aborted) throw new AiServiceError('INTERRUPTED', '生成已取消', 499);
+    if (controller.signal.aborted) throw new AiServiceError('AI_TIMEOUT', '识别超时，可重试一次', 504);
+  };
+  const usage: AnalyzeUsage = {};
   let lastError: unknown = null;
+  try {
 
   for (const mode of modes) {
     try {
       // 思考模式会吃掉 completion token，导致 content 为空；
       // 这里先按当前设置请求，空内容就自动关思考重试一次。
-      let thinkingEnabled = config.reasoning !== 'off';
+      let thinkingEnabled = (config.provider === 'deepseek' || config.baseURL.includes('api.deepseek.com')) && config.reasoning !== 'off';
       // 0.8.9：max_tokens 抬升档位。DeepSeek 的思考 token 和正文共用这个预算，
       // reasoning=low 时思考常常吃掉一大半，正文写到 700 字就被硬截断
       // （finish_reason='length'），JSON 缺右括号 → 整张照片报 JSON_PARSE。
@@ -214,6 +233,7 @@ export async function analyzeImage(params: AnalyzeImageParams): Promise<AnalyzeI
           ? config
           : { ...config, reasoning: 'off' as const };
 
+        checkAbort();
         completion = await client.chat.completions.create(
           {
             model: config.model,
@@ -230,9 +250,17 @@ export async function analyzeImage(params: AnalyzeImageParams): Promise<AnalyzeI
             // DeepSeek 的思考模式开关与强度（其他服务商不发送，避免 400）
             ...thinkingParams(effectiveConfig),
           },
-          { signal: AbortSignal.timeout(timeoutMs) },
+          { signal: controller.signal },
         );
 
+        checkAbort();
+        for (const [key, value] of [
+          ['promptTokens', completion.usage?.prompt_tokens],
+          ['completionTokens', completion.usage?.completion_tokens],
+          ['totalTokens', completion.usage?.total_tokens],
+        ] as const) {
+          if (value !== undefined) usage[key] = (usage[key] ?? 0) + value;
+        }
         const text = completion.choices[0]?.message?.content ?? '';
         const finish = completion.choices[0]?.finish_reason ?? null;
 
@@ -268,17 +296,14 @@ export async function analyzeImage(params: AnalyzeImageParams): Promise<AnalyzeI
 
       return {
         raw,
-        usage: {
-          promptTokens: completion?.usage?.prompt_tokens,
-          completionTokens: completion?.usage?.completion_tokens,
-          totalTokens: completion?.usage?.total_tokens,
-        },
+        usage,
         latencyMs: Date.now() - startedAt,
         model: completion?.model || config.model,
         temperature: config.temperature,
         responseFormat: mode,
       };
     } catch (error) {
+      checkAbort();
       lastError = error;
       if (mode !== 'text' && isFormatUnsupported(error)) continue;
       throw mapUpstreamError(error);
@@ -286,4 +311,8 @@ export async function analyzeImage(params: AnalyzeImageParams): Promise<AnalyzeI
   }
 
   throw mapUpstreamError(lastError);
+  } finally {
+    clearTimeout(timer);
+    params.signal?.removeEventListener('abort', onAbort);
+  }
 }

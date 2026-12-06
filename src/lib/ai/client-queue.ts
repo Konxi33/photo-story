@@ -22,6 +22,7 @@ import type {
 
 import { analyzePhotoLocally } from './client';
 import { buildBatchContextHint } from './batch-context';
+import { isNearDuplicate } from './polish';
 
 export interface BatchAnalyzeOptions {
   photos: Photo[];
@@ -98,6 +99,7 @@ export async function runBatchAnalysis(options: BatchAnalyzeOptions): Promise<Ba
     let lastError: PhotoError | null = null;
 
     while (attempt <= maxRetries) {
+      if (shouldStop()) break;
       attempt += 1;
       try {
         const asset = await AssetRepository.get(photo.id, 'ai');
@@ -114,7 +116,7 @@ export async function runBatchAnalysis(options: BatchAnalyzeOptions): Promise<Ba
 
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), timeoutMs);
-        let result;
+        let result: Awaited<ReturnType<typeof analyzePhotoLocally>>;
         try {
           result = await analyzePhotoLocally(photo.id, asset.blob, asset.mime, controller.signal, {
             titleStyle: style?.titleStyle,
@@ -139,6 +141,17 @@ export async function runBatchAnalysis(options: BatchAnalyzeOptions): Promise<Ba
         }
 
         if (result.ok) {
+          // 并发请求发出时尚不知道彼此的标题；在落库前按最新完成列表补检。
+          // 不二次 normalize（会重复校准评分），也不机械拼接标题制造假差异。
+          const generatedTitle = result.analysis.title;
+          if (usedTitles.some((title) => isNearDuplicate(title, generatedTitle))) {
+            result = { ...result, meta: { ...result.meta, warnings: [
+              ...(result.meta.warnings ?? []), '标题重复：与同批已完成照片的标题相同或近似，请检查或重新生成',
+            ] } };
+          }
+          // 先同步登记再 await 落库，避免同时返回的两个 worker 在写库期间互相看不见。
+          if (result.analysis.title) usedTitles.push(result.analysis.title);
+          if (result.analysis.story) usedStories.push(result.analysis.story);
           let persisted: Photo | null = null;
           try {
             persisted = await PhotoRepository.update(photo.id, {
@@ -165,19 +178,16 @@ export async function runBatchAnalysis(options: BatchAnalyzeOptions): Promise<Ba
             return;
           }
           succeeded += 1;
-          if (result.analysis.title) usedTitles.push(result.analysis.title);
-          // 0.9.2：正文也计入「这一批已经写过的」，供后一张数起手方式
-          if (result.analysis.story) usedStories.push(result.analysis.story);
           onPhotoSuccess(photo.id, result, persisted);
           return;
         }
 
         lastError = { ...result.error, attempts: attempt };
-        if (!result.error.retryable || attempt > maxRetries) break;
+        if (!result.error.retryable || attempt > maxRetries || shouldStop()) break;
         await sleep(backoff(attempt));
       } catch (error) {
         lastError = toPhotoError(error, attempt);
-        if (!lastError.retryable || attempt > maxRetries) break;
+        if (!lastError.retryable || attempt > maxRetries || shouldStop()) break;
         await sleep(backoff(attempt));
       }
     }

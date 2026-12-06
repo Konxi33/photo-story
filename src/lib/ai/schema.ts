@@ -3,6 +3,8 @@
 
 import { z } from 'zod';
 
+import { getStoryLength } from '@/config/styles';
+import { countStoryChars } from '@/lib/ai/story-length';
 import { polishAnalysis } from '@/lib/ai/polish';
 import { auditCopy, auditCopyConsistency, auditTitleBatch, repairStory } from '@/lib/ai/quality-gate';
 import type {
@@ -73,7 +75,6 @@ export const _assertTechniqueCompat: Assignable<TechniqueParsed, Technique> = tr
 export const _assertAnalysisCompat: Assignable<PhotoAnalysisParsed, PhotoAnalysis> = true;
 
 const TITLE_HARD_LIMIT = 20;
-const STORY_HARD_LIMIT = 300;
 const TAGS_HARD_LIMIT = 6;
 const TECHNIQUE_PLACEHOLDER = '（未识别）';
 const RAW_EXCERPT_LIMIT = 500;
@@ -181,11 +182,7 @@ export function normalizePhotoAnalysis(
     warnings.push('标题超过 ' + TITLE_HARD_LIMIT + ' 字，已截断');
   }
 
-  let story = input.story.trim();
-  if (story.length > STORY_HARD_LIMIT) {
-    story = story.slice(0, STORY_HARD_LIMIT);
-    warnings.push('故事超过 ' + STORY_HARD_LIMIT + ' 字，已截断');
-  }
+  const story = input.story.trim();
 
   const technique = { ...input.technique };
   for (const key of TECHNIQUE_KEYS) {
@@ -275,8 +272,12 @@ export function normalizePhotoAnalysis(
   // 不新增一个字；删完要么字数是负增长、要么问题数严格变少，否则退回原文。
   // 改成功的，仍然按「文案自检：」报到 warnings，并注明这一条已经自动改过了 ——
   // 用户既能看见问题，也知道系统动过手。
-  const repaired = repairStory(polished.analysis.story);
+  const storyRange = getStoryLength(options.storyLength);
+  const repaired = repairStory(polished.analysis.story, { minChars: storyRange.min });
   const finalStory = repaired.changed ? repaired.story : polished.analysis.story;
+  if (countStoryChars(finalStory) < storyRange.min) {
+    warnings.push('故事短于设定的 ' + storyRange.min + ' 字下限，已保留原文，请检查或重新生成');
+  }
   const finalAnalysis: PhotoAnalysis = { ...polished.analysis, story: finalStory };
 
   const audit = auditCopy(
@@ -397,14 +398,22 @@ function extractJsonText(raw: string): string | null {
 
   const start = text.indexOf('{');
   if (start === -1) return null;
-  const end = text.lastIndexOf('}');
-  if (end <= start) {
-    // 0.8.9：没有右括号 = 模型被 length 截断。以前这里直接回 null，
-    // 「输出太长」就被报成「响应里找不到 JSON 对象」，看不出真因。
-    // 截断的 JSON 在开头部分仍然是有效内容，交给 repairJson 补一次。
-    return text.slice(start);
+  // 找根对象的闭合边界，忽略字符串中的括号。缺根右括号时保留整个尾部，
+  // 不能退到最近一个嵌套对象的右括号，否则其后的完整字段也会被丢掉。
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+    } else if (ch === '"') inString = true;
+    else if (ch === '{') depth += 1;
+    else if (ch === '}' && --depth === 0) return text.slice(start, i + 1);
   }
-  return text.slice(start, end + 1);
+  return text.slice(start);
 }
 
 /** 扫一遍已输出的 JSON 片段，返回还需要补哪些闭合符号；结构不合法时回 null。 */
@@ -537,6 +546,9 @@ export function parsePhotoAnalysis(
     };
   }
 
+  if (!result.data.title && !result.data.story) {
+    return { ok: false, error: { code: 'SCHEMA_INVALID', message: '标题和正文均为空', raw: excerpt(raw) } };
+  }
   const normalized = normalizePhotoAnalysis(result.data as PhotoAnalysis, options);
   const warnings = truncated
     ? [...normalized.warnings, '模型输出被长度上限截断，这一页的拍摄手法/标签等段落可能不完整（可以重试这一张）']

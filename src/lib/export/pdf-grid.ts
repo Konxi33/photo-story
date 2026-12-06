@@ -30,6 +30,7 @@ import { bodyFontOption, headFontOption } from './bookStyle';
 import { blockNeedCm, titlePtOf, type ItemPlan } from './layout';
 import { folioText } from './pdf-design';
 import { tidyParam } from './params';
+import { requireCompleteText } from './text-integrity';
 import {
   PT_TO_MM,
   fitText,
@@ -245,6 +246,9 @@ function paragraphHtml(
   opts: { firstIndentEm?: number; align?: 'justify' | 'left' } = {},
 ): string {
   const { text, trackingEm, lines } = paragraph(raw, widthMm, heightMm, font, opts);
+  // 已经过自动让位/缩字号/重排，仍放不下正文时不能把截短文本当成成功导出。
+  // 图注、标签等摘要块保留原有收短语义。
+  if (cls === 'story') requireCompleteText(raw, text, 'PDF 正文');
   if (!text) return '';
   const track = trackingEm !== 0 ? `;letter-spacing:${trackingEm}em` : '';
   // 字号直接写死成测量时用的磅值：`.gitem` 的 font-size 是规划字号，而图注要小一号，
@@ -414,6 +418,7 @@ function blockInner(plan: ItemPlan, pt: number, ctx: ItemContext): string {
       const titlePt = titlePtOf(pt);
       const font = makeFont(ctx.sans, titlePt, titlePt * 1.3, 600, 0.02);
       const { text, trackingEm } = paragraph(raw, innerW, innerH, font);
+      requireCompleteText(raw, text, `PDF 第 ${ctx.index} 张照片标题`);
       if (!text) return '';
       const track = trackingEm !== 0 ? `;letter-spacing:${trackingEm}em` : '';
       return `<h2 style="line-height:1.3;font-size:${titlePt.toFixed(2)}pt${track}">${escapeHtml(text)}</h2>`;
@@ -608,6 +613,12 @@ export function buildGridPhotoPage(params: GridPageParams): string {
       : null;
   const useFlow = Boolean(flow && flow.fits && flow.cells.length > 0);
   const cells: (CanvasCell | PhotoFlowCell)[] = useFlow && flow ? flow.cells : plan.cells;
+
+  for (const cell of cells) {
+    if ((cell.id === 'story' || cell.id === 'title') && cell.topCm + cell.heightCm > pageHeightCm + 0.02) {
+      throw new Error(`PDF 第 ${index} 张照片${cell.id === 'story' ? '正文' : '标题'}超出页底，已停止导出以免丢字。请减少同页积木或改用更大纸张后重试。`);
+    }
+  }
 
   const ctx: ItemContext = {
     photo,

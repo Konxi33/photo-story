@@ -53,7 +53,7 @@ function apiRoutes(api) {
       GET: () => api.handleSystemInfo(),
     },
     '/api/analyze': {
-      POST: (body) => api.handleAnalyze(body),
+      POST: (body, signal) => api.handleAnalyze(body, signal),
     },
     '/api/export-audit': {
       POST: (body) => api.handleExportAudit(body),
@@ -107,7 +107,7 @@ async function handleApi(request, pathname, routes) {
   }
 
   try {
-    const result = await runner(body);
+    const result = await runner(body, request.signal);
     return new Response(result.body, {
       status: result.status,
       headers: { ...result.headers, 'Cache-Control': result.headers['Cache-Control'] || 'no-store' },

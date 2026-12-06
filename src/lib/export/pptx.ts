@@ -38,6 +38,7 @@ import {
   makeFont,
   measureLines,
   normalizeText,
+  wrapDetail,
 } from './text-measure';
 
 /**
@@ -181,13 +182,13 @@ function fitBox(
  * 15% 以上，PowerPoint 里文字就漫过 `h` 压到下一块上（用户看到的「文字叠在一起」）。
  * 这里跟 PDF/Word 走同一套测量口径，估计即所见。
  */
-function textInches(text: string, sizePt: number, widthIn: number, lineMult = 1.25): number {
+function textInches(text: string, sizePt: number, widthIn: number, lineMult = 1.25, family = 'serif', weight = 400): number {
   const clean = normalizeText(text);
   if (!clean) return 0;
   const lines = measureLines(
     clean,
     Math.max(8, widthIn * 25.4 - WRAP_SAFE_MM),
-    makeFont('serif', sizePt, sizePt * lineMult),
+    makeFont(family, sizePt, sizePt * lineMult, weight),
   );
   return (lines * sizePt * lineMult) / 72;
 }
@@ -209,26 +210,28 @@ interface FittedBlock {
  * 1. 先在 size..minSize 之间找能把整段放下（不截断）的最大字号；
  * 2. 最小字号还放不下，就按整句丢尾 + 省略号（fitText 的规则），保证绝不漫出框。
  */
-function fitBlock(
+export function fitPptBlock(
   text: string,
   sizePt: number,
   widthIn: number,
   maxHeightIn: number,
   minSize = 8,
   lineMult = 1.25,
+  family = 'serif',
+  weight = 400,
 ): FittedBlock {
   const clean = normalizeText(text);
   const widthMm = Math.max(8, widthIn * 25.4 - WRAP_SAFE_MM);
   if (!clean || maxHeightIn <= 0.05) {
-    return { text: clean, size: sizePt, height: 0, truncated: true };
+    return { text: '', size: sizePt, height: 0, truncated: Boolean(clean) };
   }
-  let size = sizePt;
+  let size = Math.max(minSize, sizePt);
   while (size > minSize) {
-    const h = textInches(clean, size, widthIn, lineMult);
+    const h = textInches(clean, size, widthIn, lineMult, family, weight);
     if (h <= maxHeightIn) return { text: clean, size, height: h, truncated: false };
-    size -= 0.5;
+    size = Math.max(minSize, size - 0.5);
   }
-  const fit = fitText(clean, widthMm, maxHeightIn * 25.4, makeFont('serif', size, size * lineMult));
+  const fit = fitText(clean, widthMm, maxHeightIn * 25.4, makeFont(family, size, size * lineMult, weight));
   return {
     text: fit.text,
     size,
@@ -252,6 +255,7 @@ function planFullBand(
   sub: string,
   fontScale: number,
   bandW: number,
+  fitBlock: typeof fitPptBlock = fitPptBlock,
 ): { height: number; titleFitted: FittedBlock; subFitted: FittedBlock } {
   const titleW = bandW - bandW * 0.42 - 0.3;
   const titleFitted = fitBlock(title, 21 * fontScale, titleW, 0.78, 13, 1.1);
@@ -259,6 +263,24 @@ function planFullBand(
   const need = 0.14 + titleFitted.height + 0.12 + subFitted.height + 0.2;
   const height = Math.max(FULL_BAND_MIN_H, Math.min(FULL_BAND_MAX_H, need));
   return { height, titleFitted, subFitted };
+}
+
+/** 续页按整行分段，不加省略号、不丢尾字，码点切分避免拆开 emoji。 */
+export function splitPptText(text: string, widthIn: number, heightIn: number, sizePt: number, family: string): string[] {
+  const clean = normalizeText(text);
+  if (!clean) return [];
+  const linesPerPage = Math.floor(heightIn * 72 / (sizePt * LINE_BODY));
+  if (linesPerPage < 1) throw new Error('PPT 续页文字区域不足一行');
+  const chars = Array.from(clean);
+  const wrapped = wrapDetail(clean, widthIn * 25.4 - WRAP_SAFE_MM, makeFont(family, sizePt, sizePt * LINE_BODY));
+  const pages: string[] = [];
+  let start = 0;
+  for (let line = linesPerPage - 1; line < wrapped.ends.length + linesPerPage - 1; line += linesPerPage) {
+    const end = wrapped.ends[Math.min(line, wrapped.ends.length - 1)];
+    pages.push(chars.slice(start, end).join(''));
+    start = end;
+  }
+  return pages;
 }
 
 // ── 0.9.4：book 版式右栏改成「整栏一个字号」──────────────────────────────
@@ -476,7 +498,7 @@ function planBookType(
     for (const { list } of cols) {
       for (const item of list) {
         if (!item.isTitle) continue;
-        const fitted = fitBlock(
+        const fitted = fitPptBlock(
           item.text,
           Math.min(item.fontPt, TITLE_PT_MAX),
           item.boxW,
@@ -534,6 +556,30 @@ export async function exportToPptx(
   pptx.layout = layout;
   pptx.author = '照片故事';
   pptx.title = project.name;
+  let continuationCount = 0;
+  const appendTextPages = (texts: Iterable<string>, photoId: string, label: string) => {
+    for (const text of texts) {
+      const size = 14;
+      const width = SLIDE_W - MARGIN * 2;
+      const height = SLIDE_H - MARGIN * 2 - 0.65;
+      const chunks = splitPptText(text, width, height - 0.15, size, bodyFontOption(settings?.bodyFont).css);
+      chunks.forEach((chunk, index) => {
+        const continuation = pptx.addSlide();
+        continuation.background = { color: paper };
+        continuation.addText(`${label} · 全文 ${index + 1}/${chunks.length}`, {
+          x: MARGIN, y: MARGIN, w: width, h: 0.3, margin: 0,
+          fontSize: 10, fontFace: FACES.body, color: ink.soft,
+        });
+        continuation.addText(chunk, {
+          x: MARGIN, y: MARGIN + 0.65, w: width, h: height, margin: 0,
+          fontSize: size, fontFace: FACES.body, color: ink.body,
+          lineSpacingMultiple: LINE_BODY, valign: 'top',
+        });
+        recordSlide({ photoId, blocks: ['story'], dropped: [], fill: 0.8, note: '全文续页（保留超出版面的原文）' });
+        continuationCount += 1;
+      });
+    }
+  };
 
   const cover = pptx.addSlide();
   cover.background = { color: paper };
@@ -684,27 +730,26 @@ export async function exportToPptx(
   };
   const coverTextX = MARGIN * 1.4;
   const coverTextW = SLIDE_W - coverTextX * 2;
-  const coverTitleSize = Math.round(Math.min(44, Math.max(26, 40 * fontScale)));
-  const coverTitleH = Math.min(
-    1.5,
-    Math.max(0.62, textInches(project.name, coverTitleSize, coverTextW, 1.12) + 0.06),
-  );
+  const coverTitle = fitPptBlock(project.name, Math.round(Math.min(44, Math.max(26, 40 * fontScale))),
+    coverTextW, 1.44, 16, 1.12, headFontOption(settings?.headFont).css, 700);
+  const coverTitleH = Math.max(0.62, coverTitle.height + 0.06);
   const coverMetaY = SLIDE_H - MARGIN * 1.6 - 0.3;
   const coverTitleY = coverMetaY - coverTitleH - 0.42;
   const scrimTop = Math.max(SLIDE_H * 0.5, coverTitleY - 0.5);
   scrim(cover, { x: 0, y: scrimTop, w: SLIDE_W, h: SLIDE_H - scrimTop }, 38);
 
-  cover.addText(project.name, {
+  cover.addText(coverTitle.text, {
     x: coverTextX,
     y: coverTitleY,
     w: coverTextW,
     h: coverTitleH,
-    fontSize: coverTitleSize,
+    fontSize: coverTitle.size,
+    margin: 0,
+    lineSpacingMultiple: 1.12,
     bold: true,
     color: 'FFFFFF',
     fontFace: FACES.head,
     valign: 'bottom',
-    charSpacing: 1,
   });
 
   // 0.9.0：封面字号阶梯 40 / 12 / 9。以前副行 13、元信息 11，只差 2pt，
@@ -739,6 +784,8 @@ export async function exportToPptx(
     },
   );
 
+  if (coverTitle.truncated) appendTextPages([project.name], '', '书名');
+
   // 满版版式：底部留一条纸色说明带，图片按「填满图片区」的比例中心裁切（画册跨页的做法）。
   // 不再用半透明形状压字 —— pptxgenjs 的 ShapeType 在部分构建里拿不到，靠形状压字不可靠。
   // 0.9.0：带高改成按每页内容现算（planFullBand），这里只留图片区的默认高度。
@@ -759,6 +806,20 @@ export async function exportToPptx(
   for (const photo of photos) {
     const a = photo.status === 'success' ? photo.analysis : undefined;
     const titleText = (a?.title || photo.fileName || '').trim();
+    // 快捷版式可保留摘要，但被缩短的原文紧跟在照片后续页，不能只导出省略号。
+    const overflowTexts = new Set<string>();
+    const measureBlock: typeof fitPptBlock = (text, size, width, height, min = 8, line = 1.25) => {
+      const isTitle = text === titleText;
+      const fitted = fitPptBlock(text, size, width, Math.max(0, height - 0.08), min, line,
+        isTitle ? headFontOption(settings?.headFont).css : bodyFontOption(settings?.bodyFont).css,
+        isTitle ? 700 : 400);
+      return fitted;
+    };
+    const fitBlock: typeof fitPptBlock = (...args) => {
+      const fitted = measureBlock(...args);
+      if (fitted.truncated && normalizeText(args[0])) overflowTexts.add(normalizeText(args[0]));
+      return fitted;
+    };
     const paramLine = paramLineInline(a?.params);
     const storyText = (a?.story ?? '').trim();
     const scoreLine = a?.score
@@ -822,7 +883,7 @@ export async function exportToPptx(
     // 这样标题不会被说明带截成省略号，短标题也不会白丢图片高度。
     const fullBand =
       layoutId === 'full'
-        ? planFullBand(titleText, storyText || tagLine, fontScale, SLIDE_W - MARGIN * 2)
+        ? planFullBand(titleText, storyText || tagLine, fontScale, SLIDE_W - MARGIN * 2, measureBlock)
         : null;
     const fullImgBoxH = fullBand
       ? Math.max(2.2, SLIDE_H - MARGIN * 2 - fullBand.height - 0.22)
@@ -842,13 +903,18 @@ export async function exportToPptx(
                 author: settings.watermarkAuthor,
                 params: photo.analysis?.params,
               });
+        // book 版式：planSlide 已经把图块撑成「格子即取景框」，导出时按同一个宽高比
+        // 中心裁切 —— 否则 addImage 同时给 w/h 会把照片拉变形（0.9.4.2 实测圆变椭圆）。
+        const bookAspect =
+          layoutId === 'book' && plan?.image && plan.image.h > 0.2
+            ? plan.image.w / plan.image.h
+            : undefined;
         encoded = await encodeImageForDocx(
           framed,
           edge,
           framed === asset.blob ? photo.id : photo.id + ':frame',
-          // 只有「满版」版式要按框裁；跟着排版台排的版面是按原比例放进去、在格子里居中，
-          // 裁掉构图反而把用户在排版台上定好的取景毁掉。
-          layoutId === 'full' ? fullImgW / fullImgBoxH : undefined,
+          // 满版按说明带让出的高度裁；book 按图块本身裁；分栏版式保持原比例居中。
+          layoutId === 'full' ? fullImgW / fullImgBoxH : bookAspect,
         );
       }
     } catch {
@@ -857,6 +923,7 @@ export async function exportToPptx(
 
     const slide = pptx.addSlide();
     slide.background = { color: paper };
+    if (!plan) recordSlide({ photoId: photo.id, blocks: ['image', 'title', 'story'], dropped: [], fill: 0.8 });
 
     if (layoutId === 'book' && plan) {
       // ── 跟着排版台排（0.8.8）────────────────────────────────────────
@@ -884,9 +951,17 @@ export async function exportToPptx(
 
       for (const list of groupBookColumns(items).values()) {
         const first = list[0];
-        const last = list[list.length - 1];
-        const canvasBudget = last.y + last.h - first.y;
-        const budget = Math.max(canvasBudget, PAGE_BOTTOM - first.y);
+        // 0.9.4.2：画布只保证块与块之间不重叠，不保证文字不压在照片上 ——
+        // 图片被撑满自己的格子后底边会往下走，而栏的起点还停在旧位置，
+        // 实测 16:9 slide-full 每页标题都压在照片上 0.5in。这里与图片横向相交的栏
+        // 一律从图片底边往下起排。
+        const imageBottom = imageBox ? imageBox.y + imageBox.h : 0;
+        const hitsImage =
+          imageBox !== undefined &&
+          list.some((item) => item.x < imageBox.x + imageBox.w - 0.01 && item.x + item.boxW > imageBox.x + 0.01);
+        const startY = Math.max(first.y, hitsImage ? imageBottom + GAP_BASE : 0);
+        // 画布越过页底不能反过来扩张物理画幅。
+        const budget = Math.max(0, PAGE_BOTTOM - startY);
         let sum = 0;
         let titleGap = 0;
         let gaps = 0;
@@ -917,13 +992,19 @@ export async function exportToPptx(
           Math.max(BODY_PT_MIN * 0.8, (item.isTitle ? titlePt : bodyPt) * columnScale);
         const laidGap = room >= 0 ? gap : GAP_BASE;
 
-        let cursor = first.y;
+        let cursor = startY;
         for (const item of list) {
           const size = sizeOf(item);
           const lineMult = item.isTitle ? LINE_TITLE : LINE_BODY;
           const labelH = item.inline ? 0 : item.labelH;
           const bodyText = item.inline && item.label ? item.label + '　' + item.text : item.text;
-          const blockH = Math.max(0.12, textInches(bodyText, size, item.boxW, lineMult) * PLACE_SLACK);
+          const blockH = Math.max(0.12, textInches(bodyText, size, item.boxW, lineMult,
+            item.isTitle ? headFontOption(settings?.headFont).css : bodyFontOption(settings?.bodyFont).css,
+            item.isTitle ? 700 : 400) * PLACE_SLACK);
+          if (cursor + labelH + blockH > PAGE_BOTTOM) {
+            overflowTexts.add(normalizeText(bodyText));
+            continue;
+          }
           if (!item.inline && item.label) {
             slide.addText(item.label, {
               x: item.x,
@@ -1023,6 +1104,7 @@ export async function exportToPptx(
       const techBlock = techLines ? fitBlock(techLines, 8.5 * fontScale, textW, 2.2, 7.5, 1.25) : null;
       const techH = techBlock?.text ? techBlock.height + 0.3 : 0;
       const storyMaxH = bottom - cursor - footerH - techH - (footerH > 0 ? 0.34 : 0);
+      if (storyText && storyMaxH <= 0.5) overflowTexts.add(normalizeText(storyText));
       if (storyText && storyMaxH > 0.5) {
         // 从大字号往下试：内容少就往大排（放映时好读），内容多自动缩到 9pt，
         // 都不会超过 storyMaxH —— 这是印刷/画册里的「撑满一栏」规则。
@@ -1133,6 +1215,7 @@ export async function exportToPptx(
       const storyW = bandW * 0.6;
       const sideW = bandW - storyW - 0.45;
       const availH = SLIDE_H - MARGIN - cursor;
+      if (storyText && availH <= 0.4) overflowTexts.add(normalizeText(storyText));
       if (storyText && availH > 0.4) {
         const story = fitBlock(storyText, 11 * fontScale, storyW, availH, 9, 1.3);
         if (story.text) {
@@ -1152,6 +1235,7 @@ export async function exportToPptx(
         }
       }
       const sideText = [scoreLine, techLines, tagLine].filter(Boolean).join('\n\n');
+      if (sideText && availH <= 0.4) overflowTexts.add(normalizeText(sideText));
       if (sideText && availH > 0.4) {
         const side = fitBlock(sideText, 8.5 * fontScale, sideW, availH, 7.5, 1.2);
         if (side.text) {
@@ -1173,7 +1257,7 @@ export async function exportToPptx(
     } else {
       // ── 满版大图 + 纸色说明带（画册跨页）────────────────────────────
       // 0.9.0：说明带高度由 planFullBand 现算，图片区跟着变 —— 标题不再被截成省略号。
-      const band = fullBand ?? planFullBand(titleText, storyText || tagLine, fontScale, SLIDE_W - MARGIN * 2);
+      const band = fullBand ?? planFullBand(titleText, storyText || tagLine, fontScale, SLIDE_W - MARGIN * 2, measureBlock);
       const imgBox = { x: MARGIN, y: MARGIN, w: fullImgW, h: fullImgBoxH };
       if (encoded) {
         // encoded 已按图片区的比例裁好，直接铺满，不留 letterbox
@@ -1194,6 +1278,7 @@ export async function exportToPptx(
       const metaW = bandW * 0.42;
       const titleW = bandW - metaW - 0.3;
       const title = band.titleFitted;
+      if (title.truncated) overflowTexts.add(normalizeText(titleText));
       if (title.text) {
         slide.addText(title.text, {
           // 与 fitBlock 的有效宽高一致，避免 PowerPoint 默认内边距造成额外换行。
@@ -1233,6 +1318,7 @@ export async function exportToPptx(
       // 说明带最后一行：故事开头一句（放得下多少写多少，绝不越过页面底边）
       const subY = bandY + 0.14 + title.height + 0.12;
       const subRoom = SLIDE_H - MARGIN - subY;
+      if (subRoom <= 0.24 && (storyText || tagLine)) overflowTexts.add(normalizeText(storyText || tagLine));
       if (subRoom > 0.24) {
         const sub = fitBlock(storyText || tagLine, 9 * fontScale, bandW, subRoom, 7.5, 1.25);
         if (sub.text) {
@@ -1253,6 +1339,13 @@ export async function exportToPptx(
       }
     }
 
+    if (overflowTexts.size > 0) {
+      slide.addText('超出文字的全文见后续页', {
+        x: MARGIN, y: SLIDE_H - 0.28, w: SLIDE_W - MARGIN * 2, h: 0.18,
+        fontSize: 8, fontFace: FACES.body, color: ink.soft, margin: 0, align: 'right',
+      });
+      appendTextPages(overflowTexts, photo.id, `照片 ${done + 1}`);
+    }
     done += 1;
     onProgress?.(done, photos.length);
   }
@@ -1265,7 +1358,7 @@ export async function exportToPptx(
     photoCount: photos.length,
   });
   // 0.9.2：阶段分开报 —— 生成 blob、写动效 XML、存盘，任一步失败用户能看出卡在哪
-  onStage?.('rendering', '正在生成幻灯片…', `${photos.length} 页文字与图片落到版面上`);
+  onStage?.('rendering', '正在生成幻灯片…', `${photos.length + 1 + continuationCount} 页（含封面与 ${continuationCount} 页全文续页）`);
   const blob = (await pptx.write({ outputType: 'blob' })) as Blob;
   // 0.9.1：动效后处理 —— pptxgenjs 没有转场/动画 API，只能拆 zip 改 XML 再打回去
   const motionLevel = settings?.pptMotion ?? DEFAULT_MOTION_LEVEL;

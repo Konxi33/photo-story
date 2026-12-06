@@ -57,8 +57,13 @@ export async function analyzePhotoLocally(
   // 同时把模型家族传进去，不同模型的分先校准到同一把尺（见 score/calibrate.ts）。
   if (result.ok && result.analysis.score) {
     const family = modelFamily(undefined, result.meta.model);
-    const refined = await refineScore(result.analysis.score, imageBlob, family);
-    return { ...result, analysis: { ...result.analysis, score: refined.score } };
+    try {
+      const refined = await refineScore(result.analysis.score, imageBlob, family);
+      return { ...result, analysis: { ...result.analysis, score: refined.score } };
+    } catch {
+      // 像素评估失败不能丢弃已经生成的标题、正文和模型评分。
+      return { ...result, meta: { ...result.meta, warnings: [...(result.meta.warnings ?? []), '本地像素评分未完成，已保留模型评分'] } };
+    }
   }
   return result;
 }
@@ -92,6 +97,7 @@ export async function scorePhotoLocally(
   }
 
   let response: Response;
+  let text: string;
   try {
     response = await fetch(API_ROUTES.analyze, {
       method: 'POST',
@@ -100,14 +106,14 @@ export async function scorePhotoLocally(
       signal,
       cache: 'no-store',
     });
+    text = await response.text();
   } catch (error) {
-    if (error instanceof DOMException && error.name === 'AbortError') {
+    if (signal?.aborted || (error instanceof Error && ['AbortError', 'TimeoutError'].includes(error.name))) {
       return { ok: false, error: makeError('AI_TIMEOUT', PHOTO_ERROR_LABELS.AI_TIMEOUT, true) };
     }
     return { ok: false, error: makeError('NETWORK', PHOTO_ERROR_LABELS.NETWORK, true) };
   }
 
-  const text = await response.text();
   try {
     const parsed = JSON.parse(text) as ScoreResult;
     if (parsed && typeof parsed === 'object' && 'ok' in parsed) {
@@ -156,6 +162,7 @@ export async function judgePhotoLocally(
   }
 
   let response: Response;
+  let text: string;
   try {
     response = await fetch(API_ROUTES.analyze, {
       method: 'POST',
@@ -164,14 +171,14 @@ export async function judgePhotoLocally(
       signal,
       cache: 'no-store',
     });
+    text = await response.text();
   } catch (error) {
-    if (error instanceof DOMException && error.name === 'AbortError') {
+    if (signal?.aborted || (error instanceof Error && ['AbortError', 'TimeoutError'].includes(error.name))) {
       return { ok: false, error: makeError('AI_TIMEOUT', PHOTO_ERROR_LABELS.AI_TIMEOUT, true) };
     }
     return { ok: false, error: makeError('NETWORK', PHOTO_ERROR_LABELS.NETWORK, true) };
   }
 
-  const text = await response.text();
   try {
     const parsed = JSON.parse(text) as ScoreResult;
     if (parsed && typeof parsed === 'object' && 'ok' in parsed) return parsed;
@@ -196,6 +203,7 @@ async function postAnalyze(
   signal?: AbortSignal,
 ): Promise<AnalyzeResult> {
   let response: Response;
+  let text: string;
   try {
     response = await fetch(API_ROUTES.analyze, {
       method: 'POST',
@@ -204,14 +212,14 @@ async function postAnalyze(
       signal,
       cache: 'no-store',
     });
+    text = await response.text();
   } catch (error) {
-    if (error instanceof DOMException && error.name === 'AbortError') {
+    if (signal?.aborted || (error instanceof Error && ['AbortError', 'TimeoutError'].includes(error.name))) {
       return { ok: false, error: makeError('AI_TIMEOUT', PHOTO_ERROR_LABELS.AI_TIMEOUT, true) };
     }
     return { ok: false, error: makeError('NETWORK', PHOTO_ERROR_LABELS.NETWORK, true) };
   }
 
-  const text = await response.text();
 
   try {
     const parsed = JSON.parse(text) as AnalyzeResult;

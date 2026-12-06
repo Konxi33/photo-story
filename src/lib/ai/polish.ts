@@ -61,34 +61,6 @@ const TITLE_POISON = [
   '浅吟',
 ];
 
-/** 软词替换：这些词一出现，句子立刻变「文案」。能做等义替换的就替换。 */
-const SOFT_REPLACEMENTS: [RegExp, string][] = [
-  [/仿佛/g, '像'],
-  [/宛如/g, '像'],
-  [/犹如/g, '像'],
-  [/似乎有点/g, '有点'],
-  [/不禁让人想起/g, '让人想起'],
-  [/不由得/g, ''],
-  [/让人不禁/g, '让人'],
-  [/在这一瞬间/g, '那一会儿'],
-  [/这一刻/g, '这会儿'],
-  [/定格了/g, '停住了'],
-  [/定格在/g, '停在'],
-  [/定格/g, '停住'],
-];
-
-/** 公文腔 / AI 结构词：整段删掉比替换好，因为它们几乎总是废句的起手 */
-const CLICHE_PHRASES = [
-  '值得一提的是',
-  '不容忽视的是',
-  '不难发现',
-  '可以看出',
-  '整体来看',
-  '总的来说',
-  '综上所述',
-  '给人一种',
-];
-
 /** 句首的「报幕词」，删掉直接从具体东西写起 */
 /**
  * 构图分析的起笔：「从左下角切上来」「从画面左下角升上来」「斜线压住画面」「占据右下」。
@@ -118,12 +90,12 @@ export function isCompositionOpening(sentence: string): boolean {
 const PHOTO_PROCESS = [
   /按(?:下|了)?快门/,
   /快门(?:声|响|咔)/,
-  /退(?:了)?[一两二三四五六七八九十几]{0,3}步/,
-  /(?:蹲|跪|趴|踮)[了下来着]*[^。！？]{0,6}(?:拍|按|取|等)/,
+  /退(?:了)?[一两二三四五六七八九十几]{0,3}步[^。！？]{0,12}(?:拍摄|拍照|快门|取景|相机)/,
+  /(?:蹲|跪|趴|踮)[了下来着]*[^。！？]{0,6}(?:拍摄|拍照|按快门|取景)/,
   /举起相机|端起相机|放下相机/,
   /(?:收|装|放)进(?:画面|框|取景框|镜头)/,
   /取景框|取景器/,
-  /把[^。！？]{0,12}收进/,
+  /把[^。！？]{0,12}收进(?:画面|取景框|镜头)/,
   /镜头(?:往前|往后|拉近|推近|压低|抬高)/,
   /等[^。！？]{0,12}才(?:按|拍)/,
   /才按(?:下)?(?:快门)?。?$/,
@@ -498,79 +470,9 @@ export function polishStory(raw: string): { story: string; notes: PolishNote[] }
     }
   }
 
-  for (const [pattern, replacement] of SOFT_REPLACEMENTS) {
-    if (pattern.test(story)) {
-      story = story.replace(pattern, replacement);
-      notes.push({ field: 'story', from: original, to: story, reason: '软化词替换' });
-      pattern.lastIndex = 0;
-    }
-  }
-
-  // 万能抒情词在正文里不留：它们几乎总是形容词位置上的填充物（「时光的美好」「岁月的痕迹」）
-  const beforePoison = story;
-  story = story
-    .replace(/(时光|岁月|流年|光阴)的/g, '')
-    .replace(/(时光|岁月|流年|光阴|治愈|氛围感|高级感|故事感)/g, '');
-  if (story !== beforePoison) {
-    notes.push({ field: 'story', from: beforePoison, to: story, reason: '删掉万能抒情词' });
-  }
-
-  for (const phrase of CLICHE_PHRASES) {
-    if (!story.includes(phrase)) continue;
-    const before = story;
-    // 只摘掉套话本身，不整句删 —— 整句删会把「值得一提的是，画面里的车流很多」
-    // 这种句子连着事实一起删掉，实测能删成空字符串。
-    story = story.replace(new RegExp(phrase + '[是，,]{0,2}', 'g'), '');
-    notes.push({ field: 'story', from: before, to: story, reason: '删掉套话「' + phrase + '」' });
-  }
-
-  // 0.8.10：把构图分析的起笔摘掉（提示词已禁，模型偶尔还会写）
-  const sentences = story.split(/(?<=[。！？])/).map((s) => s.trim()).filter(Boolean);
-  let droppedComposition = 0;
-  while (sentences.length > 1 && isCompositionOpening(sentences[0]!)) {
-    sentences.shift();
-    droppedComposition += 1;
-  }
-  if (droppedComposition > 0) {
-    story = sentences.join('');
-    notes.push({
-      field: 'story',
-      from: original,
-      to: story,
-      reason: `去掉开头的构图分析（${String(droppedComposition)} 句）`,
-    });
-  }
-
-  // 0.8.10：拍摄过程的句子整句删掉 —— 获奖图注从不写「我在拍」。
-  // 提示词 v15 已禁，但模型仍会写「我退了两步把两座塔收进框」「我在原地站了一会儿，
-  // 等一辆过路的车走远，才按快门」，这类句子既不是画面也不给信息，是最响的机器味。
-  const body = story.split(/(?<=[。！？])/).map((s) => s.trim()).filter(Boolean);
-  const withoutShooting = body.filter((s) => !isPhotoProcess(s));
-  if (withoutShooting.length >= 2 && withoutShooting.length !== body.length) {
-    story = withoutShooting.join('');
-    notes.push({
-      field: 'story',
-      from: original,
-      to: story,
-      reason: `删掉拍摄过程叙述（${String(body.length - withoutShooting.length)} 句）`,
-    });
-  }
-
-  // 摘完套话后可能留下残句（「，画面里的车流很多」），清掉开头的标点与短残句
-  story = story.replace(/^[，、；。]+/, '');
-  const kept = story
-    .split('。')
-    .map((s) => s.trim())
-    .filter((s) => s.length >= 4);
-  if (kept.length > 0) story = kept.join('。') + '。';
-  else return { story: unifyPunctuation(original.replace(/\s+/g, '')).trim(), notes };
-
-  // 「进行拍摄」「进行观察」→「拍摄」「观察」
-  story = story.replace(/进行([\u4e00-\u9fa5]{2})/g, '$1');
-  story = unifyPunctuation(story);
-  story = story.replace(/\s+/g, '');
-
-  if (story.length > 0 && !/[。？！…]$/.test(story)) story += '。';
+  // 语义判断只用于自检：逐词替换会改掉不确定程度，整句删除会丢画面事实。
+  // 保留短句、专名、引语和原有英文空格；正文长度统一交给 fitStoryToRange。
+  story = unifyPunctuation(story).trim();
 
   return { story: story.trim(), notes };
 }

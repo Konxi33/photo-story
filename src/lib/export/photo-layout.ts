@@ -655,7 +655,7 @@ export function planPhotoFlow(input: PhotoFlowInput): PhotoFlowPlan {
   // B 档：附注让光了还装不下（页面内容实在太多）。这时宁可字号小一点，也不删正文类内容：
   // 「拍摄手法 / 参数」突然从页面消失，比字小一档更像排坏了。
   const base2 = cands.slice().sort((a, b) => a.drops - b.drops || b.fontPt - a.fontPt || b.figureH - a.figureH)[0]!;
-  return emit(base2);
+  if (base2) return emit(base2);
 
   // 让到底都装不下：标 fits:false，调用方退回画布几何
   const last = arrange(input, {
