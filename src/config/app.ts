@@ -93,7 +93,12 @@ export const DOC_IMAGE_EDGES = {
 } as const;
 
 export const COVER_IMAGE_EDGE = 1400 as const;
-export const OVERVIEW_THUMB_EDGE = 400 as const;
+/**
+ * 0.9.4.1：总览缩略图从 400 提到 640。
+ * 以前缩略图固定印 4.9cm 宽，400px 够用；现在少图时缩略图会放大到 8cm，
+ * 400px 在 8cm 上只有 ~127dpi，打印发糊。640px 相当于 ~203dpi，纸面才立得住。
+ */
+export const OVERVIEW_THUMB_EDGE = 640 as const;
 
 export const JPEG_QUALITY = 0.85 as const;
 

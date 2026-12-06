@@ -44,6 +44,12 @@ export interface OverviewParams {
   /** 行间距（pt） */
   rowGapPt?: number;
   /**
+   * 缩略图宽度（cm）。0.9.4.1：两列时单元格 8.3cm 宽，原来一律画 4.9cm 的缩略图，
+   * 一页四张时下半页空掉近一半。现在由 planOverviewGrid 按列宽反推（最多 8cm），
+   * 少数几张照片时缩略图跟着放大，把版面填起来。
+   */
+  thumbWidthCm?: number;
+  /**
    * 标题与第一行缩略图之间的额外留白（cm）。0.8.10：
    * 20 张挤进 4 列 5 行时，图墙离版心底还差 5cm 左右，整页会读成「上面挤、下面空」。
    * 把余量一半分给行距、一半分给顶部留白，图墙就落在版心中段，像一页图版而不是没排完。
@@ -69,7 +75,7 @@ export function planOverviewGrid(params: {
   contentHeightCm: number;
   minColumns?: number;
   maxColumns?: number;
-}): { columns: number; rowsPerPage: number; rowGapPt: number; topPadCm: number } {
+}): { columns: number; rowsPerPage: number; rowGapPt: number; topPadCm: number; thumbWidthCm: number } {
   const count = Math.max(1, params.count);
   const minColumns = params.minColumns ?? 3;
   const maxColumns = params.maxColumns ?? 6;
@@ -79,40 +85,65 @@ export function planOverviewGrid(params: {
   const baseGapCm = (baseGapPt / 28.35) * 0.75;
   // 单元格上下边距 + 图注一行
   const rowChrome = 0.9;
+  /**
+   * 0.9.4.1：缩略图宽度不再固定 4.9cm，而是按列宽反推（上限 8cm）。
+   * 之前选了 3 列、项目只有 4 张时，单元格 5.5cm 宽却只画 4.9cm 的图，
+   * 一页图版下半页空掉 48% —— 打印出来像没排完。现在少图就放大图。
+   */
+  const MAX_THUMB_CM = 8;
+  const thumbFor = (columns: number) => {
+    const cellWidth = params.contentWidthCm / columns;
+    return Math.min(MAX_THUMB_CM, Math.max(2, cellWidth - 0.3));
+  };
 
   /**
    * 0.8.10：把「装得下」之后剩下的高度用起来，而不是全堆在页底。
-   * 之前 20 张按 4 列排进一页，图墙占掉上面 ~60%，下面空着 5cm 左右，
-   * 读起来像没排完的一页。现在把余量分成两半：
-   *   · 一半加进行距（每处最多 +0.55cm，再多就散了）
-   *   · 另一半做顶部留白（最多 4.2cm），让图墙落在版心中段
-   * 这样图版是「居中铺满」的，不是「顶着头、下面空」。
+   *   · 一部分加进行距（每处最多 +1.4cm，再多就散了）
+   *   · 其余做顶部留白（上限 7cm），让图墙落在版心中段
    */
   const fill = (columns: number) => {
-    const cellWidth = params.contentWidthCm / columns;
-    const thumbWidth = Math.min(WORD_OVERVIEW.thumbWidthCm, Math.max(2, cellWidth - 0.3));
+    const thumbWidth = thumbFor(columns);
     const thumbHeight = thumbWidth / WORD_OVERVIEW.thumbAspect;
     const rowHeight = thumbHeight + rowChrome;
     const rowsNeeded = Math.ceil(count / columns);
     const natural = rowsNeeded * rowHeight + Math.max(0, rowsNeeded - 1) * baseGapCm;
-    return { columns, rowsNeeded, natural, rowHeight };
+    return { columns, rowsNeeded, natural, rowHeight, thumbWidth };
   };
 
-  for (let columns = minColumns; columns <= maxColumns; columns += 1) {
+  /**
+   * 0.9.4.1：不再「第一个装得下的列数就收工」。
+   * 4 张照片按 3 列排是 3+1 两行，图小、下面空一截；按 2 列排是 2×2，图大、版面填得满。
+   * 现在把所有能装下的列数都算一遍，取图版占高最大的那个（也就是留白最少的），
+   * 但用户选的列数是「偏好」：只有少列能明显填得更满（多 15% 以上）才降下去，
+   * 免得用户写了 3 列、多一列都不肯用的情况被硬改成 2 列。
+   */
+  const fitting: ReturnType<typeof fill>[] = [];
+  for (let columns = 2; columns <= maxColumns; columns += 1) {
     const plan = fill(columns);
-    if (plan.natural > usableHeight) continue;
+    if (plan.natural <= usableHeight) fitting.push(plan);
+  }
+
+  if (fitting.length > 0) {
+    const preferred = fitting.filter((plan) => plan.columns >= minColumns);
+    const best = (list: ReturnType<typeof fill>[]) =>
+      list.reduce((winner, plan) => (plan.natural > winner.natural ? plan : winner));
+    const base = preferred.length > 0 ? best(preferred) : best(fitting);
+    const roomier = best(fitting);
+    // 少列能多填 15% 以上才覆盖用户选的列数
+    const plan = roomier.natural > base.natural * 1.15 ? roomier : base;
 
     const slack = Math.max(0, usableHeight - plan.natural);
     const gapCount = Math.max(0, plan.rowsNeeded - 1);
-    const gapExtraCm = gapCount > 0 ? Math.min(slack * 0.4, 0.55 * gapCount) : 0;
-    const topPadCm = Math.min((slack - gapExtraCm) * 0.55, 4.2);
+    const gapExtraCm = gapCount > 0 ? Math.min(slack * 0.4, 1.4 * gapCount) : 0;
+    const topPadCm = Math.min((slack - gapExtraCm) * 0.5, 7);
     const rowGapPt = baseGapPt + (gapCount > 0 ? (gapExtraCm / gapCount / 0.75) * 28.35 : 0);
 
     return {
-      columns,
+      columns: plan.columns,
       rowsPerPage: plan.rowsNeeded,
       rowGapPt,
       topPadCm: Math.round(topPadCm * 100) / 100,
+      thumbWidthCm: plan.thumbWidth,
     };
   }
 
@@ -123,6 +154,7 @@ export function planOverviewGrid(params: {
     rowsPerPage: Math.max(2, Math.floor(usableHeight / (plan.rowHeight + baseGapCm))),
     rowGapPt: baseGapPt,
     topPadCm: 0,
+    thumbWidthCm: plan.thumbWidth,
   };
 }
 
@@ -181,7 +213,10 @@ export function buildOverviewSection(params: OverviewParams): (Paragraph | Table
   const perPage = columns * rowsPerPage;
   const cellTwips = Math.floor(CM_TO_TWIPS(contentCm) / columns);
   const cellWidthCm = contentCm / columns;
-  const thumbWidthCm = Math.min(WORD_OVERVIEW.thumbWidthCm, Math.max(2, cellWidthCm - 0.3));
+  const wantedThumbCm = params.thumbWidthCm ?? WORD_OVERVIEW.thumbWidthCm;
+  const thumbWidthCm = Math.min(wantedThumbCm, Math.max(2, cellWidthCm - 0.3));
+  // 高度跟着宽度走（3:2），否则放大宽度会把图拉变形
+  const thumbHeightCm = thumbWidthCm / WORD_OVERVIEW.thumbAspect;
 
   for (let start = 0; start < photos.length; start += perPage) {
     if (start > 0) blocks.push(pageBreakParagraph());
@@ -203,7 +238,7 @@ export function buildOverviewSection(params: OverviewParams): (Paragraph | Table
           if (image) {
             const size = fitIntoFrame(image, {
               widthCm: thumbWidthCm,
-              heightCm: WORD_OVERVIEW.thumbHeightCm,
+              heightCm: thumbHeightCm,
             });
             children.push(
               new Paragraph({

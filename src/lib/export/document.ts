@@ -106,6 +106,8 @@ export function buildDocument(params: BuildDocumentParams): Document {
         exportDate,
         rowsPerPage: grid.rowsPerPage,
         rowGapPt: grid.rowGapPt,
+        // 0.9.4.1：缩略图按列宽放大，少图项目不再留下半页空白
+        thumbWidthCm: grid.thumbWidthCm,
         // 0.8.10：余量一半加行距、一半做顶部留白，图墙落在版心中段
         topPadCm: grid.topPadCm,
         contentWidthCm: exportContentCm(settings),
