@@ -421,7 +421,7 @@ export default function GalleryPage() {
           <p className="ps-num pb-1 text-[11.5px] text-ink-faint">
             {items === null ? '读取中…' : `${visible.length} / ${items.length} 张`}
             <span className="mx-2 text-line">|</span>
-            按住拖动 · 双击看大图
+            {selectMode ? '按住拖动 · 单击选中' : '按住拖动 · 单击看大图'}
           </p>
         </div>
 
@@ -432,7 +432,7 @@ export default function GalleryPage() {
             <>
               <WallHint icon={Hand} text="按住拖动" />
               <WallHint icon={Mouse} text="滚轮缩放" />
-              <WallHint icon={Maximize2} text="双击看大图" />
+              <WallHint icon={Maximize2} text={selectMode ? '双击看大图' : '单击看大图'} />
             </>
           )}
         </div>
@@ -576,7 +576,7 @@ export default function GalleryPage() {
                   </p>
                   <p className="ps-empty-desc mt-1">
                     {items.length === 0
-                      ? '照片在项目里管理：在项目中导入照片并生成之后，这里会按时间铺满整面墙，可以缩放、拖动、双击看大图。'
+                      ? '照片在项目里管理：在项目中导入照片并生成之后，这里会按时间铺满整面墙，可以缩放、拖动、单击看大图。'
                       : '换个分类、清掉搜索词，或者切回「全部」试试 —— 搜索支持只打几个字。'}
                   </p>
                   {items.length === 0 && (
