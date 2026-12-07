@@ -8,8 +8,8 @@
 
 ## 下载
 
-- **国内下载（Gitee，推荐）**：[Releases → latest](https://gitee.com/konxi33/photo-story/releases/latest)，文件名形如 `照片故事-1.0.0-安装版.exe`
-- **GitHub 下载（备用）**：[Releases → latest](https://github.com/Konxi33/photo-story/releases/latest)，文件名形如 `PhotoStory-1.0.0-setup.exe`
+- **国内下载（Gitee，推荐）**：[Releases → latest](https://gitee.com/konxi33/photo-story/releases/latest)，文件名形如 `照片故事-1.0.0.1-安装版.exe`
+- **GitHub 下载（备用）**：[Releases → latest](https://github.com/Konxi33/photo-story/releases/latest)，文件名形如 `PhotoStory-1.0.0.1-setup.exe`
 - 每个版本都有独立的中文更新日志（Release 说明里就是全文，仓库里也有 `docs/更新日志_<版本>.md`）
 - 只提供 0.5.6 及之后的安装包：更早的构建里编译进了旧的 API Key，不再分发
 
@@ -89,7 +89,9 @@ Next.js 15（App Router，`output: 'standalone'`）· React 19 · TypeScript str
 
 ## 版本与更新日志
 
-当前版本 **1.0.0**。每个版本都有一份中文更新日志，见 `docs/更新日志_<版本>.md`；应用内「更新日志」页也能看。
+当前版本 **1.0.0.1**。每个版本都有一份中文更新日志，见 `docs/更新日志_<版本>.md`；应用内「更新日志」页也能看。
+
+版本号是四段：**正式大版本 . 内测大版本 . 小版本 . 补丁**（`1.0.0.1` = 正式 1、内测线 0、小版本 0、补丁 1）。第 2 段大于 0 的版本属于内测线，在应用内的更新日志里单独一栏，不会和正式版混在一起。手机版用同一套四段号并加 `m` 后缀（`1.0.0.1.m`）。
 
 ## 贡献者
 
