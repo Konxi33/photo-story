@@ -362,6 +362,72 @@ function ensureUninstallShortcut() {
   }
 }
 
+/**
+ * 1.0.0.1：桌面快捷方式的图标要跟着换。
+ *
+ * 为什么需要这一步：NSIS 在覆盖安装时只会重建 .lnk，不会让资源管理器丢掉
+ * 旧图标。Windows 会把 .lnk 的图标按「目标 exe + 图标序号」缓存在
+ * %LOCALAPPDATA%\Microsoft\Windows\Explorer\iconcache_*.db 里，只要 exe 路径没变，
+ * 它就继续用缓存那份 —— 于是一路升级到 1.0.0.1，桌面还是最早那张墨绿书本。
+ * （实测：exe 里的图标早就是新的，ExtractAssociatedIcon 抽出来也是新的，
+ *   只有资源管理器显示旧的，这就是纯缓存问题。）
+ *
+ * 做法：每次启动时读一次 .lnk 里记录的图标「指纹」（图标文件的修改时间 + 大小），
+ * 与本机记下的对比；不一致就重写一遍快捷方式，并用 SHChangeNotify 通知资源管理器
+ * 重新取图标。重写 .lnk 会让图标缓存 key 变化，比直接删 iconcache 温和得多
+ * （删缓存需要重启 explorer，用户正在用的窗口全会被关掉）。
+ *
+ * 只在打包态执行；开发态没有安装目录也不该动用户的快捷方式。
+ */
+function refreshDesktopShortcutIcon() {
+  if (!app.isPackaged) return;
+  try {
+    const desktop = app.getPath('desktop');
+    const link = path.join(desktop, '照片故事.lnk');
+    if (!fs.existsSync(link)) return;
+
+    const exe = process.execPath;
+    const stat = fs.statSync(exe);
+    // 用「exe 大小 + 修改时间」当图标指纹：每次重新打包，这两者至少有一个会变
+    const fingerprint = `${stat.size}:${Math.round(stat.mtimeMs)}`;
+
+    const markPath = path.join(app.getPath('userData'), 'shortcut-icon.json');
+    let previous = null;
+    try {
+      previous = JSON.parse(fs.readFileSync(markPath, 'utf8')).fingerprint || null;
+    } catch {
+      previous = null;
+    }
+    if (previous === fingerprint) return;
+
+    shell.writeShortcutLink(link, 'update', {
+      target: exe,
+      icon: exe,
+      iconIndex: 0,
+      description: '照片故事',
+      cwd: path.dirname(exe),
+    });
+
+    // 通知外壳：关联图标变了，请重新取（SHCNE_ASSOCCHANGED）
+    try {
+      const { execFile } = require('node:child_process');
+      execFile(
+        'ie4uinit.exe',
+        ['-show'],
+        { windowsHide: true, timeout: 5000 },
+        () => {},
+      );
+    } catch {
+      /* 没有 ie4uinit 的极简系统上忽略 */
+    }
+
+    fs.mkdirSync(path.dirname(markPath), { recursive: true });
+    fs.writeFileSync(markPath, JSON.stringify({ fingerprint, at: Date.now() }), 'utf8');
+  } catch {
+    // 桌面被重定向/没权限时静默跳过，不能因为图标影响启动
+  }
+}
+
 /* ---------------------------- 应用内更新（0.5.7） ---------------------------- */
 /*
  * 注意：这里一律走 Electron 的 net.fetch / net.request（Chromium 网络栈），
@@ -930,6 +996,7 @@ if (!gotLock) {
     buildMenu();
     registerIpc();
     ensureUninstallShortcut();
+    refreshDesktopShortcutIcon();
 
     // 0.9.4：接口跑在主进程里，AI 配置的落盘位置必须在这里定好。
     // 以前是 spawn 服务器时通过 env 传的，现在没人替我们传了 ——
