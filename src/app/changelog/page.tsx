@@ -7,22 +7,19 @@
 //   2. 每条改动都被渲染成一整段 3–4 行的长文字（要点编号 01/02/03…），
 //      九条就是九个大段落，一屏塞满、根本扫不动 —— 这就是「不如以前直观」的来源。
 //
-// 现在的结构（模块化）：
-//   版本行（一行：版本号 · 当前徽标 · 日期 · 标题 · 条数 · 箭头）
-//     └ 展开后
-//         ├ 要点模块：单列条目，铜色序号 + 短标题 + 完整说明
-//         └ 其他改动模块：一个带表头的小块，一条一行，紧凑可扫
+// 1.0.0.1：版本号改成四段（1.2.3.4 = 正式大版本.内测大版本.小版本.补丁），
+// 于是日志也要跟着分：
+//   1. 顶部加「正式版 / 内测版」两个渠道，默认看正式版；内测版为空时给一句实话。
+//   2. 每个版本行标出它是什么级别（正式大版本 / 内测大版本 / 小版本 / 补丁），
+//      不再只有一句笼统的「大版本」。
+//   3. 四段号拆成四小块显示，哪一段在动一眼能看出来。
+//   4. 顶部可展开版本号图例，讲清四段各代表什么。
 //
-// 任何版本都能收起（含最新版），最新版只是「默认展开」。
-// 顶部只有两件事：搜索 + 只看要点 + 全部收放 —— 不再按「新增/优化/修复」分，
-// 因为后来的条目是散文式写法，按开头动词分类会把九成条目都归进「优化」，
-// 分类本身失真，留着只是看着专业、点进去没区别。
-//
-// 数据层不动：CHANGELOGS 仍是 { version, date, title, items }，分级规则在
-// src/lib/changelog-view.ts（【要点】/【细节】标记、搜索、切词高亮）。
+// 数据层不动：CHANGELOGS 仍是 { version, date, title, items, channel? }，
+// 分级与渠道判断在 src/lib/changelog-view.ts。
 
 import { useMemo, useState } from 'react';
-import { ChevronDown, Search, Star, X } from 'lucide-react';
+import { ChevronDown, Info, Search, Star, X } from 'lucide-react';
 
 import { AppShell } from '@/components/app-shell';
 import { PageHero } from '@/components/page-hero';
@@ -30,7 +27,19 @@ import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { APP_VERSION } from '@/config/app';
 import { CHANGELOGS } from '@/config/changelogs';
-import { groupChangelogItems, isMajorVersion, matchesQuery, splitByQuery } from '@/lib/changelog-view';
+import {
+  VERSION_PART_HINTS,
+  entryChannel,
+  groupChangelogItems,
+  isMajorVersion,
+  matchesQuery,
+  parseVersionLabel,
+  splitByQuery,
+  splitByChannel,
+  versionTierText,
+  type ChangelogChannel,
+  type VersionTier,
+} from '@/lib/changelog-view';
 import { cn } from '@/lib/utils';
 import { isChangelogOpen, setChangelogOpen } from '@/lib/changelog-expansion';
 
@@ -99,6 +108,64 @@ function splitLead(text: string): { lead: string; rest: string } {
   return { lead: '', rest: text };
 }
 
+/** 级别徽标：正式大版本用实心，其余用描边，补丁最轻 */
+const TIER_STYLE: Record<VersionTier, string> = {
+  major: 'bg-ink text-paper border-ink',
+  'beta-major': 'bg-copper/15 text-copper border-copper/35',
+  minor: 'text-ink-mid border-line',
+  patch: 'text-ink-light border-line/70',
+  unknown: 'text-ink-light border-line/70',
+};
+
+function TierBadge({ tier, className }: { tier: VersionTier; className?: string }) {
+  return (
+    <span
+      className={cn(
+        'inline-flex shrink-0 items-center rounded-full border px-1.5 py-0.5 text-[9px] leading-none whitespace-nowrap',
+        TIER_STYLE[tier],
+        className,
+      )}
+    >
+      {versionTierText(tier)}
+    </span>
+  );
+}
+
+/**
+ * 四段版本号：拆成 4 个小块，最后一块（补丁）比前面轻。
+ * 三段号（0.9.4 这类历史版本）原样显示，不硬凑成四段 —— 那时候没有第 2 段这回事。
+ */
+function VersionBadge({ version, active }: { version: string; active: boolean }) {
+  const label = parseVersionLabel(version);
+  if (!label.parts || !label.fourPart) {
+    return (
+      <span
+        className={cn(
+          'shrink-0 font-serif text-[15px] leading-none font-semibold tracking-[0.01em] tabular-nums transition-colors',
+          active ? 'text-ink' : 'text-ink-mid group-hover:text-ink',
+        )}
+      >
+        v{version}
+      </span>
+    );
+  }
+
+  return (
+    <span
+      className={cn(
+        'shrink-0 font-serif text-[15px] leading-none font-semibold tracking-[0.01em] tabular-nums transition-colors',
+        active ? 'text-ink' : 'text-ink-mid group-hover:text-ink',
+      )}
+      title={`v${version}`}
+    >
+      v{label.parts.slice(0, 3).join('.')}
+      <span className={cn(active ? 'text-copper' : 'text-copper/75 group-hover:text-copper')}>
+        .{label.parts[3]}
+      </span>
+    </span>
+  );
+}
+
 /** 要点模块里的一行：铜色序号 + 领句 + 正文 */
 function HighlightRow({
   index,
@@ -154,7 +221,57 @@ function DetailRow({ text, query }: { text: string; query: string }) {
   );
 }
 
+/** 版本号图例：讲清四段各代表什么，先给一行拆解再给四句解释 */
+function VersionLegend() {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="mb-3 overflow-hidden rounded-xl border border-line/50 bg-surface-2/25">
+      <button
+        type="button"
+        onClick={() => setOpen((value) => !value)}
+        aria-expanded={open}
+        className="ps-pressable flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-surface-2/50"
+      >
+        <Info aria-hidden className="h-3.5 w-3.5 shrink-0 text-ink-light" />
+        <span className="min-w-0 flex-1 text-[11.5px] text-ink-mid">
+          版本号怎么读：<span className="font-mono text-ink">1.2.3.4</span>
+        </span>
+        <ChevronDown
+          aria-hidden
+          className={cn('h-3.5 w-3.5 shrink-0 text-ink-faint transition-transform', EASE, open && 'rotate-180')}
+        />
+      </button>
+      <Collapse id="changelog-legend" open={open}>
+        <div className="border-t border-line/50 px-3 py-2.5">
+          <ol className="grid gap-1.5 sm:grid-cols-2">
+            {VERSION_PART_HINTS.map((hint, index) => (
+              <li key={hint} className="flex items-baseline gap-2 text-[11.5px] leading-[1.6]">
+                <span className="grid h-5 w-5 shrink-0 place-items-center rounded-md bg-surface font-mono text-[11px] text-copper tabular-nums">
+                  {index + 1}
+                </span>
+                <span className="text-ink-mid">{hint}</span>
+              </li>
+            ))}
+          </ol>
+          <p className="mt-2 text-[11px] leading-[1.7] text-ink-light">
+            举例：<span className="font-mono text-ink-mid">1.0.0.1</span> 是正式大版本 1 的第 0 代内测线、第 0 个小版本上的第 1 个补丁；
+            第 2 段大于 0 时说明这一条来自内测线，会单独列在「内测版」里。
+            手机版用同一套四段号、末尾加 <span className="font-mono text-ink-mid">m</span> 作区分，
+            例如 <span className="font-mono text-ink-mid">1.0.0.1.m</span>，这样两端的版本号不会撞在一起。
+          </p>
+        </div>
+      </Collapse>
+    </div>
+  );
+}
+
+const CHANNEL_TABS: { id: ChangelogChannel; label: string; hint: string }[] = [
+  { id: 'release', label: '正式版', hint: '装给所有人用的版本' },
+  { id: 'beta', label: '内测版', hint: '先在小范围试的版本' },
+];
+
 export default function ChangelogPage() {
+  const [channel, setChannel] = useState<ChangelogChannel>('release');
   const [query, setQueryValue] = useState('');
   const [searchOpen, setSearchOpen] = useState<Map<string, boolean>>(() => new Map());
   const setQuery = (value: string) => {
@@ -163,16 +280,20 @@ export default function ChangelogPage() {
   };
   const [highlightsOnly, setHighlightsOnly] = useState(false);
 
-  const versions = useMemo(
-    () =>
-      CHANGELOGS.map((entry) => ({
-        entry,
-        group: groupChangelogItems(entry),
-        major: isMajorVersion(entry),
-        total: entry.items.length,
-      })),
-    [],
-  );
+  // 先把两个渠道分开，再各自做分级 —— 切渠道时不用重算分组。
+  const byChannel = useMemo(() => {
+    const decorated = CHANGELOGS.map((entry) => ({
+      entry,
+      channel: entryChannel(entry),
+      group: groupChangelogItems(entry),
+      major: isMajorVersion(entry),
+      total: entry.items.length,
+      tier: parseVersionLabel(entry.version).tier,
+    }));
+    return splitByChannel(decorated, (item) => item.channel);
+  }, []);
+
+  const versions = channel === 'beta' ? byChannel.beta : byChannel.release;
 
   const totalItems = useMemo(
     () => versions.reduce((sum, version) => sum + version.total, 0),
@@ -185,7 +306,16 @@ export default function ChangelogPage() {
   }, [versions]);
 
   // 0.9.4.1：最新版只是默认展开，不再写死成「永远展开」。
+  // 切渠道时重置，避免把另一边的展开状态带过来。
   const [open, setOpen] = useState<Set<string>>(() => new Set([latestVersion]));
+  const switchChannel = (next: ChangelogChannel) => {
+    if (next === channel) return;
+    setChannel(next);
+    setSearchOpen(new Map());
+    const list = next === 'beta' ? byChannel.beta : byChannel.release;
+    const latest = list.find((version) => version.entry.version === APP_VERSION) ?? list[0];
+    setOpen(new Set(latest ? [latest.entry.version] : []));
+  };
 
   const searching = query.trim().length > 0;
 
@@ -248,10 +378,51 @@ export default function ChangelogPage() {
           size="compact"
           eyebrow="Changelog"
           title="更新日志"
-          description={`当前版本 v${APP_VERSION} · 共 ${versions.length} 个版本、${totalItems} 条改动`}
+          description={`当前版本 v${APP_VERSION} · ${channel === 'beta' ? '内测版' : '正式版'} ${versions.length} 个版本、${totalItems} 条改动`}
           divider={false}
-          className="mb-5"
+          className="mb-4"
         />
+
+        {/* 渠道切换：正式 / 内测 */}
+        <div
+          role="tablist"
+          aria-label="版本渠道"
+          className="mb-2.5 flex items-center gap-1 rounded-xl border border-line/60 bg-surface-2/40 p-1"
+        >
+          {CHANNEL_TABS.map((tab) => {
+            const active = channel === tab.id;
+            const count = tab.id === 'beta' ? byChannel.beta.length : byChannel.release.length;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                title={tab.hint}
+                onClick={() => switchChannel(tab.id)}
+                className={cn(
+                  'ps-pressable flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-[12.5px] transition-all',
+                  EASE,
+                  active
+                    ? 'bg-surface text-ink shadow-[var(--shadow-elev-1)]'
+                    : 'text-ink-mid hover:text-ink',
+                )}
+              >
+                <span className="truncate">{tab.label}</span>
+                <span
+                  className={cn(
+                    'shrink-0 rounded-full px-1.5 py-[1px] text-[9.5px] leading-none tabular-nums',
+                    active ? 'bg-ink/8 text-ink-mid' : 'bg-ink/5 text-ink-faint',
+                  )}
+                >
+                  {count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        <VersionLegend />
 
         {/* 工具栏：搜索 + 只看要点 + 全部收放 */}
         <div className="sticky top-0 z-10 -mx-1 mb-2 flex flex-col gap-2 bg-paper/85 px-1 py-2 backdrop-blur-sm sm:flex-row sm:items-center">
@@ -264,7 +435,7 @@ export default function ChangelogPage() {
               type="search"
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              placeholder="搜索版本、标题或改动"
+              placeholder={channel === 'beta' ? '搜索内测版本、标题或改动' : '搜索版本、标题或改动'}
               aria-label="搜索更新日志"
               className="h-9 pr-9 pl-8 text-[13px]"
             />
@@ -297,7 +468,7 @@ export default function ChangelogPage() {
               type="button"
               onClick={toggleAll}
               disabled={shown.length === 0}
-              className="ps-pressable shrink-0 rounded-full px-3 py-1.5 text-[12px] whitespace-nowrap text-ink-light transition-colors hover:bg-surface-2/70 hover:text-ink"
+              className="ps-pressable shrink-0 rounded-full px-3 py-1.5 text-[12px] whitespace-nowrap text-ink-light transition-colors hover:bg-surface-2/70 hover:text-ink disabled:opacity-40"
             >
               {allOpen ? '全部收起' : '全部展开'}
             </button>
@@ -321,7 +492,7 @@ export default function ChangelogPage() {
           />
 
           {results.map((version, index) => {
-            const { entry, highlights, details, major, versionHit, total } = version;
+            const { entry, highlights, details, major, versionHit, total, tier } = version;
             const isLatest = entry.version === latestVersion;
             const isOpen = isChangelogOpen(entry.version, open, searching, searchOpen);
             const panelId = `changelog-panel-${entry.version.replace(/\./g, '-')}`;
@@ -338,6 +509,7 @@ export default function ChangelogPage() {
                 key={entry.version}
                 id={`changelog-v-${entry.version.replace(/\./g, '-')}`}
                 data-version={entry.version}
+                data-tier={tier}
                 data-open={isOpen ? 'true' : 'false'}
                 className="ps-enter ps-reveal relative scroll-mt-24 pb-1.5"
                 style={{ ['--ps-delay' as string]: `${Math.min(index, 8) * 30}ms` }}
@@ -348,7 +520,9 @@ export default function ChangelogPage() {
                     'absolute top-[15px] -left-6 h-[11px] w-[11px] rounded-full border-2 transition-colors duration-200',
                     isLatest
                       ? 'border-ink bg-ink shadow-[0_0_0_4px_color-mix(in_srgb,var(--color-ink)_10%,transparent)]'
-                      : 'border-line bg-paper',
+                      : tier === 'beta-major'
+                        ? 'border-copper/60 bg-paper'
+                        : 'border-line bg-paper',
                   )}
                 />
 
@@ -365,25 +539,17 @@ export default function ChangelogPage() {
                       : 'border-transparent hover:border-line/60 hover:bg-surface-2/40',
                   )}
                 >
-                  <span
-                    className={cn(
-                      'shrink-0 font-serif text-[15px] leading-none font-semibold tracking-[0.01em] tabular-nums transition-colors',
-                      isLatest ? 'text-ink' : 'text-ink-mid group-hover:text-ink',
-                    )}
-                  >
-                    v{entry.version}
-                  </span>
+                  <VersionBadge version={entry.version} active={isLatest} />
 
                   {isLatest && (
                     <span className="inline-flex shrink-0 items-center rounded-full bg-ink px-1.5 py-0.5 text-[9px] leading-none text-paper">
                       当前
                     </span>
                   )}
-                  {major && (
-                    <span className="hidden shrink-0 items-center rounded-full border border-line px-1.5 py-0.5 text-[9px] leading-none text-ink-light sm:inline-flex">
-                      大版本
-                    </span>
-                  )}
+                  <TierBadge
+                    tier={tier === 'unknown' && major ? 'major' : tier}
+                    className={cn('hidden sm:inline-flex', isLatest && 'sm:inline-flex')}
+                  />
 
                   <time className="shrink-0 font-mono text-[10.5px] tracking-tight text-ink-light tabular-nums">
                     {entry.date}
@@ -469,25 +635,37 @@ export default function ChangelogPage() {
           })}
 
           {results.length === 0 && (
-            <div className="py-14 text-center">
-              <p className="text-[13px] text-ink-mid">
-                没有找到与「{query.trim()}」相关的改动
-              </p>
-              <button
-                type="button"
-                onClick={() => {
-                  setQuery('');
-                  setHighlightsOnly(false);
-                }}
-                className="ps-pressable mt-3 rounded-full border border-line px-3 py-1.5 text-[12px] text-ink-mid transition-colors hover:border-ink/20 hover:bg-surface hover:text-ink"
-              >
-                清空筛选
-              </button>
+            <div className="py-12 text-center">
+              {searching ? (
+                <>
+                  <p className="text-[13px] text-ink-mid">
+                    没有找到与「{query.trim()}」相关的改动
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuery('');
+                      setHighlightsOnly(false);
+                    }}
+                    className="ps-pressable mt-3 rounded-full border border-line px-3 py-1.5 text-[12px] text-ink-mid transition-colors hover:border-ink/20 hover:bg-surface hover:text-ink"
+                  >
+                    清空筛选
+                  </button>
+                </>
+              ) : (
+                <>
+                  <p className="text-[13px] text-ink-mid">内测版暂时还是空的</p>
+                  <p className="mx-auto mt-2 max-w-[42ch] text-[11.5px] leading-[1.75] text-ink-light">
+                    四段版本号的第 2 段大于 0，就说明这一版发在内测线上（例如 1.2.0.0）。
+                    目前所有能装到的版本都走正式线，所以这里没有记录。
+                  </p>
+                </>
+              )}
             </div>
           )}
         </div>
 
-        <p className="mt-6 border-t border-line/50 pt-4 text-center text-[11px] text-ink-light">
+        <p className="mt-6 border-t border-line/50 pt-4 text-center text-[11px] leading-[1.7] text-ink-light">
           文中的【要点】【细节】标记只用于分级，显示时会去掉。
         </p>
       </div>

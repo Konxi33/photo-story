@@ -66,6 +66,19 @@ const SORT_LABELS: Record<SortKey, string> = {
 /** 相册视图的日期小标题用 */
 const WEEKDAY = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 
+/**
+ * 1.0.0.1：相册视图里「这一天的照片很少」时每张要跨几列。
+ * 列数以前写死 7，于是 1 张 = 4 列、2 张各 3 列、3 张各 2 列；
+ * 列数变成可配（3~6）后按同一比例换算，并保证一整天的照片排满一行不折行：
+ * 1 张留一列空（跟原来 4/7 一样不满行，免得变成一张巨幅），2、3 张平分整行。
+ */
+function albumSpan(count: number, columns: number): number | undefined {
+  if (count === 1) return Math.max(1, columns - 1);
+  if (count === 2) return Math.max(1, Math.floor(columns / 2));
+  if (count === 3) return Math.max(1, Math.floor(columns / 3));
+  return undefined;
+}
+
 /** 模糊匹配：字序子序列 + 连续命中加权；返回 -1 表示不匹配 */
 function fuzzyScore(haystack: string, needle: string): number {
   if (!needle) return 0;
@@ -103,6 +116,18 @@ export default function GalleryPage() {
    * 只是不再画那行日期标题，方块上的时间也不再出现。
    */
   const [showDates, setShowDates] = useState(true);
+  /**
+   * 1.0.0.1：设置里的「照片库默认列数」。
+   * 以前网格与相册的列数是写死的 Tailwind 断点，这一项存了却没人读。
+   * 现在按 data-cols 交给 globals.css 的 .ps-gallery-grid / .ps-album-grid 决定，
+   * 窄屏仍然由 <1024px / <640px 的兜底规则压回 2~3 列。
+   */
+  const [galleryColumns, setGalleryColumns] = useState<3 | 4 | 5 | 6>(4);
+  /**
+   * 1.0.0.1：设置里的「照片墙列数」。
+   * 不传时照片墙仍按自己的自动算法铺（保证其他调用方行为不变）。
+   */
+  const [wallColumns, setWallColumns] = useState<2 | 3 | 4 | 5>(3);
 
   useEffect(() => {
     try {
@@ -154,6 +179,9 @@ export default function GalleryPage() {
           if (!hasLocalView && saved.wallView) setView(saved.wallView);
           setShowDates(saved.galleryShowDates !== false);
           setSelectMode(saved.photoClickAction === 'select');
+          // 1.0.0.1：这两项以前只存不读，现在真正决定网格列数与照片墙列数
+          setGalleryColumns(saved.galleryColumns ?? 4);
+          setWallColumns(saved.wallColumns ?? 3);
         }
 
         // listAll 一次跨项目取齐，比逐个项目 listByProject 少 N 次事务
@@ -384,14 +412,14 @@ export default function GalleryPage() {
   return (
     <AppShell
       actions={
-        <div className="relative">
+        <div className="relative w-44 shrink-0 lg:w-64">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-ink-faint" />
           <Input
             value={keyword}
             onChange={(e) => setKeyword(e.target.value)}
             placeholder="模糊搜索：标题 / 标签 / 调色 / 文件名"
             data-ps-search
-            className="h-8 w-64 pr-8 pl-8 text-xs"
+            className="h-8 w-full min-w-0 pr-8 pl-8 text-xs"
           />
           {keyword && (
             <button
@@ -607,6 +635,7 @@ export default function GalleryPage() {
               selectMode={selectMode}
               onAddSelected={(ids) => void addSelection(ids)}
               tileBase={tileSize}
+              columns={wallColumns}
               fill
             />
           </div>
@@ -625,7 +654,7 @@ export default function GalleryPage() {
                   <span className="text-[11px] text-ink-faint">{day.weekday}</span>
                   <span className="ml-auto text-[10.5px] tabular-nums text-ink-faint">{day.items.length} 张</span>
                 </h3>
-                <div className="grid grid-cols-3 gap-[3px] sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-7">
+                <div className="ps-album-grid" data-cols={galleryColumns}>
                   {day.items.map((item) => (
                     <AlbumTile
                       key={item.photo.id}
@@ -637,16 +666,12 @@ export default function GalleryPage() {
                          把稀疏的日子放大成大块。
                          0.9.2：再往满里推一档 —— 7 列里 1 张占 4 列、两张各 3 列、
                          三张各 2 列，右侧不再空出四列；一张占满全宽会变成
-                         一张 1000px 高的大方块，反而把后面几天挤出屏幕，所以停在 4。 */
-                      spanClass={
-                        day.items.length === 1
-                          ? 'col-span-4'
-                          : day.items.length === 2
-                            ? 'col-span-3'
-                            : day.items.length === 3
-                              ? 'col-span-2'
-                              : undefined
-                      }
+                         一张 1000px 高的大方块，反而把后面几天挤出屏幕，所以停在 4。
+                         1.0.0.1：列数现在可配（3~6），写死的 4/3/2 是照 7 列算的，
+                         到 4 列时「1 张占 4 列」会横跨整行、3 张各占 2 列会折成两行。
+                         现在按实际列数取「放得下一行、且尽量像原来那么宽」的跨度：
+                         1 张留一列空、2/3 张平分整行。 */
+                      span={albumSpan(day.items.length, galleryColumns)}
                       onOpen={(rect) => openPreview(orderOf.get(item.photo.id) ?? 0, rect)}
                       selectMode={selectMode}
                       onToggle={(next) => void toggleSelected(item.photo.id, next)}
@@ -657,7 +682,7 @@ export default function GalleryPage() {
             ))}
           </div>
         ) : (
-          <div className="ps-enter grid h-full min-h-0 grid-cols-2 gap-3 overflow-y-auto pb-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
+          <div className="ps-enter ps-gallery-grid h-full min-h-0 overflow-y-auto pb-2" data-cols={galleryColumns}>
             {visible.map((item, index) => (
               <GalleryTile
                 key={item.photo.id}
@@ -710,7 +735,7 @@ function AlbumTile({
   url,
   index,
   active = false,
-  spanClass,
+  span,
   selectMode,
   onOpen,
   onToggle,
@@ -721,7 +746,11 @@ function AlbumTile({
   index?: number;
   /** 键盘扫照片时正停在这一张上 */
   active?: boolean;
-  spanClass?: string;
+  /**
+   * 1.0.0.1：这一天只有一两张时跨几列（按设置里的列数换算）。
+   * 用数字而不是 class —— `col-span-${n}` 这种拼接 Tailwind 扫不到。
+   */
+  span?: number;
   selectMode?: boolean;
   onOpen: (rect: DOMRect) => void;
   onToggle?: (next: boolean) => void;
@@ -770,9 +799,9 @@ function AlbumTile({
       aria-label={selectMode ? `${photo.selected ? '取消选中' : '选中'} ${label}` : `打开 ${label}`}
       className={cn(
         'group relative aspect-square w-full overflow-hidden rounded-[3px] bg-surface-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink/40',
-        spanClass,
         active && 'ps-list-active',
       )}
+      style={span && span > 1 ? { gridColumn: `span ${span}` } : undefined}
     >
       {src ? (
         <FadeImg

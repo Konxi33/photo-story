@@ -1227,6 +1227,21 @@ html[data-motion='off'] .ps-pulse-soft {
 
 /* ============================== 背景 ============================== */
 
+/*
+ * 1.0.0.1：设置 → 外观 →「背景主题」的四个色块终于真的生效。
+ *
+ * 以前这四项只写进 kv（AppSettings.theme），globals.css 里没有任何规则读它，
+ * 用户点「暖黄」「冷灰」之后界面一动不动 —— 是典型的半成品开关。
+ *
+ * 现在由 src/lib/appearance.ts 落到 <html data-bg="paper|warm|cool|dark">，
+ * 这里只覆盖「纸面与卡片」的那几个令牌，铜色点缀、字体、圆角都不动，
+ * 这样四种底色是同一个设计的四种纸，而不是四套配色。
+ *
+ * 深色优先：[data-theme='dark'] 的规则在后面且选择器更具体，
+ * 所以深色模式下选纸白/暖黄/冷灰都不会把界面刷成浅色 —— 只有 data-bg='dark'
+ * 在浅色模式下是「直接用深色的纸」这一种特例，用手动切深色更合适，
+ * 保留它只是为了让老设置值不至于失效。
+ */
 :root {
   --app-bg: rgba(250, 248, 244, 0.82);
   --blob-1: radial-gradient(circle, #f7f0e2 0%, rgba(250, 248, 244, 0) 70%);
@@ -1238,11 +1253,94 @@ html[data-motion='off'] .ps-pulse-soft {
   --blob-edge: rgba(250, 248, 244, 0);
 }
 
+/* 暖黄：偏旧的相纸，纸色更黄、卡片略带米色，柔光更暖 */
+[data-bg='warm'] {
+  --color-paper: #f6efe1;
+  --color-surface: #fffdf7;
+  --color-surface-2: #ece2d0;
+  --color-surface-3: #e2d6c1;
+  --color-line: #ddcfba;
+  --blob-1-color: #ffe7c2;
+  --blob-2-color: #f6e3d4;
+  --blob-edge: rgba(246, 239, 225, 0);
+}
+
+/* 冷灰：阴天的散射光，纸色偏冷、卡片干净 */
+[data-bg='cool'] {
+  --color-paper: #eef0f3;
+  --color-surface: #ffffff;
+  --color-surface-2: #e4e8ee;
+  --color-surface-3: #d8dee6;
+  --color-line: #d3dae2;
+  --blob-1-color: #dce6f3;
+  --blob-2-color: #e2f0ee;
+  --blob-edge: rgba(238, 240, 243, 0);
+}
+
+/* 暗色纸：不是深色模式的替身，只是「浅色界面上的一张深色纸」 ——
+   卡片仍然浮在深底上，文字跟着反白，避免白字压在浅色卡上。 */
+[data-bg='dark'] {
+  --color-paper: #1a191d;
+  --color-surface: #24232a;
+  --color-surface-2: #2c2b33;
+  --color-surface-3: #35343d;
+  --color-ink: #f2efe8;
+  --color-ink-mid: #b9b5ac;
+  --color-ink-light: #98948b;
+  --color-ink-faint: #7b776f;
+  --color-line: #3a3942;
+  /* 1.0.0.1：这些是 shadcn 那一套（Tailwind 的 bg-card / text-foreground /
+     border-border 都读它们）。只改 --color-ink 的话，凡是走 bg-card 的卡片
+     仍然是一张白卡 —— 暗色纸必须把两套令牌一起换掉，否则就是「深底上浮着白卡」。 */
+  --background: #1a191d;
+  --foreground: #f2efe8;
+  --card: #24232a;
+  --card-foreground: #f2efe8;
+  --popover: #262530;
+  --popover-foreground: #f2efe8;
+  --primary: #f2efe8;
+  --primary-foreground: #1a191d;
+  --secondary: #2c2b33;
+  --secondary-foreground: #f2efe8;
+  --muted: #2c2b33;
+  --muted-foreground: #b9b5ac;
+  --accent: #35343d;
+  --accent-foreground: #f2efe8;
+  --border: #3a3942;
+  --input: #43424c;
+  --hairline: rgba(255, 255, 255, 0.08);
+  --elev-inset: inset 0 1px 0 rgba(255, 255, 255, 0.045);
+  --blob-1-color: rgba(120, 106, 92, 0.22);
+  --blob-2-color: rgba(84, 104, 118, 0.18);
+  --blob-edge: rgba(26, 25, 29, 0);
+  --app-bg: rgba(26, 25, 29, 0.86);
+}
+
+/*
+ * 1.0.0.1 修：选了「暗色纸」之后主区仍然是一片米白。
+ *
+ * body 的 `background-image` 是 0.7.0 那三层暖光 + 噪点，写死在浅色分支里，
+ * 其中第一层是 `rgba(255,252,246,0.95)` 的近白径向渐变、盖住左上大半屏。
+ * 只把 `--color-paper` 换成深色是不够的 —— 那层白光是独立绘制的，
+ * 结果就是「侧栏深、主区亮」，文字反白之后直接糊在米白上。
+ * 这里给暗色纸配同一套结构的深色光，深色模式（data-theme='dark'）的规则在后面，
+ * 优先级更高，两者不会互相打架。
+ */
+[data-bg='dark'] body {
+  background-image:
+    radial-gradient(1100px 520px at 6% -12%, rgba(58, 50, 44, 0.9) 0%, transparent 62%),
+    radial-gradient(900px 460px at 98% -8%, rgba(178, 92, 52, 0.16) 0%, transparent 58%),
+    radial-gradient(700px 420px at 50% 110%, rgba(47, 88, 117, 0.14) 0%, transparent 62%),
+    url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='140' height='140'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/><feColorMatrix type='saturate' values='0'/></filter><rect width='140' height='140' filter='url(%23n)' opacity='0.16'/></svg>");
+  background-blend-mode: normal, normal, normal, soft-light;
+}
+
 html,
 body {
   background-color: transparent;
 }
 
+/* 深色模式优先于背景主题：深色下不管选了哪种纸，都是深色的纸 */
 [data-theme='dark'] {
   --app-bg: rgba(14, 14, 17, 0.86);
   --blob-1: radial-gradient(circle, rgba(84, 92, 140, 0.14) 0%, rgba(14, 14, 17, 0) 68%);
@@ -1250,6 +1348,16 @@ body {
   --blob-1-color: rgba(84, 92, 140, 0.14);
   --blob-2-color: rgba(44, 88, 86, 0.12);
   --blob-edge: rgba(14, 14, 17, 0);
+}
+
+/* 深色模式下面包屑/卡片等已由 @theme 那一组覆盖，但背景主题的暖黄/冷灰
+   会在上面把 --color-paper 改掉，所以这里再压一次，保证深色始终是深色。 */
+[data-theme='dark'][data-bg] {
+  --color-paper: #0b0b0f;
+  --color-surface: #131319;
+  --color-surface-2: #1a1a21;
+  --color-surface-3: #23232b;
+  --color-line: #2a2a33;
 }
 
 /* ============================================================================
@@ -2386,12 +2494,15 @@ html[data-motion='off'] .ps-present {
   color: var(--color-ink-faint);
 }
 
-/* 顶栏的搜索框（看起来像输入框，点开是命令面板） */
+/* 顶栏的搜索框（看起来像输入框，点开是命令面板）
+   1.0.0.1：min-width 从 12rem 改成 0 —— 800px 宽的窗口里顶栏一行装不下
+   （面包屑 + 外观 + 搜索 + 页面自己的动作），以前会硬撑出 71px 横向滚动。 */
 .ps-search {
   align-items: center;
   gap: 0.5rem;
   height: 2rem;
-  min-width: 12rem;
+  width: 13rem;
+  min-width: 0;
   padding-inline: 0.75rem 0.4rem;
   border-radius: 999px;
   border: 1px solid color-mix(in srgb, var(--hairline) 90%, transparent);
@@ -3416,4 +3527,72 @@ html[data-motion='off'] .ps-sample-line {
    只把 h-7 / h-8 这类被 .ps-chip 压扁的补回 32px 的点击区。 */
 .ps-chip {
   min-height: 2rem;
+}
+
+/* ================= 1.0.0.1 照片库列数（设置 → 照片 → 「照片库默认列数」）=================
+   以前网格与相册的列数是写死的 Tailwind 断点，设置里这一项存了却没人读。
+   这里按 `data-cols` 给两套网格各写一组确定性的列数 —— 不用 repeat(var(--x))，
+   那种写法在旧 Chromium / 打包后的 Electron 里不可靠。
+   窄屏保留兜底：网格 <1024px 走 2~3 列、相册 <640px 走 3 列，
+   所以哪怕选了 6 列，窄窗口里也不会挤成一坨。 */
+
+/* 网格视图：等高卡片（有留白、有标题） */
+.ps-gallery-grid {
+  display: grid;
+  gap: 0.75rem;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+@media (min-width: 640px) {
+  .ps-gallery-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (min-width: 1024px) {
+  .ps-gallery-grid[data-cols='3'] {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .ps-gallery-grid[data-cols='4'] {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .ps-gallery-grid[data-cols='5'] {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+  .ps-gallery-grid[data-cols='6'] {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+}
+@media (min-width: 1536px) {
+  .ps-gallery-grid[data-cols='3'] {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .ps-gallery-grid[data-cols='4'] {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .ps-gallery-grid[data-cols='5'] {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+  .ps-gallery-grid[data-cols='6'] {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+}
+
+/* 相册视图：按天分组、3px 间距、等比方块，视觉跟原来一致（不改间距、不加留白） */
+.ps-album-grid {
+  display: grid;
+  gap: 3px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+@media (min-width: 640px) {
+  .ps-album-grid[data-cols='3'] {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .ps-album-grid[data-cols='4'] {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .ps-album-grid[data-cols='5'] {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+  .ps-album-grid[data-cols='6'] {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
 }

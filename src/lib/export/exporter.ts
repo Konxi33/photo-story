@@ -32,7 +32,7 @@ import {
 } from './audit';
 import { withEdition } from './edition';
 import { exportContentCm, exportContentHeightCm } from './metrics';
-import { planOverviewGrid } from './overview';
+import { overviewCropMode, planOverviewGrid } from './overview';
 import { applyFrame } from './frame';
 import { clearImageCache, encodeImageForDocx, type EncodedImage } from './image-encode';
 import { renderFileName } from './file-name';
@@ -158,6 +158,8 @@ export async function exportToDocx(
 
       const thumbs = new Map<string, EncodedImage>();
       if (settings.includeOverview) {
+        // 1.0.0.1：cover 才裁 3:2；contain 保留原画幅，让总览页如实呈现竖图的本来比例
+        const thumbAspect = overviewCropMode(settings) === 'cover' ? 3 / 2 : undefined;
         for (const photo of photos) {
           const asset = await AssetRepository.get(photo.id, 'preview');
           if (!asset) continue;
@@ -165,7 +167,7 @@ export async function exportToDocx(
             thumbs.set(
               photo.id,
               // 3:2 中心裁切 —— 总览页是整齐的方阵，宽高比统一的缩略图打印出来才好看
-              await encodeImageForDocx(asset.blob, OVERVIEW_THUMB_EDGE, photo.id, 3 / 2),
+              await encodeImageForDocx(asset.blob, OVERVIEW_THUMB_EDGE, photo.id, thumbAspect),
             );
           } catch {
             // 单张缩略图失败就留空单元格

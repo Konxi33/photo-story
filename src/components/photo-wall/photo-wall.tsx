@@ -65,11 +65,21 @@ export interface PhotoWallProps {
   fill?: boolean;
   /** 是否在墙面左上角浮一枚用法胶囊（默认不出，页面顶部已有图标提示） */
   hint?: boolean;
+  /**
+   * 1.0.0.1：设置里的「照片墙列数」（2~5）。
+   * 不传（undefined）= 保持原来按照片数自动铺的算法，其他调用方行为完全不变。
+   */
+  columns?: number;
 }
 
 /** 照片均匀铺成一个 cols × rows 的世界平面。 */
-function layoutFor(count: number): WallLayout {
-  const cols = Math.min(96, Math.max(1, Math.round(Math.sqrt(Math.max(count, 1) * 1.9))));
+function layoutFor(count: number, columns?: number): WallLayout {
+  const auto = Math.min(96, Math.max(1, Math.round(Math.sqrt(Math.max(count, 1) * 1.9))));
+  // 设置里选了列数就照它铺；仍然夹到 1~96，避免异常值把墙铺坏
+  const cols =
+    typeof columns === 'number' && Number.isFinite(columns) && columns > 0
+      ? Math.min(96, Math.max(1, Math.round(columns)))
+      : auto;
   const rows = Math.max(1, Math.ceil(Math.max(count, 1) / cols));
   return { cols, rows };
 }
@@ -135,6 +145,7 @@ export function PhotoWall({
   fill = false,
   hint = false,
   selectMode = false,
+  columns,
 }: PhotoWallProps) {
   const [selected, setSelected] = useState<string[]>([]);
   const [immersive, setImmersive] = useState(false);
@@ -151,7 +162,8 @@ export function PhotoWall({
   const tileRef = useRef(TILE_WIDE);
   // 0.7.2：方块尺寸可以由用户拖滑块调；窄屏按同一比例缩小，保持「一面墙」的观感
   const baseRef = useRef(tileBase);
-  const layoutRef = useRef<WallLayout>(layoutFor(photos.length));
+  // 1.0.0.1：首帧就按设置里的列数铺；columns 变化由下面的 [photos, columns] effect 重排
+  const layoutRef = useRef<WallLayout>(layoutFor(photos.length, columns));
   const photosRef = useRef<Photo[]>(photos);
   const indexRef = useRef<Map<string, number>>(new Map(photos.map((p, i) => [p.id, i])));
 
@@ -480,7 +492,7 @@ export function PhotoWall({
 
   useEffect(() => {
     photosRef.current = photos;
-    layoutRef.current = layoutFor(photos.length);
+    layoutRef.current = layoutFor(photos.length, columns);
     indexRef.current = new Map(photos.map((p, i) => [p.id, i]));
     centerPan();
     for (const node of nodesRef.current) {
@@ -495,7 +507,7 @@ export function PhotoWall({
     });
     drawRef.current();
     prefetch();
-  }, [photos, prefetch, centerPan]);
+  }, [photos, prefetch, centerPan, columns]);
 
   useEffect(() => {
     const set = new Set(selected);

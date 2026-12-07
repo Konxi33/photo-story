@@ -379,8 +379,12 @@ export interface AppSettings {
   narrativeStyle?: NarrativeStyle;
   storyLength?: StoryLength;
 
-  /** 0.3.0：外观与照片墙 */
-  theme?: 'paper' | 'warm' | 'cool' | 'dark';
+  /**
+   * 0.3.0：外观与照片墙
+   * 1.0.0.1：`theme` 以前是四处散落的中文字面量，且没有任何 CSS 消费。
+   * 现在收成具名类型 BackgroundTheme，由 applyAppearance 落到 <html data-bg>。
+   */
+  theme?: BackgroundTheme;
   backgroundBlur?: number; // 0-24 px
   animations?: boolean;
   wallColumns?: 2 | 3 | 4 | 5;
@@ -481,6 +485,13 @@ export type ImageDetailLevel = 'low' | 'high';
 
 /** 0.3.4：主题模式 */
 export type ThemeMode = 'system' | 'light' | 'dark';
+
+/**
+ * 1.0.0.1：背景色调（设置 → 外观 → 背景主题）。
+ * 以前这四项只写进 kv，CSS 里没人读，属于「点了没反应」。
+ * 现在落在 <html data-bg>，覆盖纸色、卡片色与两团背景柔光。
+ */
+export type BackgroundTheme = 'paper' | 'warm' | 'cool' | 'dark';
 
 /** 0.3.4：字体方案 */
 export type FontFamily = 'round' | 'system' | 'song';

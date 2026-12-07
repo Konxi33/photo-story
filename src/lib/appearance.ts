@@ -2,7 +2,7 @@
 // 外观（主题 / 玻璃 / 字体）的唯一写入点：
 // 同时更新 <html> 上的标记、CSS 变量与 localStorage，保证首帧不闪。
 
-import type { FontFamily, ThemeMode } from '@/types/domain';
+import type { BackgroundTheme, FontFamily, ThemeMode } from '@/types/domain';
 
 export interface Appearance {
   /** 旧字段，保留用于兼容；实际以 themeMode 为准 */
@@ -11,6 +11,13 @@ export interface Appearance {
   glass: boolean;
   glassBlur: number;
   fontFamily: FontFamily;
+  /**
+   * 1.0.0.1：背景色调。之前设置页里那四个色块（纸白 / 暖黄 / 冷灰 / 暗色）
+   * 只写进 kv，没有任何 CSS 消费 —— 点了没反应，是「半成品开关」里最刺眼的一个。
+   * 现在它落到 <html data-bg>，由 globals.css 覆盖 --color-paper / --color-surface
+   * 与两团背景柔光的颜色。
+   */
+  background: BackgroundTheme;
 }
 
 export const DEFAULT_APPEARANCE: Appearance = {
@@ -19,7 +26,13 @@ export const DEFAULT_APPEARANCE: Appearance = {
   glass: false,
   glassBlur: 24,
   fontFamily: 'round',
+  background: 'paper',
 };
+
+/** 只有这几个值会落到 data-bg 上；写错就退回纸白 */
+export function normalizeBackground(value: unknown): BackgroundTheme {
+  return value === 'warm' || value === 'cool' || value === 'dark' ? value : 'paper';
+}
 
 const STORAGE_KEY = 'ps:appearance';
 
@@ -93,6 +106,9 @@ export function applyAppearance(appearance: Appearance): void {
   root.dataset.themeMode = appearance.themeMode;
   root.dataset.glass = appearance.glass ? 'on' : 'off';
   root.dataset.font = appearance.fontFamily;
+  // 1.0.0.1：背景色调。深色模式下「暗色」以外的选择没有意义（纸面已经是黑的），
+  // 所以 data-bg 照写，CSS 里深色规则优先级更高，不会把深色底刷成暖黄。
+  root.dataset.bg = normalizeBackground(appearance.background);
   root.style.setProperty('--glass-blur', `${appearance.glassBlur}px`);
   root.style.colorScheme = dark ? 'dark' : 'light';
 
@@ -111,7 +127,7 @@ export function applyAppearance(appearance: Appearance): void {
     // 隐私模式写不了就算了
   }
 
-  // 同步镜像到 cookie：dark|themeMode|glass|font|blur
+  // 同步镜像到 cookie：dark|themeMode|glass|font|blur|bg
   writeCookie(
     UI_COOKIE,
     [
@@ -120,6 +136,7 @@ export function applyAppearance(appearance: Appearance): void {
       appearance.glass ? 'on' : 'off',
       appearance.fontFamily,
       String(Math.round(appearance.glassBlur)),
+      normalizeBackground(appearance.background),
     ].join('|'),
   );
 }

@@ -81,7 +81,7 @@ import {
 import { KvRepository } from '@/lib/db';
 import { FRAME_PRESETS } from '@/lib/export/frame';
 import { LAYOUT_PRESETS } from '@/lib/export/layout';
-import { applyAppearance, readStoredAppearance } from '@/lib/appearance';
+import { applyAppearance, normalizeBackground, readStoredAppearance } from '@/lib/appearance';
 import {
   DEFAULT_MOTION,
   MOTION_LEVELS,
@@ -131,11 +131,15 @@ import type {
   UiDensity,
 } from '@/types/domain';
 
-const THEMES: { id: NonNullable<AppSettings['theme']>; label: string; color: string }[] = [
-  { id: 'paper', label: '纸白', color: '#fbfaf7' },
-  { id: 'warm', label: '暖黄', color: '#fbf6ee' },
-  { id: 'cool', label: '冷灰', color: '#f6f8fa' },
-  { id: 'dark', label: '暗色', color: '#161618' },
+// 1.0.0.1：色块改成和 globals.css 里 [data-bg] 实际写的纸色一致。
+// 以前这四个色值是随手填的（#fbfaf7 / #fbf6ee / #f6f8fa / #161618），
+// 和真正生效的 #f5f3ee / #f6efe1 / #eef0f3 / #1a191d 差一截，
+// 于是「点了暖黄」和「色块上看到的暖黄」不是一个颜色。
+const THEMES: { id: NonNullable<AppSettings['theme']>; label: string; color: string; hint: string }[] = [
+  { id: 'paper', label: '纸白', color: '#f5f3ee', hint: '默认' },
+  { id: 'warm', label: '暖黄', color: '#f6efe1', hint: '像旧书页' },
+  { id: 'cool', label: '冷灰', color: '#eef0f3', hint: '偏中性' },
+  { id: 'dark', label: '暗色', color: '#1a191d', hint: '深色纸' },
 ];
 
 const NAV_ITEMS: ReadonlyArray<readonly [string, string]> = [
@@ -283,7 +287,7 @@ export default function SettingsPage() {
     if (pending) setUpdateResult({ ok: true, info: pending });
   }, []);
 
-  // 外观开关实时预览：不用保存也能看到主题/玻璃/字体效果
+  // 外观开关实时预览：不用保存也能看到主题/玻璃/字体/背景色调效果
   useEffect(() => {
     if (loading) return;
     applyAppearance({
@@ -292,8 +296,9 @@ export default function SettingsPage() {
       glass,
       glassBlur,
       fontFamily,
+      background: theme,
     });
-  }, [themeMode, glass, glassBlur, fontFamily, loading]);
+  }, [themeMode, glass, glassBlur, fontFamily, theme, loading]);
 
   /**
    * 0.8.0：动效开关实时预览。
@@ -365,11 +370,18 @@ export default function SettingsPage() {
     if (themeMode !== 'system' || typeof window === 'undefined' || !window.matchMedia) return;
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
     const onChange = (): void => {
-      applyAppearance({ darkMode: false, themeMode: 'system', glass, glassBlur, fontFamily });
+      applyAppearance({
+        darkMode: false,
+        themeMode: 'system',
+        glass,
+        glassBlur,
+        fontFamily,
+        background: theme,
+      });
     };
     mq.addEventListener('change', onChange);
     return () => mq.removeEventListener('change', onChange);
-  }, [themeMode, glass, glassBlur, fontFamily]);
+  }, [themeMode, glass, glassBlur, fontFamily, theme]);
 
   useEffect(() => {
     void (async () => {
@@ -408,7 +420,6 @@ export default function SettingsPage() {
         setTitleRange(clampTitleRange(s.titleRange));
         setNarrativeStyle(s.narrativeStyle ?? 'essay');
         setStoryLength(s.storyLength ?? 'medium');
-        setTheme(s.theme ?? 'paper');
         setBackgroundBlur(s.backgroundBlur ?? 14);
         // 0.8.0：动效偏好同样以 localStorage 为准（实时预览与保存都写那里），kv 只兜老用户
         const storedMotion = readStoredMotion();
@@ -433,6 +444,11 @@ export default function SettingsPage() {
         setFontFamily(hasStoredAppearance ? storedAppearance.fontFamily : (s.fontFamily ?? 'round'));
         setGlass(hasStoredAppearance ? storedAppearance.glass : (s.glass ?? false));
         setGlassBlur(hasStoredAppearance ? storedAppearance.glassBlur : (s.glassBlur ?? 24));
+        // 1.0.0.1：背景主题同样以 localStorage 为准（实时预览就写在那儿），
+        // 只有当本地从没有过 ps:appearance 时才回落到 kv 的老值。
+        setTheme(
+          hasStoredAppearance ? normalizeBackground(storedAppearance.background) : normalizeBackground(s.theme),
+        );
         setSidebarMode(s.sidebarMode ?? 'always');
         setScoreEngine(s.scoreEngine ?? 'ai');
         setGalleryColumns(s.galleryColumns ?? 4);
@@ -1361,6 +1377,8 @@ export default function SettingsPage() {
                   key={t.id}
                   type="button"
                   onClick={() => setTheme(t.id)}
+                  aria-pressed={theme === t.id}
+                  title={t.hint}
                   className={cn(
                     'ps-pressable flex items-center gap-2 rounded-lg border px-3 py-2 text-xs',
                     theme === t.id ? 'border-ink text-ink' : 'border-line text-ink-mid',
@@ -1372,6 +1390,9 @@ export default function SettingsPage() {
               ))}
             </div>
           </Field>
+          <p className="-mt-2 text-[11px] text-ink-faint">
+            只换纸张底色，不动深色模式。选「暗色」时卡片和文字会一起转深，深色模式下则一律按深色渲染。
+          </p>
 
           <Field label={'背景动态模糊 ' + backgroundBlur + 'px'}>
             <Slider min={0} max={32} step={2} value={[backgroundBlur]} onValueChange={(v) => setBackgroundBlur(v[0] ?? backgroundBlur)} />

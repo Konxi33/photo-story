@@ -1,15 +1,19 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  entryChannel,
   groupChangelogItems,
   isExplicitDetail,
   isExplicitHighlight,
   isMajorVersion,
   matchesQuery,
+  parseVersionLabel,
   queryTerms,
   scoreChangelogItem,
+  splitByChannel,
   splitByQuery,
   stripItemMarker,
+  versionTierText,
 } from '../changelog-view';
 
 const makeEntry = (items: string[]) => ({
@@ -241,5 +245,96 @@ describe('搜索工具', () => {
   it('splitByQuery 无命中时返回整段', () => {
     expect(splitByQuery('胶片预览', '导出')).toEqual([{ text: '胶片预览', match: false }]);
     expect(splitByQuery('胶片预览', '   ')).toEqual([{ text: '胶片预览', match: false }]);
+  });
+});
+
+describe('parseVersionLabel：四段版本号', () => {
+  it('四段号按段拆开，第 4 段是补丁', () => {
+    const label = parseVersionLabel('1.2.3.4');
+    expect(label.parts).toEqual([1, 2, 3, 4]);
+    expect(label.fourPart).toBe(true);
+    expect(label.tier).toBe('patch');
+  });
+
+  it('第 4 段为 0、第 3 段大于 0 是小版本', () => {
+    const label = parseVersionLabel('1.0.2.0');
+    expect(label.tier).toBe('minor');
+    expect(label.channel).toBe('release');
+  });
+
+  it('第 3、4 段都为 0、第 2 段大于 0 是内测大版本，归到内测渠道', () => {
+    const label = parseVersionLabel('1.3.0.0');
+    expect(label.tier).toBe('beta-major');
+    expect(label.channel).toBe('beta');
+  });
+
+  it('全 0 后两段是正式大版本', () => {
+    const label = parseVersionLabel('1.0.0.0');
+    expect(label.tier).toBe('major');
+    expect(label.channel).toBe('release');
+  });
+
+  it('三段的老版本不硬凑成四段，保持原样', () => {
+    const label = parseVersionLabel('0.9.4');
+    expect(label.fourPart).toBe(false);
+    expect(label.parts).toBeNull();
+    expect(label.tier).toBe('minor');
+  });
+
+  it('0.9.4.1 这种老「热修号」不当成四段号，也不要被误判成内测', () => {
+    const label = parseVersionLabel('0.9.4.1');
+    expect(label.fourPart).toBe(false);
+    expect(label.parts).toBeNull();
+    expect(label.channel).toBe('release');
+    expect(label.tier).toBe('minor');
+  });
+
+  it('v 前缀与 -beta 后缀都能识别', () => {
+    expect(parseVersionLabel('v1.0.0.1').parts).toEqual([1, 0, 0, 1]);
+    expect(parseVersionLabel('1.1.0.0-beta').channel).toBe('beta');
+    expect(parseVersionLabel('1.1.0.0-release').channel).toBe('release');
+  });
+
+  it('解析不了的版本号归为 unknown，不抛错', () => {
+    const label = parseVersionLabel('热修');
+    expect(label.tier).toBe('unknown');
+    expect(label.parts).toBeNull();
+  });
+});
+
+describe('versionTierText / entryChannel / splitByChannel', () => {
+  it('等级都有中文名', () => {
+    expect(versionTierText('major')).toBe('正式大版本');
+    expect(versionTierText('beta-major')).toBe('内测大版本');
+    expect(versionTierText('minor')).toBe('小版本');
+    expect(versionTierText('patch')).toBe('补丁');
+    expect(versionTierText('unknown')).toBe('版本');
+  });
+
+  it('entryChannel 显式 channel 优先于版本号推断', () => {
+    expect(entryChannel({ version: '1.3.0.0' })).toBe('beta');
+    expect(entryChannel({ version: '1.3.0.0', channel: 'release' })).toBe('release');
+    expect(entryChannel({ version: '1.0.0.1' })).toBe('release');
+  });
+
+  it('splitByChannel 两边都保持原顺序', () => {
+    const entries = [
+      { version: '1.0.0.1' },
+      { version: '1.1.0.0' },
+      { version: '0.9.4' },
+      { version: '1.2.1.0' },
+    ];
+    const { release, beta } = splitByChannel(entries);
+    expect(release.map((entry) => entry.version)).toEqual(['1.0.0.1', '0.9.4']);
+    expect(beta.map((entry) => entry.version)).toEqual(['1.1.0.0', '1.2.1.0']);
+  });
+});
+
+describe('isMajorVersion：四段号口径', () => {
+  it('内测大版本也算大版本，补丁与小版本不算', () => {
+    expect(isMajorVersion({ ...makeEntry(['a']), version: '1.0.0.0' })).toBe(true);
+    expect(isMajorVersion({ ...makeEntry(['a']), version: '1.2.0.0' })).toBe(true);
+    expect(isMajorVersion({ ...makeEntry(['a']), version: '1.0.1.0' })).toBe(false);
+    expect(isMajorVersion({ ...makeEntry(['a']), version: '1.0.0.1' })).toBe(false);
   });
 });

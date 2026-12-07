@@ -52,6 +52,10 @@ if(raw){
   set('themeMode',s.themeMode||'system');
   set('glass',s.glass?'on':'off');
   set('font',s.fontFamily||'round');
+  // 1.0.0.1：背景主题（纸白 / 暖黄 / 冷灰 / 暗色）。以前只进 kv 没人读，
+  // 首帧也不画，切页面会闪一下旧纸色，所以这里必须跟主题同一处落定。
+  var bg=s.background;
+  set('bg',bg==='warm'||bg==='cool'||bg==='dark'?bg:'paper');
   if(num(s.glassBlur)>0){var gb=String(num(s.glassBlur))+'px';if(d.style.getPropertyValue('--glass-blur')!==gb){d.style.setProperty('--glass-blur',gb);}}
 }
 try{var c=localStorage.getItem('ps:sidebar-collapsed');if(c!==null){set('sidebar',c==='1'?'compact':'expanded');}}catch(e){}
@@ -156,6 +160,7 @@ export default function RootLayout({
       data-theme-mode="system"
       data-glass="off"
       data-font="round"
+      data-bg="paper"
       data-sidebar="expanded"
       data-motion={DEFAULT_MOTION.level}
       {...DEFAULT_MOTION_ATTRS}

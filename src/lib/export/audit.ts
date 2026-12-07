@@ -42,6 +42,14 @@ export interface PageAudit {
   outside?: number;
   /** 最大溢出多少 mm */
   overflowMm?: number;
+  /**
+   * 1.0.0.1：页码、页眉这类浮动部件压出**纸面**的处数。
+   * 和 outside 分开记 —— 它们本来就排在页边距里，压到版心外是设计如此，
+   * 压到纸外才是问题。混在一起会让每一页都报「压出页边 14mm」。
+   */
+  floatOutside?: number;
+  /** 浮动部件最大压出纸面多少 mm */
+  floatOverflowMm?: number;
   /** 被父级裁掉的块数（PDF 实测） */
   clipped?: number;
   /** 互相压住的块数（PDF 实测） */
@@ -55,6 +63,12 @@ export interface PageAudit {
 export interface AuditTotals {
   outside: number;
   overflowMm: number;
+  /**
+   * 1.0.0.1：浮动部件（页码、页眉）压出**纸面**的处数。
+   * 它们排在页边距里不算问题，压到纸外才会被印不出来，所以单独一栏。
+   */
+  floatOutside: number;
+  floatOverflowMm: number;
   clipped: number;
   overlaps: number;
   /** 被让位的块总次数 */
@@ -166,6 +180,8 @@ function emptyTotals(): AuditTotals {
   return {
     outside: 0,
     overflowMm: 0,
+    floatOutside: 0,
+    floatOverflowMm: 0,
     clipped: 0,
     overlaps: 0,
     dropped: 0,
@@ -301,6 +317,10 @@ export interface MeasuredPage {
   bottomGapMm: number;
   outside: number;
   overflowMm: number;
+  /** 1.0.0.1：浮动部件（页码/页眉）压出纸面的处数，缺省按 0 处理 */
+  floatOutside?: number;
+  /** 1.0.0.1：浮动部件最大压出纸面多少 mm */
+  floatOverflowMm?: number;
   clipped: number;
   overlaps: number;
 }
@@ -330,7 +350,12 @@ export function buildPdfReport(input: {
   const totals = emptyTotals();
   const pages: PageAudit[] = input.measured.pages.map((measured, index) => {
     const kind = KIND_MAP[measured.kind] ?? 'figure';
+    // 1.0.0.1：页边距里的页码、页眉压出**版心**是设计如此（手机端同一个坑：
+    // 页码 bottom:8mm / right:22mm 被当成压边 14mm，于是每一页 fill 都 >1、全都 overfull）。
+    // 它们只在压出**纸面**时才算问题，所以单独累计到 floatOutside。
     totals.outside += measured.outside;
+    totals.floatOutside += measured.floatOutside ?? 0;
+    totals.floatOverflowMm = Math.max(totals.floatOverflowMm, measured.floatOverflowMm ?? 0);
     totals.clipped += measured.clipped;
     totals.overlaps += measured.overlaps;
     totals.overflowMm = Math.max(totals.overflowMm, measured.overflowMm);
@@ -346,6 +371,8 @@ export function buildPdfReport(input: {
       bottomGapMm: measured.bottomGapMm,
       outside: measured.outside,
       overflowMm: measured.overflowMm,
+      floatOutside: measured.floatOutside ?? 0,
+      floatOverflowMm: measured.floatOverflowMm ?? 0,
       clipped: measured.clipped,
       overlaps: measured.overlaps,
       chars: measured.chars,
@@ -387,6 +414,17 @@ export function collectLocalIssues(report: ExportAuditReport): AuditIssue[] {
         ' 处内容压出了页边（最多 ' +
         t.overflowMm +
         'mm），打印会被裁掉或挤到纸外',
+    });
+  }
+  if (t.floatOutside > 0) {
+    issues.push({
+      level: 'warn',
+      message:
+        '有 ' +
+        t.floatOutside +
+        ' 处页码/页眉压出了纸面（最多 ' +
+        t.floatOverflowMm +
+        'mm），打印时会被切掉',
     });
   }
   if (t.overlaps > 0) {

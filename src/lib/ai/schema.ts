@@ -286,6 +286,12 @@ export function normalizePhotoAnalysis(
       existingTitles: options.usedTitles,
       titleRange: options.titleRange,
       titleStyle: options.titleStyle,
+      // v20：用户选过短/中/长，字数区间就是硬区间 —— 上下限都交给自检判，越界按 error 上报。
+      // 不传 storyLength 的调用（历史用例、预览）保持 minChars 默认 40 的 warn 语义，
+      // 免得一段 46 字的范例被当成硬伤。
+      ...(options.storyLength
+        ? { minChars: storyRange.min, maxChars: storyRange.max, strictLength: true }
+        : {}),
     },
   );
 

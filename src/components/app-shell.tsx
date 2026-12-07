@@ -32,6 +32,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 
+import { BrandMark } from '@/components/brand-mark';
 import { CommandPalette } from '@/components/command-palette';
 import { ShortcutsDialog } from '@/components/shortcuts-dialog';
 import { APP_NAME, APP_VERSION, ROUTES, STORAGE_KEY_APP_SETTINGS } from '@/config/app';
@@ -40,6 +41,7 @@ import {
   DEFAULT_APPEARANCE,
   applyAppearance,
   mirrorSidebarCookie,
+  normalizeBackground,
   readStoredAppearance,
   resolveDark,
   type Appearance,
@@ -260,6 +262,20 @@ export function AppShell({ children, actions, showTopBar = true }: AppShellProps
    */
   const [appearance, setAppearance] = useState<Appearance>(DEFAULT_APPEARANCE);
   const appearanceReady = useRef(false);
+  /**
+   * 1.0.0.1 修：「设置里选暖黄，保存后一换页又变回纸白」。
+   *
+   * 真因不在保存链路（localStorage 里确实是 warm），在**挂载顺序**：
+   * 下面第一个 effect 里 `setAppearance(stored)` 只是排队，紧接着第二个
+   * `[appearance]` effect 会先用**本次渲染闭包里的旧值**（初始的 DEFAULT_APPEARANCE，
+   * 也就是纸白）跑一遍 —— 而 applyAppearance 同时会把值写回 localStorage，
+   * 于是刚读到的暖黄被这次「默认值回写」盖掉。每页都各挂一个 AppShell，
+   * 所以每换一次页面就复发一次。
+   *
+   * 解法：挂载时把读到的值放进这个 ref，第二个 effect 遇到「还不等于它」的那一次
+   * 直接跳过，等 setAppearance 落地后那次再应用。
+   */
+  const pendingAppearance = useRef<Appearance | null>(null);
   const [usage, setUsage] = useState<StorageUsage | null>(null);
   /**
    * 0.8.8：转场不再用 `key={pathname}` 卸载重挂整页，也不再靠 CSS 类，
@@ -287,6 +303,7 @@ export function AppShell({ children, actions, showTopBar = true }: AppShellProps
   // 水合后用一次性的 effect 把 localStorage 里的真实外观补进来。
   useEffect(() => {
     const stored = readStoredAppearance();
+    pendingAppearance.current = stored;
     setAppearance(stored);
     applyAppearance(stored);
     appearanceReady.current = true;
@@ -295,6 +312,10 @@ export function AppShell({ children, actions, showTopBar = true }: AppShellProps
   useEffect(() => {
     if (typeof document === 'undefined') return;
     if (!appearanceReady.current) return;
+    // 1.0.0.1：还没等到 setAppearance(stored) 落地的那一次，闭包里是默认外观（纸白），
+    // 直接应用会把刚读到的背景色写回纸白 —— 跳过它。
+    if (pendingAppearance.current && pendingAppearance.current !== appearance) return;
+    pendingAppearance.current = null;
     applyAppearance(appearance);
   }, [appearance]);
 
@@ -410,6 +431,8 @@ export function AppShell({ children, actions, showTopBar = true }: AppShellProps
                   glass: saved.glass ?? false,
                   glassBlur: saved.glassBlur ?? 24,
                   fontFamily: saved.fontFamily ?? stored.fontFamily ?? 'round',
+                  // 1.0.0.1：老用户 kv 里有主题色但本地还没 ps:appearance 时也要生效
+                  background: normalizeBackground(saved.theme),
                 },
           );
 
@@ -466,6 +489,10 @@ export function AppShell({ children, actions, showTopBar = true }: AppShellProps
           glassBlur: next.glassBlur ?? prev.glassBlur,
           fontFamily: next.fontFamily ?? prev.fontFamily,
           themeMode: next.themeMode ?? prev.themeMode,
+          // 1.0.0.1 修：这里以前漏了 background，于是「在设置里选暖黄 → 保存」之后，
+          // 这个监听会用 prev（还停在纸白）重建一次外观并写回 localStorage，
+          // 把设置页刚写进去的暖黄盖掉 —— 表现为「设置页是暖的，一换页又白了」。
+          background: next.theme != null ? normalizeBackground(next.theme) : prev.background,
         };
         const resolved: Appearance = {
           ...merged,
@@ -1056,7 +1083,9 @@ export function AppShell({ children, actions, showTopBar = true }: AppShellProps
                 })}
               </div>
 
-              <div className="ml-auto flex items-center gap-2">
+              {/* 1.0.0.1：这一组在窄窗口里会跟面包屑抢位置，撑出横向滚动（800px 下 71px）。
+                  现在允许它收缩：搜索框可短到 0，其余按钮本身 shrink-0。 */}
+              <div className="ml-auto flex min-w-0 items-center gap-2">
                 {/* 0.7.1：外观一键切换（跟随系统 → 浅色 → 深色 循环），
                     不用每次都钻进设置页去找开关 */}
                 <button
@@ -1078,7 +1107,7 @@ export function AppShell({ children, actions, showTopBar = true }: AppShellProps
                   type="button"
                   onClick={() => setPaletteOpen(true)}
                   title="搜索照片、页面、动作（Ctrl+K）"
-                  className="ps-search hidden md:inline-flex"
+                  className="ps-search hidden min-w-0 shrink md:inline-flex"
                 >
                   <Search className="h-3.5 w-3.5 shrink-0" />
                   <span className="flex-1 truncate text-left">搜索照片、页面、动作</span>
@@ -1535,11 +1564,12 @@ function SidebarContent({
         <Link
           href="/home"
           onClick={onNavigate}
-          className="ps-pressable group relative flex h-9 w-9 shrink-0 items-center justify-center rounded-[12px] bg-ink text-paper shadow-[0_8px_18px_-12px_rgba(0,0,0,0.8)]"
+          className="ps-pressable group relative flex h-9 w-9 shrink-0 items-center justify-center rounded-[12px] shadow-[0_8px_18px_-12px_rgba(0,0,0,0.8)]"
           title={APP_NAME}
         >
-          <Images className="h-4 w-4 transition-transform duration-[var(--dur-3)] group-hover:scale-110" />
-          <span className="absolute -right-0.5 -bottom-0.5 h-2 w-2 rounded-full bg-copper ring-2 ring-[color-mix(in_srgb,var(--color-surface)_86%,transparent)]" />
+          {/* 1.0.0.1：以前这里是 lucide 的 Images 图标 + 铜点，跟安装包图标不是同一个东西。
+              现在改用与 exe 图标同源的 BrandMark，品牌只有一套。 */}
+          <BrandMark size={36} className="rounded-[12px] transition-transform duration-[var(--dur-3)] group-hover:scale-105" />
         </Link>
         {!compact && (
           <div data-sidebar-label className="min-w-0 flex-1">

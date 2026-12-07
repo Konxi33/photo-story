@@ -50,9 +50,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { ROUTES } from '@/config/app';
+import { ROUTES, STORAGE_KEY_APP_SETTINGS } from '@/config/app';
 import { WORD_PAPER } from '@/config/wordLayout';
-import { AssetRepository, PhotoRepository, ProjectRepository } from '@/lib/db';
+import { AssetRepository, KvRepository, PhotoRepository, ProjectRepository } from '@/lib/db';
 import { reviewLayout } from '@/lib/ai/layoutReview';
 import { ModuleGuide } from '@/components/module-guide';
 import { BLOCK_MAP, type PhotoBlockId } from '@/lib/export/blocks';
@@ -87,7 +87,7 @@ import {
   resolveEdition,
   type EditionFormat,
 } from '@/lib/export/edition';
-import type { Photo, PhotoAnalysis, Project, ProjectSummary } from '@/types/domain';
+import type { AppSettings, Photo, PhotoAnalysis, Project, ProjectSummary } from '@/types/domain';
 
 interface DragState {
   id: PhotoBlockId;
@@ -122,6 +122,14 @@ export default function StudioPage() {
   const [saving, setSaving] = useState(false);
   const [advice, setAdvice] = useState<{ summary: string; issues: string[]; changes: string[] } | null>(null);
   const [fromTemplate, setFromTemplate] = useState(true);
+  /**
+   * 1.0.0.1：设置页的「排版台默认版式」。
+   * 以前这一项存了却没人读，画布永远从「摄影集」开局。
+   * 只对「这一格式还没存过版面」的项目生效；存过之后严格以项目里那套为准。
+   * 用 ref 而不是 state：它只影响「装版面」那一刻，不该进 effect 依赖，
+   * 免得读设置的异步回来的晚一步、把用户正在拖的版面冲掉。
+   */
+  const defaultPresetRef = useRef<string>('photobook');
 
   // 0.6.1：方案库 + 换一张样片看效果
   const [layouts, setLayouts] = useState<SavedLayout[]>([]);
@@ -203,11 +211,17 @@ export default function StudioPage() {
     if (!projectId) return;
     let alive = true;
     (async () => {
-      const [full, list] = await Promise.all([
+      // 1.0.0.1：把「排版台默认版式」和项目一起读回来 —— 同一个 Promise.all 里落 ref，
+      // 保证下面装版面的 effect 跑的时候它已经就位（不会先画一套再跳一套）。
+      const [full, list, appSettings] = await Promise.all([
         ProjectRepository.get(projectId),
         PhotoRepository.listByProject(projectId),
+        KvRepository.get<AppSettings>(STORAGE_KEY_APP_SETTINGS).catch(() => null),
       ]);
       if (!alive) return;
+      // 1.0.0.1：先落 ref，再 setProject —— 下面装版面的 effect 是在这一批 state 之后跑的，
+      // 那时 ref 已经是最新值，不会再出现「先画摄影集、异步回来又跳成别的版」。
+      defaultPresetRef.current = appSettings?.defaultLayoutPreset ?? 'photobook';
       setProject(full ?? null);
       setPhotos(list);
 
@@ -236,8 +250,14 @@ export default function StudioPage() {
     const saved = settings.editions?.[format];
     const hasOwn = Boolean(saved?.layout?.items?.length);
     const hasLegacy = format === 'word' ? Boolean(saved?.layout?.items?.length) : Boolean(settings.grid?.items?.length);
-    setLayout(resolveEdition(settings, format).layout);
-    setFromTemplate(!(hasOwn || (format !== 'ppt' && hasLegacy)));
+    const templated = !(hasOwn || (format !== 'ppt' && hasLegacy));
+    // 1.0.0.1：这一格式还没存过版面时，用设置里的「排版台默认版式」开局
+    //（以前这一项存了没人读，永远给「摄影集」）。项目存过版面就严格以项目为准，
+    // 这条原有语义不变。幻灯片是 16×9 横版，12×24 的纸版模板套不上去，所以只对纸生效。
+    const preferred =
+      templated && format !== 'ppt' ? getLayoutPreset(defaultPresetRef.current)?.layout : undefined;
+    setLayout(preferred ? { ...preferred } : resolveEdition(settings, format).layout);
+    setFromTemplate(templated);
     setDirty(false);
     setAdvice(null);
     setSelected(null);

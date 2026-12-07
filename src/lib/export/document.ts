@@ -30,17 +30,18 @@ import type { ExportSettings, Photo, Project } from '@/types/domain';
 import { padForBook } from '@/lib/book/signature';
 
 import { buildAppendix } from './appendix';
+import { blockHasContent } from './bands';
 import { normalizeExportSettings, paperTintOption } from './bookStyle';
 import { buildProsePage } from './prose';
 // 0.6.1：流式排版（buildPhotoSection）已不再用于导出 —— 它保证不了「一张图和它的文字不跨页」。
 // 所有单页现在都走 buildGridPhotoSection（12×24 网格表），需要老观感时由 resolveLayout 折成竖排网格。
-import { buildCanvasBandsSection, buildSingleFlowSection } from './word-grid';
+import { buildCanvasBandsSection, buildLandscapePairSection, canPairLandscape, buildSingleFlowSection } from './word-grid';
 import { buildChapterHeading, buildChapterOpener, planChapters, type ChapterPlan } from './chapter';
 import { buildCoverSection } from './cover';
 import { buildRunFont, buildRunStyle, configureExportFonts } from './fonts';
 import type { EncodedImage } from './image-encode';
 import { exportContentCm, exportContentHeightCm } from './metrics';
-import { buildOverviewSection, planOverviewGrid } from './overview';
+import { buildOverviewSection, overviewCropMode, planOverviewGrid } from './overview';
 import { collapsePageBreaks } from './paragraphs';
 
 export interface BuildDocumentParams {
@@ -110,6 +111,8 @@ export function buildDocument(params: BuildDocumentParams): Document {
         thumbWidthCm: grid.thumbWidthCm,
         // 0.8.10：余量一半加行距、一半做顶部留白，图墙落在版心中段
         topPadCm: grid.topPadCm,
+        // 1.0.0.1：缩略图默认 cover（按格子 3:2 中心裁），可被设置改成 contain 不裁
+        crop: overviewCropMode(settings),
         contentWidthCm: exportContentCm(settings),
         // 0.8.4：日期跟「封面印日期」同一个开关走。
         showDate: settings.showDate !== false,
@@ -207,6 +210,74 @@ export function buildDocument(params: BuildDocumentParams): Document {
     });
   };
 
+  // 1.0.0.1：横构图两图同页。
+  //
+  // 起因是用户直接指出的观感问题：3:2 横图在 A4 版心里高度被版心宽锁死在
+  // 16.6 / 1.5 = 11.07cm，一图一页时页底怎么调都剩一大块白（实测 46.1%）。
+  // 页首呼吸只能把白挪个位置，治不好 —— 真正的问题是「横图不该独占一页」。
+  // 所以这里在**单栏流式**（用户没开画布）里把连续两张横图排进同一页；
+  // 开画布的项目不动，用户自己摆的版式优先。
+  // 配不上的（竖图、方图、单张、章末落单）仍各自独占一页，行为与 1.0.0 一致。
+  const pairLandscape =
+    (settings as { pairLandscape?: unknown } | null | undefined)?.pairLandscape !== false;
+
+  // 1.0.0.1：这张照片除了「标题 / 图注 / 正文」之外还有别的块吗？
+  // 两图同页只印这三样；一旦有拍摄手法、评分、建议、标签、氛围、无障碍、参数、EXIF，
+  // 并页就等于把它们丢掉 —— 宁可让这两张各自独占一页，也不静默少印内容。
+  const EXTRA_BLOCK_IDS = ['params', 'exif', 'technique', 'score', 'advice', 'tags', 'mood', 'alt', 'category'] as const;
+  const hasExtraBlocks = (photo: Photo): boolean =>
+    EXTRA_BLOCK_IDS.some((id) => {
+      if (!blockHasContent(id, photo, settings)) return false;
+      // 版式里根本没排这个块时不算「会丢的内容」（用户在排版台关掉了它）
+      if (Array.isArray(settings.blocks) && settings.blocks.length > 0) {
+        return settings.blocks.includes(id);
+      }
+      return true;
+    });
+
+  const appendPhotoPages = (
+    list: Photo[],
+    optsOf: (i: number) => {
+      isFirst: boolean;
+      hasChapterHeading?: boolean;
+      heading?: (Paragraph | Table)[];
+    },
+  ): void => {
+    for (let i = 0; i < list.length; i += 1) {
+      const photo = list[i];
+      const opts = optsOf(i);
+      const nextPhoto = list[i + 1];
+      const image = images.get(photo.id);
+      const nextImage = nextPhoto ? images.get(nextPhoto.id) : undefined;
+      if (pairLandscape && !canvasFlow && nextPhoto && image && nextImage && canPairLandscape({ image }, { image: nextImage }, {
+        a: hasExtraBlocks(photo),
+        b: hasExtraBlocks(nextPhoto),
+      })) {
+        const firstIndex = photoIndex + 1;
+        const secondIndex = photoIndex + 2;
+        photoIndex += 2;
+        ordered.push(photo, nextPhoto);
+        children.push(
+          ...buildLandscapePairSection({
+            photos: [photo, nextPhoto],
+            indexes: [firstIndex, secondIndex],
+            images: [image, nextImage],
+            settings,
+            contentCm,
+            contentHeightCm: fullHeightCm,
+            heading: opts.heading,
+            pageBreakBefore: !opts.isFirst,
+          }),
+        );
+        i += 1;
+        continue;
+      }
+      photoIndex += 1;
+      ordered.push(photo);
+      children.push(...photoPage(photo, photoIndex, opts));
+    }
+  };
+
   chapterPlan.forEach((entry, chapterIdx) => {
     // 章扉要占一整页，只留给「照片够多、值得单独开一个单元」的章节（≥4 张）。
     // 一张或两三张的小章节用紧凑章头压在同一页顶端，否则一本 20 张的书会被扉页切成碎片
@@ -232,18 +303,12 @@ export function buildDocument(params: BuildDocumentParams): Document {
           });
       hasPreviousContent = true;
 
-      entry.photos.forEach((photo, i) => {
-        photoIndex += 1;
-        ordered.push(photo);
-        children.push(
-          ...photoPage(photo, photoIndex, {
-            // 章头已经把这页开好了，第一张照片别再分一次页
-            isFirst: i === 0,
-            hasChapterHeading: i === 0 && heading.length > 0,
-            heading: i === 0 && heading.length > 0 ? heading : undefined,
-          }),
-        );
-      });
+      appendPhotoPages(entry.photos, (i) => ({
+        // 章头已经把这页开好了，第一张照片别再分一次页
+        isFirst: i === 0,
+        hasChapterHeading: i === 0 && heading.length > 0,
+        heading: i === 0 && heading.length > 0 ? heading : undefined,
+      }));
       return;
     }
 
@@ -262,23 +327,16 @@ export function buildDocument(params: BuildDocumentParams): Document {
     );
     hasPreviousContent = true;
 
-    entry.photos.forEach((photo) => {
-      photoIndex += 1;
-      ordered.push(photo);
-      children.push(
-        ...photoPage(photo, photoIndex, { isFirst: false }),
-      );
-    });
+    appendPhotoPages(entry.photos, () => ({ isFirst: false }));
   });
 
   // 没有编进任何章节的照片，按原顺序接在最后，不悄悄丢片
-  restPhotos.forEach((photo) => {
-    photoIndex += 1;
-    ordered.push(photo);
-    children.push(
-      ...photoPage(photo, photoIndex, { isFirst: photoIndex === 1 && !hasPreviousContent }),
-    );
-  });
+  // 注意：这里要用「待处理的序号」判断是不是全书第一张 —— 以前是在循环里先自增再判
+  // `photoIndex === 1`，换成按索引回调后必须写成 `photoIndex + i + 1`，
+  // 否则第一张照片会多分一次页（story600 / longcap / a5-gutter 实测多出一页）。
+  appendPhotoPages(restPhotos, (i) => ({
+    isFirst: photoIndex + i + 1 === 1 && !hasPreviousContent,
+  }));
 
   // 0.6.3：后记，放在图版之后、技术附录之前
   if (settings.afterword && settings.afterword.trim().length > 0) {

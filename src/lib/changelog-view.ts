@@ -10,11 +10,105 @@
 //   3. 一条都没过线时兜底取前几条，保证每版都有要点。
 // 不依赖 React，纯函数，方便单测与以后复用（比如导出更新日志）。
 
+/** 发布渠道：正式版 / 内测版。数据层没写时按正式版处理。 */
+export type ChangelogChannel = 'release' | 'beta';
+
 export interface ChangelogEntryLike {
   version: string;
   date: string;
   title: string;
   items: string[];
+  channel?: ChangelogChannel;
+}
+
+/** 版本等级：大版本（正式）/ 内测大版本 / 小版本 / 补丁 */
+export type VersionTier = 'major' | 'beta-major' | 'minor' | 'patch' | 'unknown';
+
+export interface VersionLabel {
+  raw: string;
+  /** [正式大版本, 内测大版本, 小版本, 补丁]；只有本来就写成四段号才有 */
+  parts: [number, number, number, number] | null;
+  /** 数据里是否本来就是四段号（0.9.4 这类旧三段号不会硬凑成四段） */
+  fourPart: boolean;
+  tier: VersionTier;
+  channel: ChangelogChannel;
+}
+
+/** 四段号里每一段的含义，给界面做图例用（1.2.3.4 依次对应） */
+export const VERSION_PART_HINTS = ['正式大版本', '内测大版本', '小版本', '补丁'] as const;
+
+/**
+ * 解析版本号成四段，并推断等级与渠道。
+ *   四段 1.2.3.4 → [1,2,3,4]，按段判级：
+ *     第 4 段 >0 → 补丁；第 3 段 >0 → 小版本；第 2 段 >0 → 内测大版本；否则正式大版本
+ *   三段 0.9.4 这类历史版本：不硬凑四段，保持原样显示，patch>0 时算小版本/补丁。
+ * 允许前缀 v 与 -beta / -1 这类后缀。
+ */
+export function parseVersionLabel(version: string): VersionLabel {
+  const raw = String(version || '').trim();
+  const cleaned = raw.replace(/^v/i, '');
+  const matched = cleaned.match(/^(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?/);
+  if (!matched) {
+    return { raw, parts: null, fourPart: false, tier: 'unknown', channel: 'release' };
+  }
+
+  const fourPart = matched[4] !== undefined;
+  const betaByName = /(?:^|[-._])(?:beta|rc|alpha|内测)/i.test(raw);
+  const releaseByName = /(?:^|[-._])(?:release|正式)/i.test(raw);
+
+  // 四段号是 1.0.0.1 才启用的新口径。0.9.4.1 这类「三段 + 热修号」的老版本
+  // 长得像四段，但它们没有内测段这回事，照原样显示、按补丁处理。
+  const legacyHotfix = fourPart && Number(matched[1]) === 0;
+
+  if (!fourPart || legacyHotfix) {
+    const major = Number(matched[1]);
+    const minor = Number(matched[2]);
+    const patch = Number(matched[3]);
+    const hotfix = matched[4] !== undefined;
+    const tier: VersionTier =
+      major === 0 && minor === 0 ? 'patch' : hotfix || patch > 0 ? 'minor' : 'major';
+    return {
+      raw,
+      parts: null,
+      fourPart: false,
+      tier,
+      channel: betaByName && !releaseByName ? 'beta' : 'release',
+    };
+  }
+
+  const parts: [number, number, number, number] = [
+    Number(matched[1]),
+    Number(matched[2]),
+    Number(matched[3]),
+    Number(matched[4]),
+  ];
+  const tier: VersionTier =
+    parts[3] > 0 ? 'patch' : parts[2] > 0 ? 'minor' : parts[1] > 0 ? 'beta-major' : 'major';
+  // 渠道只看第 2 段：它为 0 走正式线，大于 0 就说明这条发育在内测线上，
+  // 哪怕是内测线上的小版本或补丁，也归到「内测版」里，不该混进正式版列表。
+  // 名字里写死 release 的可以推翻这个推断（万一有正式线直接顶四段的特例）。
+  const channel: ChangelogChannel = releaseByName
+    ? 'release'
+    : betaByName || parts[1] > 0
+      ? 'beta'
+      : 'release';
+  return { raw, parts, fourPart, tier, channel };
+}
+
+/** 等级的中文名，给界面做徽标 */
+export function versionTierText(tier: VersionTier): string {
+  switch (tier) {
+    case 'major':
+      return '正式大版本';
+    case 'beta-major':
+      return '内测大版本';
+    case 'minor':
+      return '小版本';
+    case 'patch':
+      return '补丁';
+    default:
+      return '版本';
+  }
 }
 
 export interface ChangelogGroup {
@@ -152,9 +246,35 @@ export function groupChangelogItems(entry: Pick<ChangelogEntryLike, 'items'>): C
   };
 }
 
-/** 大版本：x.y.0，或条目特别多 */
+/** 一个版本属于哪个渠道：显式 channel 优先，其次按版本号第 2 段推断 */
+export function entryChannel(entry: Pick<ChangelogEntryLike, 'version' | 'channel'>): ChangelogChannel {
+  if (entry.channel === 'beta' || entry.channel === 'release') return entry.channel;
+  return parseVersionLabel(entry.version).channel;
+}
+
+/**
+ * 大版本：正式大版本或内测大版本（1.0.0.0 / 1.2.0.0），或条目特别多。
+ * 补丁（1.0.0.1）与小版本（1.0.1.0）都不是。
+ */
 export function isMajorVersion(entry: Pick<ChangelogEntryLike, 'version' | 'items'>): boolean {
-  return /^\d+\.\d+\.0$/.test(entry.version.trim()) || entry.items.length >= MAJOR_ITEM_THRESHOLD;
+  const tier = parseVersionLabel(entry.version).tier;
+  if (tier === 'major' || tier === 'beta-major') return true;
+  return entry.items.length >= MAJOR_ITEM_THRESHOLD;
+}
+
+/** 把整份日志按渠道拆开，两边都保持原来的先后顺序 */
+export function splitByChannel<T>(
+  entries: readonly T[],
+  channelOf: (entry: T) => ChangelogChannel = (entry) =>
+    entryChannel(entry as ChangelogEntryLike),
+): { release: T[]; beta: T[] } {
+  const release: T[] = [];
+  const beta: T[] = [];
+  for (const entry of entries) {
+    if (channelOf(entry) === 'beta') beta.push(entry);
+    else release.push(entry);
+  }
+  return { release, beta };
 }
 
 /** 搜索词：按空白拆成多个关键词，全部命中才算命中 */

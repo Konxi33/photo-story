@@ -26,6 +26,9 @@ export interface PdfExportResult {
       bottomGapMm: number;
       outside: number;
       overflowMm: number;
+      /** 1.0.0.1：页码/页眉这类浮动部件压出纸面的处数（压出版心属正常，不算） */
+      floatOutside?: number;
+      floatOverflowMm?: number;
       clipped: number;
       overlaps: number;
     }[];

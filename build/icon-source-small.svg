@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <!--
+    小尺寸专用（16 / 24 / 32 像素）：只留一张照片，几乎铺满。
+    主图标那两张叠放的照片在这个尺寸会糊成一团，所以小尺寸换成单张、
+    放大到接近满宽，只保三块色：白相纸边、橘色天空、深色水面。
+    1.0.0.1 又调了一轮：相纸从 53 宽加到 58 宽、深色底只当描边，
+    落日挪到中间偏右，两条水面反光更粗 —— 16 像素也看得出是「一张照片」。
+  -->
+  <defs>
+    <linearGradient id="bg2" x1="0.05" y1="0" x2="0.55" y2="1">
+      <stop stop-color="#4A3524"/>
+      <stop offset="0.55" stop-color="#2E1D13"/>
+      <stop offset="1" stop-color="#180E09"/>
+    </linearGradient>
+    <linearGradient id="sky2" x1="0" y1="0" x2="0.1" y2="1">
+      <stop stop-color="#FFDFA8"/>
+      <stop offset="0.4" stop-color="#F79A4E"/>
+      <stop offset="1" stop-color="#BC4A31"/>
+    </linearGradient>
+    <linearGradient id="sea2" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#42606A"/>
+      <stop offset="1" stop-color="#14232B"/>
+    </linearGradient>
+    <clipPath id="art2"><rect x="8.5" y="12.5" width="47" height="36" rx="1.4"/></clipPath>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="url(#bg2)"/>
+  <rect x="5" y="9" width="54" height="46" rx="3.4" fill="#FCF4E6"/>
+  <g clip-path="url(#art2)">
+    <rect x="8.5" y="12.5" width="47" height="36" fill="url(#sky2)"/>
+    <circle cx="39" cy="26.5" r="8" fill="#FFF2D6"/>
+    <rect x="8.5" y="33" width="47" height="15.5" fill="url(#sea2)"/>
+    <rect x="29" y="35" width="19" height="2.8" rx="1.4" fill="#FFD79B"/>
+    <rect x="23" y="40" width="27" height="2.4" rx="1.2" fill="#FFB871" opacity="0.8"/>
+  </g>
+  <rect x="12" y="48.5" width="17" height="2.8" rx="1.4" fill="#C87A43"/>
+  <rect x="33" y="48.5" width="18" height="2.8" rx="1.4" fill="#D9C9B4"/>
+</svg>

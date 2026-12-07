@@ -22,6 +22,7 @@ import {
   commaTemplateCount,
   countTitleShapes,
   dashTemplateShare,
+  isPlaceAnchoredTitle,
   looksLikeCommaTemplate,
   looksLikeDashTemplate,
   looksLikeSerial,
@@ -62,6 +63,9 @@ export type AuditCode =
   | 'STORY_CLICHE_ENDING'
   | 'STORY_PUNCT_TONE'
   | 'STORY_TOO_SHORT'
+  // v20：字数上限。v19 只有下限、只有 warn，medium 交 113/115/117 字也照样通过；
+  // 上限从来没有判定过，long 交 340 字也只是被 polish 悄悄裁掉，用户看不到原因。
+  | 'STORY_TOO_LONG'
   // 故事 · 局面（v17：先判局面再落笔，判错的典型形态）
   | 'STORY_ANTICIPATION'
   | 'STORY_LISTING'
@@ -92,9 +96,13 @@ export type AuditCode =
   | 'BATCH_TITLE_TAIL_REPEAT'
   | 'BATCH_TITLE_SKELETON_REPEAT'
   | 'BATCH_TITLE_LENGTH_FLAT'
+  /** v20：「方位/地点 + 名词」这一种模具在一批里过半 */
+  | 'BATCH_TITLE_PLACE_REPEAT'
   // 整批 · 正文节奏（v18）
   | 'BATCH_OPENING_CONSECUTIVE'
-  | 'BATCH_SENTENCE_COUNT_UNIFORM';
+  | 'BATCH_SENTENCE_COUNT_UNIFORM'
+  // 整批 · 起手（v20：方位词起手单独统计，不动 OpeningKind）
+  | 'BATCH_OPENING_DIRECTIONAL';
 
 /**
  * 一条自检结论。
@@ -119,8 +127,21 @@ export interface TitleAuditOptions {
 }
 
 export interface StoryAuditOptions {
-  /** 故事字数下限：低于它就提一句（上限由 story-length 收口，不在这里判） */
+  /** 故事字数下限：低于它就提一句 */
   minChars?: number;
+  /**
+   * v20：故事字数上限。
+   * v19 及以前上限完全没在这里判过（注释原话是「上限由 story-length 收口，不在这里判」），
+   * 结果是 polish 悄悄按句裁掉、用户看不到原因；长句删不动时交上来的就是超长正文。
+   * 只有调用方给了真实区间（用户选过短/中/长）才判，不给就一律不判，免得把历史调用判红。
+   */
+  maxChars?: number;
+  /**
+   * v20：字数区间是用户明确设定的硬区间 —— 越界提成 error。
+   * 默认 false 时保持 v19 的 warn 语义：schema 之外的调用（repair、预览自检）
+   * 不该因为「一段 46 字的范例」被拦下。
+   */
+  strictLength?: boolean;
 }
 
 export interface BatchPhotoCopy {
@@ -607,16 +628,39 @@ export function auditStory(story: string, options: StoryAuditOptions = {}): Audi
     );
   }
 
-  // 10) 太短：一两句撑不起一段
+  // 10) 字数：短了 / 长了
+  // v19 只有下限、只有 warn，于是 medium 交出 113/115/117 字（实测五张里三张）照样通过，
+  // 用户拿到的是「已保留原文」的正文，长度约束等于没生效。
+  // v20：
+  //  · 上限终于有判定（STORY_TOO_LONG），默认不判，只有调用方给了 maxChars 才判；
+  //  · 用户明确设了长度区间（strictLength）时，越界提成 error —— 只有 error 才会被
+  //    schema.ts 写进用户可见的 warnings，warn 级的长度问题等于看不见；
+  //  · 没设区间时保持 v19 的 warn 语义，repairStory 之类的内部调用不受影响。
   const total = charCount(text);
   const minChars = options.minChars ?? 40;
-  if (total < minChars) {
+  const tooShort = total < minChars;
+  const tooLong = options.maxChars !== undefined && total > options.maxChars;
+  // 只有「用户明确设了长度区间」才把越界提成 error；否则保持 v19 的 warn 语义，
+  // 免得预览自检、repairStory 这类内部调用因为一段短范例被判成硬伤。
+  const lengthSeverity: AuditSeverity =
+    options.strictLength && options.minChars !== undefined ? 'error' : 'warn';
+  if (tooShort) {
     issues.push(
       issue(
         'STORY_TOO_SHORT',
-        'warn',
+        lengthSeverity,
         `正文只有 ${String(total)} 字，低于 ${String(minChars)} 字`,
-        '补一处画面里可核对的具体物，不要用形容词凑',
+        '补一处画面里可核对的具体物：材质与磨损、光的落点、身体动作、环境的可见线索；不要用形容词凑',
+      ),
+    );
+  }
+  if (tooLong && options.maxChars !== undefined) {
+    issues.push(
+      issue(
+        'STORY_TOO_LONG',
+        lengthSeverity,
+        `正文有 ${String(total)} 字，超出 ${String(options.maxChars)} 字上限`,
+        '整句删掉最不打紧的那一句（通常是形容词最多、信息最少的那句），不要删成半句，也别改成更短的比喻',
       ),
     );
   }
@@ -642,8 +686,7 @@ const OPENING_LABELS: Record<OpeningKind, string> = {
 };
 
 /** 这一篇第一句用的是哪种起笔（五种起笔轮换是否真的轮起来了） */
-export function openingKindOf(story: string): OpeningKind {
-  const first = splitSentences(story)[0] ?? '';
+export function openingKindOf(story: string): OpeningKind {  const first = splitSentences(story)[0] ?? '';
   if (!first) return 'other';
   if (opensWithTime(story)) return 'time';
   if (opensWithBoilerplate(story)) return 'boilerplate';
@@ -651,6 +694,46 @@ export function openingKindOf(story: string): OpeningKind {
   if (TRACE_OPENING.test(first)) return 'trace';
   if (ACTION_OPENING.test(first)) return 'action';
   return 'thing';
+}
+
+/**
+ * v20：方位词起手。
+ *
+ * v19 实测：一批五张的第一句是「崖沿的裂缝里卡着…」「左边砖墙上有一行…」「右前爪伸出了网底」，
+ * 三张全是方位起手，可 openingKindOf 把它们统统归到 'thing'（或 'action'），
+ * auditBatch 的起手统计根本看不见这个模具。
+ *
+ * 这里**不改 OpeningKind**：batch-context 的计数键、ROTATING_OPENINGS 的轮换池、
+ * 一批既有单测都绑在它上面，改联合类型会把「轮换建议」也一起打乱。
+ * 单独加一支判据，只用于统计与报码。
+ */
+const DIRECTION_OPENING =
+  /^(?:画面|照片|取景框)?\s*(?:左边|右边|左侧|右侧|左上|右上|左下|右下|正中|中间|中央|上方|下方|前边|后边|前景|背景|远处|近处|更远处|角落里|角落|边上|一侧|另一侧|头顶|脚下|地面上|墙上|桌上|桌上边|手边|身侧)/;
+
+/** 这一篇第一句是不是方位词起手（左边/右侧/前景/远处…） */
+export function isDirectionalOpening(story: string): boolean {
+  const first = (splitSentences(story)[0] ?? '').trim();
+  if (!first) return false;
+  // 时间与报幕词已经各有自己的码，不重复计
+  if (opensWithTime(story) || opensWithBoilerplate(story)) return false;
+  return DIRECTION_OPENING.test(first);
+}
+
+/** 数一批里方位词起手有几张（分母是全部非空正文） */
+export function countDirectionalOpenings(stories: readonly string[]): {
+  total: number;
+  directional: number;
+  share: number;
+  stories: string[];
+} {
+  const list = stories.filter((s) => typeof s === 'string' && s.trim().length > 0);
+  const hits = list.filter((s) => isDirectionalOpening(s));
+  return {
+    total: list.length,
+    directional: hits.length,
+    share: list.length === 0 ? 0 : hits.length / list.length,
+    stories: hits,
+  };
 }
 
 /**
@@ -835,11 +918,28 @@ export function auditBatch(photos: BatchPhotoCopy[], options: BatchAuditOptions 
     }
   }
 
+  // 10) 方位词起手扎堆（v20）：
+  //     v19 实测一批五张里有三张第一句是「崖沿的裂缝里卡着…」「左边砖墙上有一行…」
+  //     「右前爪伸出了网底」—— 全是方位起手，但 openingKindOf 把它们归进 thing/action，
+  //     第 5、8 条判据都看不见。方位起手是「像机器写的」最直接的信号：读者不会从
+  //     画框左边开始看一张照片。判据：三张以上、且占一半，才报。
+  if (photos.length >= 3) {
+    const directional = countDirectionalOpenings(photos.map((p) => p.story));
+    if (directional.directional >= 3 && directional.directional * 2 >= directional.total) {
+      issues.push(
+        issue(
+          'BATCH_OPENING_DIRECTIONAL',
+          'warn',
+          `${String(directional.directional)}/${String(directional.total)} 篇以方位词起笔（「左边 / 前景 / 远处」这类）`,
+          '换掉其中至少两张：从这件东西本身、从动作，或从数量写起，不要让读者每次都被指到画框的一角',
+          directional.stories[0],
+        ),
+      );
+    }
+  }
+
   return issues;
 }
-
-
-/* -------------------------- 整批 · 标题多样性（v18） -------------------------- */
 
 /**
  * 标题的「句式骨架」（v18）。
@@ -984,6 +1084,25 @@ export function auditTitleBatch(titles: string[]): AuditIssue[] {
         'warn',
         `${String(crowdedBand[1])}/${String(list.length)} 条标题都在 ${TITLE_LENGTH_BAND_LABELS[crowdedBand[0]]}，字数几乎没有起伏`,
         '至少留两条两字以内的短标题、一条七字以上的长标题，让长短拉开',
+      ),
+    );
+  }
+
+  // 5) 方位 / 地点 + 名词（v20）
+  // v19 那批五张是「崖边的十二个人」「巷底那台蓝箱」「后颈那一缕」「铁丝网边」，
+  // v20 换成「峡湾崖沿」「消防梯拐角」「铁网边」—— 换的是词，模具没换。
+  // 上面四条判据都看不见它：首字尾字各不相同、骨架都算 proper、字数也散得开。
+  // 但读者一眼就能看出来：每条标题都在指一个地方，整页像地图索引。
+  // 阈值跟「两字标题」那条同口径：至少三条，且过半，才说这是模具。
+  const placeAnchored = list.filter((t) => isPlaceAnchoredTitle(t));
+  if (placeAnchored.length >= 3 && placeAnchored.length * 2 >= list.length) {
+    issues.push(
+      issue(
+        'BATCH_TITLE_PLACE_REPEAT',
+        'warn',
+        `${String(placeAnchored.length)}/${String(list.length)} 条标题是「方位/地点 + 名词」这一种（${placeAnchored.slice(0, 3).join('、')}）`,
+        '整批只留一条指地方的：其余改成从这件东西本身（就地命名）、从数量，或从关系和临界点起名',
+        placeAnchored[0],
       ),
     );
   }

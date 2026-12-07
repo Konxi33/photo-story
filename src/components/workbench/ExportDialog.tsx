@@ -1,7 +1,7 @@
 // src/components/workbench/ExportDialog.tsx
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   DndContext,
@@ -282,6 +282,12 @@ export function ExportDialog({
 
   // 0.3.1 相框与水印
   const [frame, setFrame] = useState<FrameStyle>('none');
+  /**
+   * 1.0.0.1：设置页的「导出默认相框」。
+   * 以前这一项存了却没人读，导出面板永远从「无边框」开局。
+   * 打开面板时先读进 ref，再灌表单 —— 存档里显式选过相框（s.frame 有值）仍以存档为准。
+   */
+  const defaultFrameRef = useRef<FrameStyle>('none');
   const [watermark, setWatermark] = useState(false);
   const [watermarkText, setWatermarkText] = useState('Xiaomi 14 Ultra');
   const [watermarkAuthor, setWatermarkAuthor] = useState('');
@@ -369,7 +375,7 @@ export function ExportDialog({
     setBodyColumns(s.bodyColumns === 2 ? '2' : '1');
     setLineSpacing(String(s.lineSpacing ?? 1.6) as '1.4' | '1.6' | '1.8');
     setShowIndex(s.showIndex ?? true);
-    setFrame(s.frame ?? 'none');
+    setFrame(s.frame ?? defaultFrameRef.current);
     setWatermark(s.watermark ?? false);
     setWatermarkText(s.watermarkText ?? 'Xiaomi 14 Ultra');
     setWatermarkAuthor(s.watermarkAuthor ?? '');
@@ -402,7 +408,16 @@ export function ExportDialog({
 
   useEffect(() => {
     if (!open) return;
-    applySettings(project.exportSettings);
+    // 1.0.0.1：先把设置里的「默认相框」读进 ref，再灌表单。
+    // 顺序很重要：下面 applySettings(project.exportSettings) 里 s.frame === undefined 时会回落到这个 ref，
+    // 所以读设置必须发生在它之前。用 ref 而不是 state，是为了不让 applySettings 变成异步、表单闪一下旧值。
+    let cancelled = false;
+    void (async () => {
+      const saved = await KvRepository.get<AppSettings>(STORAGE_KEY_APP_SETTINGS).catch(() => null);
+      if (cancelled) return;
+      defaultFrameRef.current = saved?.defaultFrame ?? 'none';
+      applySettings(project.exportSettings);
+    })();
     setProgress(null);
     setResults([]);
     setRunStep(null);
@@ -419,6 +434,10 @@ export function ExportDialog({
     } catch {
       /* 忽略：存不下不影响这次导出 */
     }
+    // 面板关掉时丢掉这次读设置的结果，免得迟到的异步回来又灌一遍表单
+    return () => {
+      cancelled = true;
+    };
   }, [open, project.exportSettings]);
 
   useEffect(() => {

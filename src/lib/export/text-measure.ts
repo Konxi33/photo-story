@@ -22,6 +22,8 @@ import { NO_END, canBreakAfterAt, isWideChar, splitSentences } from './kinsoku';
 export const PT_TO_MM = 25.4 / 72;
 /** 1mm 合多少 CSS px（96dpi） */
 const PX_PER_MM = 96 / 25.4;
+/** 1pt 合多少 CSS px（96dpi） */
+const PX_PER_PT = 96 / 72;
 
 /**
  * 每行让出的安全宽度（mm）。
@@ -118,9 +120,36 @@ function fontKeyOf(font: FontSpec): string {
   return `${font.weight ?? 400}|${font.sizePt}|${font.trackingEm ?? 0}|${font.family}`;
 }
 
-function cssFontOf(font: FontSpec): string {
-  const px = Math.round(font.sizePt * (96 / 72) * 1000) / 1000;
+/** 画布上真正应用的字体的键（不含字号 —— 见 MEASURE_REF_PX） */
+function paintFaceKeyOf(font: FontSpec): string {
+  return `${font.weight ?? 400}|${font.trackingEm ?? 0}|${font.family}`;
+}
+
+/**
+ * 测量用的参考字号（px）。
+ *
+ * Chromium 会把 canvas（以及 CSS 布局）里的小数字号量化到整数 px：实测
+ * `13.3333px` 的中文字宽是 13.0000px（em = 0.9750）、`17.3333px` 是 17.0000px
+ * （em = 0.9808），只有整数 px 才是 em = 1.0000。中日韩字的设计宽度恒等于 1em，
+ * 所以按 13.3333px 量出来的中文比真实值窄 2.5%，一行本只能放 39 个字被算成能放
+ * 40 个 —— 行数少估一行。浏览器自己渲染 PDF 时同样按量化后的窄字宽排版，偏差被
+ * 自己对消；但 Word 与 PowerPoint 是按字体设计单位排版的，不受这个量化影响，
+ * 于是「少估的那一行」在 PPT/DOCX 里就顶出了文本框（1.0.0 里 split 版式正文
+ * 每页溢出 0.115in、book 版式拍摄手法块溢出 0.32in 都是这一个原因）。
+ *
+ * 改成在 200px（整数、远离量化区）量一次，再按字号线性缩放：量出来的就是字体
+ * 设计宽度，Word/PowerPoint 与它一致；PDF 那边会稍微「高估」一点宽度，方向是
+ * 宁可少排一个字也不让文字出框，是安全的一侧。
+ */
+const MEASURE_REF_PX = 200;
+
+function cssFontOf(font: FontSpec, px: number): string {
   return `${font.weight ?? 400} ${px}px ${font.family}`;
+}
+
+/** 该字号在画布上对应的 px（不取整，缩放时用真值） */
+function paintPxOf(font: FontSpec): number {
+  return font.sizePt * PX_PER_PT;
 }
 
 const measurerCache = new Map<string, Measurer>();
@@ -148,21 +177,24 @@ function measurerFor(font: FontSpec): Measurer {
   let measurer: Measurer;
   if (ctx) {
     const cache = new Map<string, number>();
+    // 画布上固定用参考字号量，再线性缩放到该字号的真实 px（见 MEASURE_REF_PX）
+    const scale = paintPxOf(font) / MEASURE_REF_PX;
+    const faceKey = paintFaceKeyOf(font);
     measurer = {
       width(text: string): number {
         const cached = cache.get(text);
         if (cached !== undefined) return cached;
-        if (appliedFontKey !== key) {
-          ctx.font = cssFontOf(font);
+        if (appliedFontKey !== faceKey) {
+          ctx.font = cssFontOf(font, MEASURE_REF_PX);
           try {
-            // Chromium 99+ 支持 canvas letterSpacing，和 CSS letter-spacing 同口径
+            // Chromium 99+ 支持 canvas letterSpacing，和 CSS letter-spacing 同口径（单位 em，不随字号变）
             (ctx as CanvasRenderingContext2D & { letterSpacing?: string }).letterSpacing = `${font.trackingEm ?? 0}em`;
           } catch {
             /* 老引擎没有这个属性，忽略 */
           }
-          appliedFontKey = key;
+          appliedFontKey = faceKey;
         }
-        const w = ctx.measureText(text).width / PX_PER_MM;
+        const w = (ctx.measureText(text).width * scale) / PX_PER_MM;
         if (cache.size < 40000) cache.set(text, w);
         return w;
       },

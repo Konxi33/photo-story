@@ -16,8 +16,8 @@ const prompt = buildAnalyzePrompt({
 });
 
 describe('PROMPT_VERSION', () => {
-  it('1.0.0 升到 v19（解开批次配额与命名法/字数区间的冲突）', () => {
-    expect(PROMPT_VERSION).toBe('v19');
+  it('1.0.0.1 升到 v20（前置取证 + 长度硬区间 + 标题角度分工）', () => {
+    expect(PROMPT_VERSION).toBe('v20');
   });
 });
 

@@ -176,21 +176,78 @@ function fitBox(
 }
 
 /**
+ * PowerPoint 的行框常数（1.0.0.1 实测标定）。
+ *
+ * 以前算高度是 `行数 × 字号 × lineSpacingMultiple`，把它当成 PowerPoint 的排版结果。
+ * 用 COM 读 `TextFrame2.TextRange.BoundHeight`（PowerPoint 真实排完的行框）才发现：
+ * 单倍行距下行框是 1.2 倍字号（字体 ascent+descent+行间隙），不是 1.0 倍；
+ * 多倍行距下行框 ≈ 字号 ×（倍数 + 0.2）—— 实测 15 档字号 × 6 档行距，误差都在 2% 内：
+ *
+ *   行距 1.00 → 1.200× 字号（8.5/9/12/15/24/30pt 全部精确命中 1.2）
+ *   行距 1.10 → 1.30×（26pt：33.76pt 实测 vs 33.8 估算）
+ *   行距 1.20 → 1.40×（17pt：23.82 vs 23.8）
+ *   行距 1.35 → 1.55×（26pt：41.08 vs 40.3，8.5pt：13.09 vs 13.18）
+ *
+ * 短期后果是每块都比原先「矮」15% 左右，于是行数算得刚刚好、PowerPoint 却多排一行，
+ * 文字底边顶出文本框压到下一块（实测 book 版式正文多出 0.17in、拍摄手法多出 0.32in）。
+ */
+/**
+ * 行框在 PowerPoint 里比「字号 × 倍数」多出来的那一截（以字号为单位）。
+ *
+ * 15 档字号 × 6 档行距的 COM 实测：真实行框 ≈ 字号 × (倍数 + 0.2)，倍数越小
+ * 差得越远（倍数 1.0 时正好是字号的 1.2 倍）。取 0.25 而不是 0.20 是因为长段落
+ * 的实测略高于两行短段的实测 —— 600 字正文 13pt/1.3 排了 17 行、实测 4.762in，
+ * 按 0.20 估只有 4.604in，差 1.2%，正好把最后一行顶出框。
+ * 量得略高一点代价只是偶尔小半档字号，量低了是文字压到页脚上，两害相权取其高。
+ */
+const PPT_LINE_AIR = 0.25;
+
+/** 一行在 PowerPoint 里真正占的高度（pt） */
+export function pptLinePt(sizePt: number, lineMult: number): number {
+  return sizePt * (lineMult + PPT_LINE_AIR);
+}
+
+/**
+ * 1.0.0.1：多段文字按「段」量，不再把换行压成空格。
+ *
+ * 拍摄手法是 `构图 · …\n光线 · …\n色彩 · …` 三段。以前 `normalizeText` 把换行折成
+ * 一个空格，三段的字数被当成一段来折行 —— 估出 2 行、PowerPoint 排了 3 段 3 行，
+ * 每页的拍摄手法块都比框高出 0.24in，压到页底那条「全文见后续页」上。
+ * 段间空行（stacked 版式用它分隔评分/手法/标签）在 PowerPoint 里也占一行，因此照数。
+ */
+function normalizeParagraphs(text: string): string {
+  return text
+    .split(/\r?\n/)
+    .map((p) => p.replace(/[ \t\u3000]+/g, ' ').trim())
+    .join('\n');
+}
+
+/** 按段折行求和；空段按一行算（PowerPoint 的空段也占一行） */
+function paragraphLines(text: string, widthMm: number, font: ReturnType<typeof makeFont>): number {
+  let lines = 0;
+  for (const para of text.split('\n')) {
+    lines += para ? measureLines(para, widthMm, font) : 1;
+  }
+  return lines;
+}
+
+/**
  * 0.8.7：文字高度不再「按字数估」，改用 text-measure 的真实测量。
  *
  * 之前用 `perLine = widthIn*72/(sizePt*1.02)` 估每行字数，中文夹标点时实际行数比估计多
  * 15% 以上，PowerPoint 里文字就漫过 `h` 压到下一块上（用户看到的「文字叠在一起」）。
- * 这里跟 PDF/Word 走同一套测量口径，估计即所见。
+ * 这里跟 PDF/Word 走同一套测量口径，估计即所见 —— 「所见」按上面标定的行框算。
  */
 function textInches(text: string, sizePt: number, widthIn: number, lineMult = 1.25, family = 'serif', weight = 400): number {
-  const clean = normalizeText(text);
+  const clean = normalizeParagraphs(text);
   if (!clean) return 0;
-  const lines = measureLines(
+  const linePt = pptLinePt(sizePt, lineMult);
+  const lines = paragraphLines(
     clean,
     Math.max(8, widthIn * 25.4 - WRAP_SAFE_MM),
-    makeFont(family, sizePt, sizePt * lineMult, weight),
+    makeFont(family, sizePt, linePt, weight),
   );
-  return (lines * sizePt * lineMult) / 72;
+  return (lines * linePt) / 72;
 }
 
 
@@ -220,7 +277,7 @@ export function fitPptBlock(
   family = 'serif',
   weight = 400,
 ): FittedBlock {
-  const clean = normalizeText(text);
+  const clean = normalizeParagraphs(text);
   const widthMm = Math.max(8, widthIn * 25.4 - WRAP_SAFE_MM);
   if (!clean || maxHeightIn <= 0.05) {
     return { text: '', size: sizePt, height: 0, truncated: Boolean(clean) };
@@ -231,12 +288,44 @@ export function fitPptBlock(
     if (h <= maxHeightIn) return { text: clean, size, height: h, truncated: false };
     size = Math.max(minSize, size - 0.5);
   }
-  const fit = fitText(clean, widthMm, maxHeightIn * 25.4, makeFont(family, size, size * lineMult, weight));
+  if (!clean.includes('\n')) {
+    const fit = fitText(clean, widthMm, maxHeightIn * 25.4, makeFont(family, size, pptLinePt(size, lineMult), weight));
+    return {
+      text: fit.text,
+      size,
+      height: fit.heightMm / 25.4,
+      truncated: fit.truncated,
+    };
+  }
+  // 多段文字（拍摄手法、评分栏）：fitText 只认单段（它会把换行折成空格），
+  // 所以这里按段处理 —— 整段放得下就整段留，最后一段放不下才截它。
+  const font = makeFont(family, size, pptLinePt(size, lineMult), weight);
+  const lineIn = pptLinePt(size, lineMult) / 72;
+  const maxLines = Math.max(0, Math.floor((maxHeightIn + 1e-6) / lineIn));
+  const paragraphs = clean.split('\n');
+  const kept: string[] = [];
+  let used = 0;
+  for (let i = 0; i < paragraphs.length; i += 1) {
+    const para = paragraphs[i];
+    const need = para ? measureLines(para, widthMm, font) : 1;
+    if (used + need <= maxLines) {
+      kept.push(para);
+      used += need;
+      continue;
+    }
+    const room = maxLines - used;
+    if (para && room >= 1) {
+      const fit = fitText(para, widthMm, room * lineIn * 25.4, font);
+      if (fit.text) kept.push(fit.text);
+    }
+    break;
+  }
+  const outText = kept.length > 0 ? kept.join('\n') : '';
   return {
-    text: fit.text,
+    text: outText,
     size,
-    height: fit.heightMm / 25.4,
-    truncated: fit.truncated,
+    height: (used > maxLines ? maxLines : used) * lineIn,
+    truncated: true,
   };
 }
 
@@ -269,10 +358,12 @@ function planFullBand(
 export function splitPptText(text: string, widthIn: number, heightIn: number, sizePt: number, family: string): string[] {
   const clean = normalizeText(text);
   if (!clean) return [];
-  const linesPerPage = Math.floor(heightIn * 72 / (sizePt * LINE_BODY));
+  // 续页的行数必须按 PowerPoint 真实行框算，否则按页切出来的块在 PPT 里仍会漫出框
+  const bodyLinePt = pptLinePt(sizePt, LINE_BODY);
+  const linesPerPage = Math.floor(heightIn * 72 / bodyLinePt);
   if (linesPerPage < 1) throw new Error('PPT 续页文字区域不足一行');
   const chars = Array.from(clean);
-  const wrapped = wrapDetail(clean, widthIn * 25.4 - WRAP_SAFE_MM, makeFont(family, sizePt, sizePt * LINE_BODY));
+  const wrapped = wrapDetail(clean, widthIn * 25.4 - WRAP_SAFE_MM, makeFont(family, sizePt, bodyLinePt));
   const pages: string[] = [];
   let start = 0;
   for (let line = linesPerPage - 1; line < wrapped.ends.length + linesPerPage - 1; line += linesPerPage) {
@@ -1167,13 +1258,33 @@ export async function exportToPptx(
       const bandW = SLIDE_W - MARGIN * 2;
       const title = fitBlock(titleText, 24 * fontScale, bandW, 0.62, 15, 1.1);
       const params = paramLine ? fitBlock(paramLine, 8.5 * fontScale, bandW, 0.24, 7.5) : null;
-      const headH =
-        (title.text ? title.height + 0.14 : 0) + (params?.text ? params.height + 0.06 : 0) + 0.34;
+      // 正文左、拍摄手法与评分在右
+      const storyW = bandW * 0.6;
+      const sideW = bandW - storyW - 0.45;
+      const sideText = [scoreLine, techLines, tagLine].filter(Boolean).join('\n\n');
+      // 1.0.0.1：图片区高度改成「按下方文字的实际需要」反算。
+      // 以前是写死 headH + 1.5，真实数据里评分+拍摄手法+标签三段有 1.7in 高，
+      // 于是每页都被 `overflowTexts` 判定装不下 —— 21 页变成 41 页续页。
+      // 现在先按各自的名义字号量一遍自然高度，再从图片区里扣。
+      const titleNat = title.text ? title : null;
+      const paramsNat = params?.text ? params : null;
+      const storyNat = storyText ? fitBlock(storyText, 11 * fontScale, storyW, 6, 9, 1.3) : null;
+      const sideNat = sideText ? fitBlock(sideText, 8.5 * fontScale, sideW, 6, 7.5, 1.2) : null;
+      const textNeed = Math.max(storyNat?.height ?? 0, sideNat?.height ?? 0);
+      const reserved =
+        0.3 +
+        (titleNat ? titleNat.height + 0.1 : 0) +
+        (paramsNat ? paramsNat.height + 0.12 : 0) +
+        textNeed +
+        // 0.2 的呼吸余量：文字区恰好等于自然高度时，fitBlock 会因为 0.08 的框内边距
+        // 判定「装不下」而记一次 overflow，于是凭空多出一张续页（实测 21→41 页）。
+        0.2;
+      const headH = reserved;
       const imgBox = {
         x: MARGIN,
         y: MARGIN,
         w: bandW,
-        h: Math.max(2.2, SLIDE_H - MARGIN * 2 - headH - 1.5),
+        h: Math.max(2.2, SLIDE_H - MARGIN * 2 - headH),
       };
       const placed = encoded ? place(slide, encoded, imgBox) : null;
       let cursor = (placed ? placed.y + placed.h : imgBox.y + imgBox.h) + 0.3;
@@ -1211,9 +1322,7 @@ export async function exportToPptx(
         });
         cursor += params.height + 0.12;
       }
-      // 正文左、拍摄手法与评分在右
-      const storyW = bandW * 0.6;
-      const sideW = bandW - storyW - 0.45;
+      // 正文左、拍摄手法与评分在右（storyW / sideW 已在上面的图片区反算里声明）
       const availH = SLIDE_H - MARGIN - cursor;
       if (storyText && availH <= 0.4) overflowTexts.add(normalizeText(storyText));
       if (storyText && availH > 0.4) {
@@ -1234,7 +1343,6 @@ export async function exportToPptx(
           });
         }
       }
-      const sideText = [scoreLine, techLines, tagLine].filter(Boolean).join('\n\n');
       if (sideText && availH <= 0.4) overflowTexts.add(normalizeText(sideText));
       if (sideText && availH > 0.4) {
         const side = fitBlock(sideText, 8.5 * fontScale, sideW, availH, 7.5, 1.2);

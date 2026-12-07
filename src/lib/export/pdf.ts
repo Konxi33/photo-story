@@ -27,6 +27,7 @@ import { applyFrame } from './frame';
 import { renderFileName } from './file-name';
 import { encodeImageForDocx } from './image-encode';
 import { tidyParam } from './params';
+import { overviewCropMode } from './overview';
 import { GRID_HEADING_RESERVE_CM, buildGridPhotoPage } from './pdf-grid';
 import { exportContentCm, exportContentHeightCm, exportMarginCm } from './metrics';
 import { HEAD_FONT_CSS, bodyFontOption, headFontOption, normalizeExportSettings, paperTintOption } from './bookStyle';
@@ -233,11 +234,13 @@ export async function buildAlbumHtml(params: ExportPdfParams): Promise<string> {
         // 0.6.4：新版式按原始宽高比算图框，所以这里把像素尺寸一起带上
         dims = { w: out.width, h: out.height };
         if (settings.includeOverview) {
+          // 1.0.0.1：与 Word 同一开关 —— cover 裁 3:2 保持图墙整齐，contain 保留原画幅
+          const thumbAspect = overviewCropMode(settings) === 'cover' ? 3 / 2 : undefined;
           const small = await encodeImageForDocx(
             framed,
             400,
             (framed === asset.blob ? photo.id : photo.id + ':frame') + ':thumb',
-            3 / 2,
+            thumbAspect,
           );
           thumbUrl = toDataUrl(small.data);
         }

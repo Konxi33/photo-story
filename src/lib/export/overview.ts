@@ -30,6 +30,21 @@ import { buildRunStyle } from './fonts';
 import { fitIntoFrame, type EncodedImage } from './image-encode';
 import { pageBreakParagraph, spacerParagraph } from './paragraphs';
 
+/** 总览表格单元格的左右边距（twips），与 TableCell.margins 里的 left/right 一致 */
+const OVERVIEW_CELL_MARGIN_TW = 40;
+
+/**
+ * 1.0.0.1：总览缩略图用 cover 还是 contain。
+ *
+ * 开关放在 ExportSettings 上（`overviewCrop`），但 ExportSettings 是共享数据层，
+ * 这里用可选读取，老项目 / 老设置里没有这个字段时按 cover 走 —— 正好是
+ * 1.0.0 用户抱怨「竖图偏窄」想换成的那个行为，且不改既有设置的默认观感之外的东西。
+ */
+export function overviewCropMode(settings: unknown): 'cover' | 'contain' {
+  const raw = (settings as { overviewCrop?: unknown } | null | undefined)?.overviewCrop;
+  return raw === 'contain' ? 'contain' : 'cover';
+}
+
 export interface OverviewParams {
   photos: Photo[];
   images: Map<string, EncodedImage>;
@@ -61,6 +76,20 @@ export interface OverviewParams {
    * 看起来像单独放出的一页日期 —— 一个开关必须管住所有导出面（封面 / 总览 / PDF / PPT）。
    */
   showDate?: boolean;
+  /**
+   * 1.0.0.1：缩略图怎么塞进格子。
+   *
+   *   cover   —— 把缩略图先按格子比例（3:2）从中心裁一刀再画，格子永远是整齐的方阵。
+   *              这是默认值。摄影书的总览页是一面「图墙」，读者扫的是节奏和密度，
+   *              不是单张细节；宽高比统一才立得住。裁的是四周留白，中心主体必在，
+   *              而且 3:2 是绝大多数相机的原生画幅，横图几乎不裁、竖图裁掉上下两头。
+   *   contain —— 不裁，整张图缩进格子。竖图会缩成细条、格子高度不变时下方留空，
+   *              图墙的节奏会散（这正是 1.0.0 用户抱怨「竖图偏窄」的形态）。
+   *              给需要「一张都不能裁」的场合留的后路。
+   *
+   * 缩略图那份 JPEG 在 exporter 里按这个值编码（cover 才传 3:2），这里只负责把它摆进格子。
+   */
+  crop?: 'cover' | 'contain';
 }
 
 /**
@@ -214,7 +243,23 @@ export function buildOverviewSection(params: OverviewParams): (Paragraph | Table
   const cellTwips = Math.floor(CM_TO_TWIPS(contentCm) / columns);
   const cellWidthCm = contentCm / columns;
   const wantedThumbCm = params.thumbWidthCm ?? WORD_OVERVIEW.thumbWidthCm;
-  const thumbWidthCm = Math.min(wantedThumbCm, Math.max(2, cellWidthCm - 0.3));
+  /**
+   * 1.0.0.1（总览缩略图）：两种塞法，由 params.crop 决定，默认 cover。
+   *
+   * 缩略图那份 JPEG 在 exporter / pdf 里就按同样的口径编码：
+   *   cover   —— 编码时传 3:2，从原图中心裁一块 3:2 再缩（`encodeImageForDocx` 的 aspect 参数）。
+   *              这里画框也按 3:2 给，图正好铺满格子，图墙是一面齐整的方阵。
+   *   contain —— 编码时不裁，保留原画幅。这里画框仍给 3:2 的格子，
+   *              由 fitIntoFrame 等比内缩 → 竖图会缩成细条、上下留空。
+   *              给「一张都不能裁」的场合用；代价是图墙节奏会散。
+   *
+   * 之前这里把两个数都算成「比格子窄 0.3cm」，格子 8.3cm 时图只有 8.0cm，
+   * 再加单元格左右各 40 twips 边距，视觉上每格都缩了一圈。现在画框取格子内宽，
+   * 行距才真的由 rowGapPt 控制。
+   */
+  // 单元格左右各 40 twips（见下面 TableCell.margins），换算成 cm 后从格子宽里扣掉
+  const cellInnerCm = Math.max(2, cellWidthCm - (2 * OVERVIEW_CELL_MARGIN_TW * 2.54) / 1440);
+  const thumbWidthCm = Math.min(Math.max(wantedThumbCm, 2), cellInnerCm);
   // 高度跟着宽度走（3:2），否则放大宽度会把图拉变形
   const thumbHeightCm = thumbWidthCm / WORD_OVERVIEW.thumbAspect;
 

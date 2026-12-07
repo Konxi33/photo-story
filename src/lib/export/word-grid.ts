@@ -671,6 +671,13 @@ export function buildCanvasBandsSection(params: CanvasBandsParams): (Paragraph |
       if (cell.col + cell.span / 2 <= cols / 2) left.push(cell);
       else right.push(cell);
     }
+    // 1.0.0.1：类别只有一行，本质是元数据 —— 放到右栏最上面（紧贴图片下沿），
+    // 既不会吊在整页最后变成孤行，也不改变整段的高度（同一个格，只换了先后）。
+    const catAt = right.findIndex((c) => c.id === 'category');
+    if (catAt > 0) {
+      const [cat] = right.splice(catAt, 1);
+      right.unshift(cat);
+    }
     const spanFromCards = Math.max(...left.map((c) => c.col + c.span), 0);
     const leftSpan = Math.min(cols - 1, Math.max(Math.ceil(cols * 0.5), spanFromCards));
     blocks.push({ region: { left, right, leftSpan } });
@@ -718,6 +725,21 @@ export function buildCanvasBandsSection(params: CanvasBandsParams): (Paragraph |
       blocks.splice(i, 1);
       i -= 1;
     }
+  }
+
+  // 1.0.0.1：「类别：xxx」在用户画布里几乎是通栏（12 列里的 11–12 列），
+  // 按顺序渲染就永远是整页的最后一个块 —— 正文与图片都在上面，
+  // 它孤零零掉在左栏页底（用户实测截图里就是那一行，与右栏底之间空一块）。
+  // 它只有一行字、本质是照片元数据，应该跟着图走：并进紧邻上一个两栏段的右栏末尾，
+  // 接在「无障碍」后面随正文一起流动；万一右栏排不下，它会自然流到下一页顶部、
+  // 落在下一张图上方，而不是被硬压在某页页尾。独占一页的类别行维持原样。
+  for (let i = blocks.length - 1; i > 0; i -= 1) {
+    const block = blocks[i];
+    if (!('wide' in block) || block.wide.id !== 'category') continue;
+    const prev = blocks[i - 1];
+    if (!prev || !('region' in prev)) continue;
+    prev.region.right = [...prev.region.right, block.wide];
+    blocks.splice(i, 1);
   }
 
   const regionLeftCm = (region: Region): number => unitCm * region.leftSpan;
@@ -927,9 +949,18 @@ export function buildCanvasBandsSection(params: CanvasBandsParams): (Paragraph |
         }
         return false;
       };
+      /**
+       * 1.0.0.1：`category` 的位置保持「先丢」—— 它只有一行 1.05cm，
+       * 让位时最便宜；但**排版上不再让它当孤行**（见 buildCanvasBandsSection 里
+       * 把通栏 category 并进上一个两栏段右栏的那段）。
+       * 一度把 category 挪到 `tags` 之后「保住这条信息」，实测（real20，22 页）
+       * 结果是它在 3 页里挤掉了「氛围」整行 —— 少掉的正文比多印的一行类别更亏，
+       * 打出来的总字数反而比改前少 24 字。所以这里恢复原顺序：
+       * 宁可这一页不印类别，也不拿它去换掉氛围。
+       */
       const NARROW_YIELD: PhotoBlockId[] = [
-        'category',
         'alt',
+        'category',
         'mood',
         'tags',
         'advice',
@@ -1045,10 +1076,11 @@ export function buildCanvasBandsSection(params: CanvasBandsParams): (Paragraph |
   const besideImage = imageWidthCm < contentCm - 6;
   const slackCm =
     contentHeightCm - headingCm - textHeightCm - imageFillCm - titlePadCm;
-  // 页首呼吸固定成 0.6cm。0.9.1 起按 slack 浮动（0~0.8），
-  // 同样「图 + 两栏」的两页会差出 0.5cm 以上，翻页时图片上沿一跳一跳。
-  if (slackCm > 0.8 && !besideImage) {
-    out.push(spacerParagraph(0.6));
+  // 1.0.0.1：与单栏流式（buildSingleFlowSection）同一套余量口径 ——
+  // 页首按缺口给三成、上限 2.0cm，其余留页底。原因见那边的注释：
+  // 横图被纸宽锁死在 11.07cm 高，缺口是物理的，全堆页底就成了「没印完」。
+  if (!besideImage && slackCm > 0.8) {
+    out.push(spacerParagraph(Math.min(Math.max(slackCm * 0.3, 0.6), 2.0, slackCm / 2)));
   }
 
   const cellMargin = { top: 0, bottom: 0, left: 0, right: 0 };
@@ -1073,18 +1105,25 @@ export function buildCanvasBandsSection(params: CanvasBandsParams): (Paragraph |
    * 并排时照片能长到整页高（只留标题和一指尖呼吸）——文字已经挪到右栏，
    * 图变高、页就排满了。
    */
-  /** 窄图并排时，文字那栏的阅读顺序：先正文，再参数/手法，最后元数据。 */
+  /**
+   * 窄图并排时，文字那栏的阅读顺序：先正文，再参数/手法，最后元数据。
+   *
+   * 1.0.0.1：`category` 从末尾挪到 `exif` 之后。它和参数、器材属于同一类元数据，
+   * 排在末尾时会单独成为「类别：xxx」一行、孤零零吊在下面 —— 用户实测反馈的
+   * 就是这一行。挪到元数据组里之后，它要么和 params/exif 一起被读作一组，
+   * 要么整组一起被 NARROW_YIELD 让位掉，不会再出现单行孤悬。
+   */
   const NARROW_ORDER: PhotoBlockId[] = [
     'story',
     'params',
     'exif',
+    'category',
     'technique',
     'score',
     'advice',
     'tags',
     'mood',
     'alt',
-    'category',
   ];
   const narrowRank = (id: PhotoBlockId): number => {
     const i = NARROW_ORDER.indexOf(id);
@@ -1237,6 +1276,14 @@ export function buildCanvasBandsSection(params: CanvasBandsParams): (Paragraph |
       }),
     );
   }
+
+  // 1.0.0.1：最后一张表正好压到版心底时，Word 会在表格后面补一个隐藏空段，
+  // 那个空段被挤到下一页，读者看到的就是「正文排完了，却多一张白纸」。
+  // 显式补一个 1pt 高的空段占住这个位置，白页就没了。
+  const lastOut = out[out.length - 1];
+  if (lastOut instanceof Table) {
+    out.push(new Paragraph({ spacing: { before: 0, after: 0, line: 20, lineRule: LineRuleType.EXACT }, children: [] }));
+  }
   return out;
 }
 
@@ -1249,6 +1296,20 @@ export interface SingleFlowParams {
   contentHeightCm: number;
   heading?: (Paragraph | Table)[];
   pageBreakBefore?: boolean;
+  /**
+   * 1.0.0.1：把图片高度压到这个上限以内（仍按原画幅等比缩放，绝不裁图）。
+   * 只有「横构图两图同页」这条链路会用 —— 一张 3:2 横图吃满版心宽时高度被锁在
+   * 16.6 / 1.5 = 11.07cm，一页一张只剩页底一大块白；两张并排（上下叠）时每张
+   * 各给 11cm 上下，正好把 25.3cm 的版心填满。
+   */
+  imageHeightCapCm?: number;
+  /**
+   * 1.0.0.1：只印这些板块（顺序仍由 layoutOrder 决定）。
+   * 两图同页时，照片旁边那条长正文会把第二张图顶到下一页，
+   * 所以这条链路只保留「标题 / 图注 / 正文」，其余板块（拍摄手法、评分、
+   * 无障碍）仍留在它们原本独占整页时才印的位置。
+   */
+  only?: PhotoBlockId[];
 }
 
 /**
@@ -1286,6 +1347,11 @@ export function buildSingleFlowSection(params: SingleFlowParams): (Paragraph | T
     includeAlt: included.has('alt'),
   } as ExportSettings;
   let ids: PhotoBlockId[] = order.filter((id) => id !== 'image');
+  // 1.0.0.1：两图同页只保留指定的几块，其余板块在独占页时才印（见 SingleFlowParams.only）
+  if (params.only && params.only.length > 0) {
+    const keep = new Set<PhotoBlockId>(params.only);
+    ids = ids.filter((id) => keep.has(id));
+  }
   const out: (Paragraph | Table)[] = [];
 
   // 0.6.4：字号层级不再各写一套，统一从 typography 的令牌取 —— 与 PDF 同源，
@@ -1396,16 +1462,39 @@ export function buildSingleFlowSection(params: SingleFlowParams): (Paragraph | T
     imageH = Math.max(MIN_IMAGE, imageH * 0.88);
   }
 
+  // 1.0.0.1：两图同页时给一个硬上限（每张图最多占多少高）。
+  // 这里不改等比缩放的规则，只在「按画幅比算出来的高度」上再压一刀 ——
+  // 图仍然完整不裁，只是不再吃满版心宽，把省下的高度让给同一页的第二张图。
+  const heightCap = params.imageHeightCapCm && params.imageHeightCapCm > 0 ? params.imageHeightCapCm : 0;
+  if (heightCap > 0) imageH = Math.min(imageH, heightCap);
   const imageFrame = {
     widthCm,
     heightCm: imageH,
   };
 
-  // 0.8.3：横构图的照片会被纸宽卡住（高度上不去），一页底部会剩一大块白。
-  // 0.9.1：原来把富余高度分一半到页首（上限 6cm）让整块在版心里居中，
-  // 结果每页标题落点都不一样，翻起来像没排完。现在只留一指呼吸，余量给页底。
+  // 1.0.0.1：横构图单图页的余量分配（用户实测最刺眼的一处）。
+  //
+  // 先讲清物理边界，免得以后再折腾：3:2 横图在 A4 版心（16.6cm）里，
+  // 高度由纸宽锁死在 16.6/1.5 = 11.07cm，而版心高 25.3cm —— 一图一页时
+  // 无论怎么放大都填不满，缺口是纸宽与画幅比决定的，不是算法漏算。
+  // 0.8.3 把余量对半分到页首（上限 6cm），标题落点每页都不一样，翻起来像没排完；
+  // 0.9.1 又把它一压到 0.8cm，等于把十几厘米的缺口整块堆到页底
+  // （实测 normal 的 4 个横图页 gapPct 46.1%，页底空 330pt）。
+  //
+  // 现在：用「版心高 − 图高 − 未打折的文字估高」算真正会空出来的高度 emptyCm，
+  // 只在 emptyCm ≥ 4cm（明显是横图被纸宽卡住、不是文字排满）时才补页首呼吸，
+  // 取六成、上限 7cm，剩下的留给页底图注与页脚。
+  // 用未打折的 total 而不是 budget() 的 0.85 折算版，是因为打折后会误判「还有空」，
+  // 把最后几行挤到下一页（实测 grid-chapter 因此多出一整页）。
+  // 同时保留下限：0.9.1 那「一指呼吸」（≤0.8cm）依然保留，
+  // 免得文字刚好卡满的页（超长正文）因为换了公式反而把图顶高、页底多出空白。
   const slackCm = Math.max(0, budget() - imageH);
-  const topAirCm = Math.min(slackCm / 2, 0.8);
+  const emptyCm = Math.max(0, contentHeightCm - headingCm - imageH - total);
+  const legacyAir = Math.min(slackCm / 2, 0.8);
+  const extraAir = emptyCm >= 4 ? Math.min(emptyCm * 0.6, 7) : 0;
+  // 1.0.0.1：两图同页时不要这段呼吸 —— 那页的「空」是要留给第二张图的，
+  // 在这里补 5~7cm 页首空白会把第二张图直接顶到下一页，比留白更糟。
+  const topAirCm = heightCap > 0 ? 0 : Math.max(legacyAir >= 0.5 ? legacyAir : 0, extraAir);
   if (topAirCm >= 0.5) out.push(spacerParagraph(topAirCm));
 
   const render = (id: PhotoBlockId) => {
@@ -1544,6 +1633,88 @@ export function buildSingleFlowSection(params: SingleFlowParams): (Paragraph | T
       );
     }
   }
+
+  return out;
+}
+
+/* ------------------------- 横构图两图同页（1.0.0.1） ------------------------- */
+
+/**
+ * 1.0.0.1：把**两张横构图照片排进同一页**。
+ *
+ * 为什么需要它：一张 3:2 横图在一图一页的版式里，高度被版心宽锁死在
+ * 16.6 / 1.5 = 11.07cm，而 A4 版心高 25.3cm —— 无论怎么调页首呼吸，
+ * 页底都会剩十几厘米（实测 normal 的 4 个横图页改前 46.1%）。
+ * 这是纸宽与画幅比决定的物理上限，靠"分配余量"治不好，
+ * 只能让版式本身别让横图独占一页：两张横图上下叠，各自带上标题与图注，
+ * 正好把 25.3cm 用满，页底留白降到 10% 以内。
+ *
+ * 约束（都不能破）：
+ *   1. **绝不裁图**：只按原画幅等比缩放，靠 `imageHeightCapCm` 压高度；
+ *   2. **标题不跟图分家**：每张图用自己的标题，标题段落仍带 keepNext；
+ *   3. **正文放不下就不放**：这条链路只印「标题 / 图注 / 正文」，
+ *      拍摄手法、评分、无障碍这类长块留在照片独占整页时才印，
+ *      否则一张图的正文就把第二张图顶到下一页，比留白更糟。
+ */
+export interface LandscapePairParams {
+  photos: [Photo, Photo];
+  indexes: [number, number];
+  images: [EncodedImage, EncodedImage];
+  settings: ExportSettings;
+  contentCm: number;
+  contentHeightCm: number;
+  heading?: (Paragraph | Table)[];
+  pageBreakBefore?: boolean;
+}
+
+/** 这一对横图能不能塞进一页（放不下就退回各自独占一页，不许硬压） */
+export function canPairLandscape(
+  a: { image: EncodedImage },
+  b: { image: EncodedImage },
+  // 1.0.0.1：**不允许悄悄丢内容**。两图同页这条链路只印标题/图注/正文，
+  // 若任一张还有拍摄手法、评分、建议、标签、氛围、无障碍、参数这类块，
+  // 硬塞进一页就得把它们丢掉 —— 那比页底留白更不可接受。
+  // 所以先问一句「这两张除了标题和正文还有别的吗」，有就不配。
+  extra?: { a: boolean; b: boolean },
+): boolean {
+  const ratio = (img: EncodedImage): number => (img.height > 0 ? img.width / img.height : 0);
+  // 只配「两张都是横构图」的：竖图与方图的高度本来就没被纸宽卡住，
+  // 硬配在一起会把竖图压成一条，观感反而更差。
+  if (extra && (extra.a || extra.b)) return false;
+  return ratio(a.image) >= 1.15 && ratio(b.image) >= 1.15;
+}
+
+export function buildLandscapePairSection(params: LandscapePairParams): (Paragraph | Table)[] {
+  const { photos, indexes, images, settings, contentCm, contentHeightCm } = params;
+  const headingCm = params.heading && params.heading.length > 0 ? (params.heading.length === 1 ? 1.9 : 5.0) : 0;
+  const availableCm = contentHeightCm - headingCm;
+  // 每张照片除了图，还要印「标题 + 图注 + 一行正文」，按实测留 2.6cm；
+  // 页尾再留 0.6cm，免得最后一行正好顶到页脚。
+  const perPhotoTextCm = 2.6;
+  const imageCapCm = Math.max(6.2, (availableCm - perPhotoTextCm * 2 - 0.6) / 2);
+
+  const out: (Paragraph | Table)[] = [];
+  if (params.heading && params.heading.length > 0) out.push(...params.heading);
+
+  photos.forEach((photo, i) => {
+    out.push(
+      ...buildSingleFlowSection({
+        photo,
+        index: indexes[i],
+        image: images[i],
+        settings,
+        contentCm,
+        contentHeightCm,
+        // 第一张可以带章头（已经 push 过了，这里不再传）：
+        // 分页只在整对照片的最前面插一次，第二张绝不分页。
+        pageBreakBefore: i === 0 ? params.pageBreakBefore : false,
+        imageHeightCapCm: imageCapCm,
+        // 两图同页只印短块：标题、图注、正文。长块（手法/评分/无障碍）在这条
+        // 链路里会各占 2~4cm，一页两张图就装不下 —— 那不是排版问题，是量的问题。
+        only: ['title', 'caption', 'story'],
+      }),
+    );
+  });
 
   return out;
 }
