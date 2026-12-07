@@ -286,7 +286,8 @@ describe('parseVersionLabel：四段版本号', () => {
     expect(label.fourPart).toBe(false);
     expect(label.parts).toBeNull();
     expect(label.channel).toBe('beta');
-    expect(label.tier).toBe('minor');
+    // 第 4 段就是「第 3 段上面的补丁」，和四段号里第 4 段叫补丁是同一件事。
+    expect(label.tier).toBe('patch');
   });
 
   it('0.x 整条线都是内测，1.0.0 起才是正式版', () => {
@@ -294,6 +295,15 @@ describe('parseVersionLabel：四段版本号', () => {
     expect(parseVersionLabel('0.8.10').channel).toBe('beta');
     expect(parseVersionLabel('0.9.4').channel).toBe('beta');
     expect(parseVersionLabel('1.0.0').channel).toBe('release');
+  });
+
+  it('0.x.0 是内测大版本，不会显示成「正式大版本」', () => {
+    const label = parseVersionLabel('0.9.0');
+    expect(label.tier).toBe('beta-major');
+    expect(label.channel).toBe('beta');
+    expect(versionTierText(label.tier)).toBe('内测大版本');
+    // 0.9.4 这种线上的小版本仍是小版本
+    expect(parseVersionLabel('0.9.4').tier).toBe('minor');
   });
 
   it('v 前缀与 -beta 后缀都能识别', () => {

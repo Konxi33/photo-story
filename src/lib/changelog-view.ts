@@ -65,8 +65,20 @@ export function parseVersionLabel(version: string): VersionLabel {
     const minor = Number(matched[2]);
     const patch = Number(matched[3]);
     const hotfix = matched[4] !== undefined;
+    // 主版本号是 0 的整条线都是内测（0.3.0 … 0.9.4.1），所以 0.x.0 这种
+    // 「一个大版本」的发布，级别是内测大版本，不是正式大版本 —— 渠道和级别必须一致，
+    // 否则内测栏里会出现「正式大版本」的徽标，读起来自相矛盾。
+    // 老版本的四段写法（0.9.4.1）就是「小版本上的热修」，和第 4 段叫补丁是同一件事。
     const tier: VersionTier =
-      major === 0 && minor === 0 ? 'patch' : hotfix || patch > 0 ? 'minor' : 'major';
+      major === 0 && minor === 0
+        ? 'patch'
+        : hotfix
+          ? 'patch'
+          : patch > 0
+            ? 'minor'
+            : major === 0
+              ? 'beta-major'
+              : 'major';
     return {
       raw,
       parts: null,
