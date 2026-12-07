@@ -72,7 +72,8 @@ export function parseVersionLabel(version: string): VersionLabel {
       parts: null,
       fourPart: false,
       tier,
-      channel: betaByName && !releaseByName ? 'beta' : 'release',
+      // 主版本号是 0 的整条线都算内测（0.3.0 … 0.9.4.1），1.0.0 起才是正式版。
+      channel: betaByName && !releaseByName ? 'beta' : major === 0 ? 'beta' : 'release',
     };
   }
 

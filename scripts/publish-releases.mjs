@@ -20,6 +20,9 @@ import { join } from 'node:path';
 const APPLY = process.argv.includes('--apply');
 const assetDirIdx = process.argv.indexOf('--asset-dir');
 const ASSET_DIR = assetDirIdx > -1 ? process.argv[assetDirIdx + 1] : null;
+// --only 1.0.0.1：只发这一个版本的说明。给补丁版用，免得把历次版本再创建一遍。
+const onlyIdx = process.argv.indexOf('--only');
+const ONLY = onlyIdx > -1 ? process.argv[onlyIdx + 1] : null;
 
 const TOKEN = process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
 const REPO = process.env.GH_REPO;
@@ -122,6 +125,7 @@ async function uploadAsset(uploadUrl, filePath, fileName) {
 }
 
 for (const { version, file } of notes) {
+  if (ONLY && version !== ONLY) continue;
   const body = readFileSync(file, 'utf8');
   const tag = `v${version}`;
   const title = releaseTitle(body, version);

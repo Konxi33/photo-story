@@ -281,12 +281,19 @@ describe('parseVersionLabel：四段版本号', () => {
     expect(label.tier).toBe('minor');
   });
 
-  it('0.9.4.1 这种老「热修号」不当成四段号，也不要被误判成内测', () => {
+  it('0.9.4.1 这种老「热修号」不当成四段号，按 0.x 归内测', () => {
     const label = parseVersionLabel('0.9.4.1');
     expect(label.fourPart).toBe(false);
     expect(label.parts).toBeNull();
-    expect(label.channel).toBe('release');
+    expect(label.channel).toBe('beta');
     expect(label.tier).toBe('minor');
+  });
+
+  it('0.x 整条线都是内测，1.0.0 起才是正式版', () => {
+    expect(parseVersionLabel('0.3.0').channel).toBe('beta');
+    expect(parseVersionLabel('0.8.10').channel).toBe('beta');
+    expect(parseVersionLabel('0.9.4').channel).toBe('beta');
+    expect(parseVersionLabel('1.0.0').channel).toBe('release');
   });
 
   it('v 前缀与 -beta 后缀都能识别', () => {
@@ -325,8 +332,8 @@ describe('versionTierText / entryChannel / splitByChannel', () => {
       { version: '1.2.1.0' },
     ];
     const { release, beta } = splitByChannel(entries);
-    expect(release.map((entry) => entry.version)).toEqual(['1.0.0.1', '0.9.4']);
-    expect(beta.map((entry) => entry.version)).toEqual(['1.1.0.0', '1.2.1.0']);
+    expect(release.map((entry) => entry.version)).toEqual(['1.0.0.1']);
+    expect(beta.map((entry) => entry.version)).toEqual(['1.1.0.0', '0.9.4', '1.2.1.0']);
   });
 });
 

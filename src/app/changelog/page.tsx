@@ -255,7 +255,8 @@ function VersionLegend() {
           </ol>
           <p className="mt-2 text-[11px] leading-[1.7] text-ink-light">
             举例：<span className="font-mono text-ink-mid">1.0.0.1</span> 是正式大版本 1 的第 0 代内测线、第 0 个小版本上的第 1 个补丁；
-            第 2 段大于 0 时说明这一条来自内测线，会单独列在「内测版」里。
+            第 2 段大于 0 时说明这一条来自内测线，会单独列在「内测版」里；
+            主版本号还是 0 的那一长串历史版本（0.3.0 到 0.9.4）也算内测线。
             手机版用同一套四段号、末尾加 <span className="font-mono text-ink-mid">m</span> 作区分，
             例如 <span className="font-mono text-ink-mid">1.0.0.1.m</span>，这样两端的版本号不会撞在一起。
           </p>
@@ -493,6 +494,9 @@ export default function ChangelogPage() {
 
           {results.map((version, index) => {
             const { entry, highlights, details, major, versionHit, total, tier } = version;
+            // 「当前」只认真正在跑的这一版；内测栏里最新那条（0.9.4.1）不是当前版本，
+            // 不能给它挂「当前」徽标，否则看起来像装的是 0.9.4.1。
+            const isCurrent = entry.version === APP_VERSION;
             const isLatest = entry.version === latestVersion;
             const isOpen = isChangelogOpen(entry.version, open, searching, searchOpen);
             const panelId = `changelog-panel-${entry.version.replace(/\./g, '-')}`;
@@ -539,16 +543,16 @@ export default function ChangelogPage() {
                       : 'border-transparent hover:border-line/60 hover:bg-surface-2/40',
                   )}
                 >
-                  <VersionBadge version={entry.version} active={isLatest} />
+                  <VersionBadge version={entry.version} active={isCurrent} />
 
-                  {isLatest && (
+                  {isCurrent && (
                     <span className="inline-flex shrink-0 items-center rounded-full bg-ink px-1.5 py-0.5 text-[9px] leading-none text-paper">
                       当前
                     </span>
                   )}
                   <TierBadge
                     tier={tier === 'unknown' && major ? 'major' : tier}
-                    className={cn('hidden sm:inline-flex', isLatest && 'sm:inline-flex')}
+                    className={cn('hidden sm:inline-flex', (isCurrent || isLatest) && 'sm:inline-flex')}
                   />
 
                   <time className="shrink-0 font-mono text-[10.5px] tracking-tight text-ink-light tabular-nums">
@@ -656,8 +660,8 @@ export default function ChangelogPage() {
                 <>
                   <p className="text-[13px] text-ink-mid">内测版暂时还是空的</p>
                   <p className="mx-auto mt-2 max-w-[42ch] text-[11.5px] leading-[1.75] text-ink-light">
-                    四段版本号的第 2 段大于 0，就说明这一版发在内测线上（例如 1.2.0.0）。
-                    目前所有能装到的版本都走正式线，所以这里没有记录。
+                    主版本号是 0 的版本（0.3.0 … 0.9.4）和四段号第 2 段大于 0 的版本（例如 1.2.0.0）
+                    都算内测线，会列在这里；1.0.0 起的正式版在「正式版」那一栏。
                   </p>
                 </>
               )}
