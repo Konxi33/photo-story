@@ -8,6 +8,13 @@
 
 ## 下载
 
+> **发布说明（2026-12 起）**：本仓是照片故事的**正式版**仓库，同时发布
+> - 电脑版（Windows 安装包，Release tag 不带 `.m`，例如 `v1.0.0.3`；后续 PySide 正式版从 `v2.0.0.0` 起）
+> - 手机版（Android APK，Release tag 以 `.m` 结尾，例如 `v0.5.0.0.m`）
+>
+> 请按 tag 后缀区分平台：不带 `.m` 是电脑安装包，带 `.m` 是手机 APK。
+> 内测版（可能不稳定、改数据结构）在 [photo-story-beta](https://github.com/Konxi33/photo-story-beta)；历史版本全部保留在 Releases。
+
 - **国内下载（Gitee，推荐）**：[Releases → latest](https://gitee.com/konxi33/photo-story/releases/latest)，文件名形如 `照片故事-1.0.0.1-安装版.exe`
 - **GitHub 下载（备用）**：[Releases → latest](https://github.com/Konxi33/photo-story/releases/latest)，文件名形如 `PhotoStory-1.0.0.1-setup.exe`
 - 每个版本都有独立的中文更新日志（Release 说明里就是全文，仓库里也有 `docs/更新日志_<版本>.md`）
